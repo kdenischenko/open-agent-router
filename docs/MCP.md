@@ -375,8 +375,27 @@ stdio entry for Cline rather than writing the token value into its settings.
 
 ### Kimi Code
 
-Not verified to support remote MCP servers with custom headers. Keep the stdio entry
-for Kimi Code.
+Verified with Kimi Code 2.8.1 on Windows. Kimi Code reads MCP servers from
+`~/.kimi-code/mcp.json`; add the entry under `mcpServers`:
+
+```json
+{
+  "mcpServers": {
+    "agent-router": {
+      "url": "http://127.0.0.1:8787/mcp",
+      "bearerTokenEnvVar": "AGENT_ROUTER_TOKEN",
+      "enabled": true
+    }
+  }
+}
+```
+
+Kimi Code picks the HTTP transport from `url` and sends the variable's value as a bearer
+token. It does not expand `${VAR}` placeholders in `mcp.json`, so do not put the token in
+`headers`. Start Kimi Code from a terminal that has the variable, then start a new session.
+
+The gateway starts `kimi` jobs with the user's Kimi Code config, so those jobs see these
+tools too.
 
 ## Non-default home or gateway address
 
