@@ -221,11 +221,14 @@ running `claude -p /usage --setting-sources "" --strict-mcp-config --output-form
 killed on Windows and POSIX) and taking `usage_report.rate_limits.limits[]` from the synthetic
 message whose `local_command_run.command` is `usage`: `kind` is the field, `percent / 100` the
 fraction, `resets_at` the reset. Rows with another `kind`, a percent outside 0..100 or a
-malformed reset are skipped. Its reason codes are `not_found` (no CLI), `timeout` (no valid report
+malformed reset are skipped. When the report has no rows at all (`rate_limits` or its
+`limits` is null, as the CLI sends for a plan that was just renewed), the `Current session:` and
+`Current week (all models):` percentages of the message text are used instead, without reset
+times and with a warning. Its reason codes are `not_found` (no CLI), `timeout` (no valid report
 was parsed before the process timed out), `unauthorized` (the CLI is not signed in, checked with
 `claude auth status --json` when the message has no `usage_report`, or `rate_limits_available` is
 false), `rate_limited` (the CLI says the usage endpoint is rate limited) and `malformed_response`
-(no `usage_report` or no usable row). A process failure after a valid report keeps the points and
+(no `usage_report`, or no usable row and no figures in the text). A process failure after a valid report keeps the points and
 adds a warning instead of a failure reason. A non-synthetic assistant message means the prompt reached the model: the source stops the
 process and reports `malformed_response`. The source never reads the Claude Code credentials
 and never passes a token; the CLI uses the user's own `claude auth login`. The CLI path is

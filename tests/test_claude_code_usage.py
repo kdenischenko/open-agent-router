@@ -311,6 +311,48 @@ def test_bad_row_is_skipped_others_kept(row: object) -> None:
     assert [point.field for point in read.points] == ["weekly_all"]
 
 
+def limits_null(text: str | None = None) -> list[str]:
+    """The signed-in stream with a null limits list, as the CLI sends for a renewed plan."""
+    lines = fixture_lines("signed_in.jsonl")
+    event = json.loads(lines[1])
+    event["usage_report"]["rate_limits"] = {"limits": None, "extra_usage": {"is_enabled": False}}
+    if text is not None:
+        event["message"]["content"][0]["text"] = text
+    lines[1] = json.dumps(event) + "\n"
+    if text is not None:
+        result = json.loads(lines[2])
+        result["result"] = text
+        lines[2] = json.dumps(result) + "\n"
+    return lines
+
+
+def test_empty_limits_fall_back_to_the_usage_text() -> None:
+    read = build(FakeStream(limits_null())).read()
+
+    assert read.ok
+    assert read.points == (UsagePoint("session", 0.12), UsagePoint("weekly_all", 0.37))
+    assert read.warning == "the Claude Code CLI sent no structured limits; figures read from text"
+
+
+def test_usage_text_fallback_ignores_model_specific_weeks() -> None:
+    text = (
+        "Current session: 4.5% used · resets Nov 29, 11:59pm (Europe/Warsaw)\n"
+        "Current week (Sonnet only): 80% used · resets Dec 5, 6:59am (Europe/Warsaw)"
+    )
+    read = build(FakeStream(limits_null(text))).read()
+
+    assert read.ok
+    assert read.points == (UsagePoint("session", 0.045),)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["no figures here", "Current session: 140% used", "Current week (all models): x% used"],
+)
+def test_usage_text_without_figures_is_malformed(text: str) -> None:
+    assert build(FakeStream(limits_null(text))).read().reason == "malformed_response"
+
+
 def test_no_usable_row_is_malformed() -> None:
     lines = fixture_lines("signed_in.jsonl")
     event = json.loads(lines[1])
