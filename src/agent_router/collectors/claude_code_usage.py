@@ -2,7 +2,9 @@
 
 The CLI runs in print mode with the user's own sign-in (`claude auth login`). The source never
 reads the Claude Code credentials and never passes a token: it starts the unmodified CLI and
-reads the structured `usage_report` the CLI attaches to the synthetic `/usage` message.
+reads the structured `usage_report` the CLI attaches to the synthetic `/usage` message. When
+that report carries no limit rows at all, the percentages are read from the message text instead,
+without reset times.
 """
 
 from __future__ import annotations
@@ -11,6 +13,7 @@ import contextlib
 import json
 import math
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -50,6 +53,14 @@ USAGE_ARGS = (
     "--no-session-persistence",
 )
 STATUS_ARGS = ("auth", "status", "--json")
+# lines of the `/usage` text, e.g. "Current session: 15% used · resets Nov 29, 11:59pm (UTC)"
+TEXT_PATTERNS = {
+    "session": re.compile(r"^Current session:\s*(\d+(?:\.\d+)?)%\s*used", re.MULTILINE),
+    "weekly_all": re.compile(
+        r"^Current week \(all models\):\s*(\d+(?:\.\d+)?)%\s*used", re.MULTILINE
+    ),
+}
+TEXT_WARNING = "the Claude Code CLI sent no structured limits; figures read from text"
 
 # on_line returns False to stop the process; the result is None when the stream ended on its own,
 # otherwise a reason code ("not_found", "timeout")
@@ -237,12 +248,27 @@ class _Stream:
         return True
 
 
-def _points(report: Mapping[str, Any]) -> tuple[UsagePoint, ...]:
+def _rows(report: Mapping[str, Any]) -> list[object]:
     limits = report.get("rate_limits")
     rows = limits.get("limits") if isinstance(limits, Mapping) else None
-    if not isinstance(rows, list):
-        return ()
-    return tuple(point for point in map(_point, rows) if point is not None)
+    return rows if isinstance(rows, list) else []
+
+
+def _points(report: Mapping[str, Any]) -> tuple[UsagePoint, ...]:
+    return tuple(point for point in map(_point, _rows(report)) if point is not None)
+
+
+def _text_points(text: str) -> tuple[UsagePoint, ...]:
+    """Percentages from the `/usage` text; a figure above 100 is skipped."""
+    points = []
+    for kind, pattern in TEXT_PATTERNS.items():
+        match = pattern.search(text)
+        if match is None:
+            continue
+        percent = float(match.group(1))
+        if percent <= 100:
+            points.append(UsagePoint(field=kind, fraction=percent / 100))
+    return tuple(points)
 
 
 def _signed_in(status: str | None) -> bool | None:
@@ -304,6 +330,10 @@ class ClaudeCodeUsage:
             points = _points(report)
             if points:
                 return UsageRead(points=points, warning=_process_warning(failure))
+            # the CLI renders the text from the same meters even when the rows are missing
+            points = () if _rows(report) else _text_points(stream.text)
+            if points:
+                return UsageRead(points=points, warning=_process_warning(failure) or TEXT_WARNING)
         if failure is not None:
             return UsageRead(reason=failure)
         lowered = stream.text.lower()

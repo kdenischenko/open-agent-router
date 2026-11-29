@@ -10,6 +10,12 @@ All notable changes are documented here. The format follows
 
 - `docs/MCP.md` describes connecting Kimi Code to the `/mcp` HTTP endpoint.
 
+### Fixed
+
+- The `claude-code` usage source reads the session and weekly percentages from the `/usage`
+  text when the CLI's structured report has no limit rows, instead of failing with
+  `malformed_response`; such figures carry no reset times and a warning.
+
 ## [0.5.0] - 2026-11-28
 
 ### Added
