@@ -6,6 +6,10 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `docs/MCP.md` describes connecting Kimi Code to the `/mcp` HTTP endpoint.
+
 ## [0.5.0] - 2026-11-28
 
 ### Added
