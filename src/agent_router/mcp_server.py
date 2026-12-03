@@ -36,10 +36,12 @@ _INSTRUCTIONS = (
 _SUBMIT_DESCRIPTION = (
     "Submit a coding job to the gateway. Write the prompt with full context: the goal, the "
     "working directory, the result you want back and constraints such as files that are off "
-    "limits. mode is read or write; tier is cheap, standard or strong; route pins a route id "
-    "from advice. A job on a route that needs confirmation waits for a human to run "
-    "agent-router approve or use the dashboard, and you must never approve on behalf of the "
-    "human"
+    "limits. mode is read or write; tier is cheap, standard or strong. Routing has two modes: "
+    "leave route out and the gateway alone picks the route, or pin route to a route id you "
+    "chose from advice and status. exclude_pools and prefer_routes are rejected with "
+    "routing_override in both modes. A job on a route that needs confirmation waits for a "
+    "human to run agent-router approve or use the dashboard, and you must never approve on "
+    "behalf of the human"
 )
 _WAIT_DESCRIPTION = (
     "Wait up to 100 seconds for a job and return its state; a still-running status is "
@@ -74,8 +76,9 @@ _RATE_DESCRIPTION = (
     "tier the job should have had. The note is not stored as text, only its hash and length"
 )
 _ADVICE_DESCRIPTION = (
-    "Show which routes match a tier and why the others are excluded, without submitting a job; "
-    "pass mode read or write to see only the routes that serve it"
+    "Show the gateway's own choice for a tier, the one an automatic job would get, and why the "
+    "other routes are excluded, without submitting a job; pass mode read or write to see only "
+    "the routes that serve it. To run elsewhere, pin route on submit_job"
 )
 _STATUS_DESCRIPTION = "Show gateway pool usage, pace and window resets"
 
@@ -88,23 +91,19 @@ _CALLER = Field(
     "claude-code; the gateway then keeps the job off the subscription you are running on"
 )
 _ROUTE = Field(
-    description="Route id from advice, e.g. opencode-cli/glm-5.3, to run the job on that route "
-    "instead of letting the gateway choose; the job is still rejected if the route cannot "
-    "serve it"
+    description="Route id from advice, e.g. opencode-cli/glm-5.3, to pin the job to that route: "
+    "the pinned route is the whole choice and the job is rejected if it cannot serve it. Leave "
+    "it out to let the gateway alone choose"
 )
 _JOB_TIMEOUT = Field(
     description="Job hard time limit in seconds; the route timeout_s or tasks.default_timeout_s "
     "applies when it is omitted; the job also stops after tasks.idle_timeout_s without output"
 )
 _WAIT_TIMEOUT = Field(description="Seconds to wait, capped at 100")
-_EXCLUDE_POOLS = Field(
-    description="Pool ids, e.g. claude-pro, that must not run the job; routes of these pools "
-    "are excluded from the choice"
-)
-_PREFER_ROUTES = Field(
-    description="Route ids to try first, in order; a preference, not a pin: preferred routes go "
-    "first and the gateway falls back to the other routes when a preferred one fails, unlike "
-    "route which pins the job to a single route"
+# kept in the schema so that a value is refused by the gateway, not dropped silently
+_ROUTING_OVERRIDE = Field(
+    description="Not accepted: any value is rejected with routing_override, with or without "
+    "route. To choose where the job runs, check advice and status and pin route instead"
 )
 _REVIEW_OF = Field(
     description="Id of the job whose result this review looks at; submit_job then sends "
@@ -117,13 +116,9 @@ _REQUEST_ID = Field(
     "second one"
 )
 _KIND = Field(description="Job kind: code, review, research or other; review_of sets kind=review")
-_ADVICE_EXCLUDE_POOLS = Field(
-    description="Pool ids, e.g. claude-pro, excluded from the recommendation; their routes "
-    "show as excluded by request"
-)
-_ADVICE_PREFER_ROUTES = Field(
-    description="Route ids to put first in the recommendation, in order; a preference, not a "
-    "pin: the gateway falls back to the other routes when a preferred one is not eligible"
+_ADVICE_ROUTING_OVERRIDE = Field(
+    description="Not accepted: any value is rejected with routing_override, because advice "
+    "shows the gateway's own choice; pin route on submit_job instead"
 )
 _LIST_VERBOSE = Field(description="Return full job records instead of compact jobs")
 
@@ -168,8 +163,8 @@ def build_server(gateway: GatewayClient) -> MCPServer:
         caller: Annotated[str | None, _CALLER] = None,
         route: Annotated[str | None, _ROUTE] = None,
         timeout_s: Annotated[int | None, _JOB_TIMEOUT] = None,
-        exclude_pools: Annotated[list[str] | None, _EXCLUDE_POOLS] = None,
-        prefer_routes: Annotated[list[str] | None, _PREFER_ROUTES] = None,
+        exclude_pools: Annotated[list[str] | None, _ROUTING_OVERRIDE] = None,
+        prefer_routes: Annotated[list[str] | None, _ROUTING_OVERRIDE] = None,
         kind: Annotated[str | None, _KIND] = None,
         review_of: Annotated[str | None, _REVIEW_OF] = None,
         request_id: Annotated[str | None, _REQUEST_ID] = None,
@@ -304,8 +299,8 @@ def build_server(gateway: GatewayClient) -> MCPServer:
         tier: str = "standard",
         mode: str | None = None,
         caller: Annotated[str | None, _CALLER] = None,
-        exclude_pools: Annotated[list[str] | None, _ADVICE_EXCLUDE_POOLS] = None,
-        prefer_routes: Annotated[list[str] | None, _ADVICE_PREFER_ROUTES] = None,
+        exclude_pools: Annotated[list[str] | None, _ADVICE_ROUTING_OVERRIDE] = None,
+        prefer_routes: Annotated[list[str] | None, _ADVICE_ROUTING_OVERRIDE] = None,
         review_of: Annotated[str | None, _REVIEW_OF] = None,
     ) -> dict[str, Any]:
         params: dict[str, Any] = {"tier": tier, "caller": caller, "mode": mode}

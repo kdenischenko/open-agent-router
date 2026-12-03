@@ -122,12 +122,13 @@ def test_submit_job_parameters_say_what_to_pass() -> None:
     assert "advice" in submit["route"]["description"].lower()
     assert "seconds" in submit["timeout_s"]["description"]
     assert "capped at 100" in wait["timeout_s"]["description"]
-    assert "pool" in submit["exclude_pools"]["description"]
     advice = tools["advice"].input_schema["properties"]
-    advice_pools = advice["exclude_pools"]["description"].lower()
-    assert "pool" in advice_pools
-    assert "recommendation" in advice_pools
-    assert "job" not in advice_pools
+    for properties in (submit, advice):
+        for name in ("exclude_pools", "prefer_routes"):
+            description = properties[name]["description"]
+            assert description.startswith("Not accepted")
+            assert "routing_override" in description
+            assert "pin route" in description
     assert "review" in submit["review_of"]["description"]
     assert "review" in tools["advice"].input_schema["properties"]["review_of"]["description"]
 
@@ -660,12 +661,14 @@ def test_submit_job_sends_prefer_routes() -> None:
     assert gateway.calls[0][2]["prefer_routes"] == ["opencode-cli/glm-5.3"]
 
 
-def test_submit_job_describes_preference_versus_pin() -> None:
+def test_tools_describe_the_two_routing_modes() -> None:
     tools = {tool.name: tool for tool in _tools(FakeGateway())}
-    description = tools["submit_job"].input_schema["properties"]["prefer_routes"]["description"]
 
-    assert "route" in description.lower()
-    assert "fall" in description.lower()
+    submit = tools["submit_job"].description
+    assert "two modes" in submit
+    assert "routing_override" in submit
+    assert "gateway's own choice" in tools["advice"].description
+    assert "whole choice" in tools["submit_job"].input_schema["properties"]["route"]["description"]
 
 
 def test_advice_sends_prefer_routes() -> None:
