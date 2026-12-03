@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import secrets
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -311,6 +312,30 @@ class CheckedDirectory:
     repo_root: Path | None
 
 
+def routing_override(
+    exclude_pools: Collection[str], prefer_routes: Collection[str], route: str | None
+) -> str | None:
+    """Why a request that shapes the route choice is rejected; None when it does not.
+
+    Routing has two modes: automatic, where the gateway alone picks the route, and a route
+    pinned by the caller. Excluding pools or preferring routes is a pin in disguise, so the
+    gateway refuses it in both modes instead of recording the caller's choice as its own.
+    """
+    names = [
+        name
+        for name, values in (("exclude_pools", exclude_pools), ("prefer_routes", prefer_routes))
+        if values
+    ]
+    if not names:
+        return None
+    fields = " and ".join(names)
+    if route is None:
+        return (
+            f"{fields} not accepted: automatic routing is the gateway's choice; pin a route instead"
+        )
+    return f"{fields} not accepted with route: the pinned route is the whole choice"
+
+
 def validate_request_directory(req: JobRequest, config: Config) -> CheckedDirectory:
     """Intake checks. Returns the resolved directory and its git working tree root."""
     tasks = config.tasks
@@ -334,20 +359,15 @@ def validate_request_directory(req: JobRequest, config: Config) -> CheckedDirect
         raise RequestRejected(
             "bad_request_id", "request_id must be 1 to 128 characters of [A-Za-z0-9._:-]"
         )
-    pool_ids = {pool.id for pool in config.pools}
-    for pool in sorted(req.excluded_pools):
-        if pool not in pool_ids:
-            raise RequestRejected("bad_pool", f"unknown pool: {pool}")
+    override = routing_override(req.excluded_pools, req.preferred_routes, req.route)
+    if override is not None:
+        raise RequestRejected("routing_override", override)
     if req.route is not None:
         route = next((r for r in config.routes if r.id == req.route), None)
         if route is None:
             raise RequestRejected("bad_route", f"unknown route: {req.route}")
         if not route.enabled:
             raise RequestRejected("bad_route", f"route is disabled: {req.route}")
-    route_ids = {route.id for route in config.routes}
-    for preferred in req.preferred_routes:
-        if preferred not in route_ids:
-            raise RequestRejected("bad_route", f"unknown route: {preferred}")
     if req.timeout_s is not None:
         timeout = req.timeout_s
         if isinstance(timeout, bool) or not isinstance(timeout, int):

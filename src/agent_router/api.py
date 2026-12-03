@@ -48,6 +48,7 @@ from agent_router.jobs import (
     Rating,
     RequestRejected,
     WrongState,
+    routing_override,
 )
 from agent_router.ledger import window_state
 from agent_router.periods import parse_span, shift
@@ -642,23 +643,18 @@ def api_router(gateway: Gateway) -> APIRouter:
             raise ApiError(422, "bad_request", f"unknown tier: {tier}")
         if mode is not None and mode not in MODES:
             raise ApiError(422, "bad_request", f"unknown mode: {mode}")
-        excluded = frozenset(exclude_pools or [])
-        for pool in sorted(excluded):
-            if gateway.pool(pool) is None:
-                raise ApiError(422, "bad_request", f"unknown pool: {pool}")
-        preferred = tuple(prefer_routes or [])
-        route_ids = {route.id for route in gateway.config.routes}
-        for route_id in preferred:
-            if route_id not in route_ids:
-                raise ApiError(422, "bad_route", f"unknown route: {route_id}")
+        # advice shows the gateway's own choice, the same one an automatic job would get
+        override = routing_override(exclude_pools or (), prefer_routes or (), None)
+        if override is not None:
+            raise ApiError(422, "routing_override", override)
         reviewed_route: str | None = None
         if review_of is not None:
             reviewed = None if gateway.jobs is None else gateway.jobs.get(review_of)
             if reviewed is None:
                 raise ApiError(422, "bad_request", f"unknown job: {review_of}")
             reviewed_route = reviewed.route
-        decision = gateway.advise(tier, caller, mode, excluded, reviewed_route, preferred)  # type: ignore[arg-type]
-        return decision_json(tier, decision, mode, preferred)  # type: ignore[arg-type]
+        decision = gateway.advise(tier, caller, mode, reviewed_route)  # type: ignore[arg-type]
+        return decision_json(tier, decision, mode)  # type: ignore[arg-type]
 
     @router.get("/events/stats")
     def get_event_stats(role: Role = client) -> dict[str, Any]:

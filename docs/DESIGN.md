@@ -131,17 +131,26 @@ harness could not be reaped).
 
 ## Route choice
 
+Routing has exactly two modes. In automatic mode (no `route`) the gateway alone picks the route
+from its configuration and pool usage; its own rules — the caller's pool from `[callers]` and
+the review rule below — are part of that choice. In manual mode the caller pins `route`, and the
+pinned route is the whole choice. Nothing in between is accepted: a request that carries
+`exclude_pools` or `prefer_routes` is a pin in disguise, so `POST /jobs` and `GET /advice` reject
+it with `422 routing_override` in both modes — the automatic message says to pin a route
+instead — rather than record the caller's choice as the gateway's. A caller that wants a say
+reads `advice` and `status` and then either submits an automatic job or pins a route. A job
+stored with these fields still loads; if it is still queued, its next attempt fails with the
+same code.
+
 The policy is a pure function of the request and the quota snapshot. Exclusion filters, in order
 (first match wins, with the reason logged): route `enabled = false`; harness executable
 unavailable; the author of the reviewed job — a `review` job with `review_of` excludes every
 route of the reviewed route's model group (`model_key`) and pool (`author of reviewed job`);
-`tier` not in `route.tiers`; `mode` not in `route.modes`; pools named by the
-request's optional `exclude_pools` list (`excluded by request`); route or pool excluded
+`tier` not in `route.tiers`; `mode` not in `route.modes`; route or pool excluded
 for this job; caller's own pool; pool blocked until a known time; a window exhausted past its
 `block_at`; and the reserve rule — if the pool's remaining headroom is at or below `reserve`,
 jobs below `reserve_tier` are excluded. Explicitly requested routes skip the tier, caller,
-author and reserve filters and ignore `priority`/`weight`, but not requested pool exclusions.
-Unknown pool ids are rejected at intake and by advice. If the author exclusion leaves no route,
+author and reserve filters and ignore `priority`/`weight`. If the author exclusion leaves no route,
 it is dropped instead of failing the job: the choice runs without it and the decision carries
 the note `review runs on the author's model: nothing else was eligible`, which is also appended
 to the job's route reason. `review_of` with a kind other than `review` or with an unknown job id
@@ -165,17 +174,8 @@ spend to use up its window. The pool's urgency, like its lag, is the minimum acr
 windows (the window closest to exhaustion dominates), so a pool whose reset is near and whose
 allowance is still unspent outranks a pool with the same lag but weeks of time left. The same
 function backs the `advice` API and CLI, so the shown recommendation is exactly what a job with
-the same tier, mode, caller and pool exclusions would get. `GET /advice` accepts `exclude_pools`
-as a repeated query parameter, `prefer_routes` likewise, and `review_of` as a job id; `POST
-/jobs` accepts the same names as a JSON list of strings and a JSON string.
-
-A caller can also name routes it prefers without pinning one: `POST /jobs` takes
-`prefer_routes` (CLI `--prefer-route`, repeatable), and so does advice. After the exclusion
-pass, eligible preferred routes move to the front of the choice in the given order; the rest
-keep their normal order, and ineligible preferred routes stay in the excluded list with their
-usual reason. An error on a preferred route falls back like any other route error — unlike a
-pinned `route`, which leaves the job without alternatives. Unknown route ids are rejected at
-intake and by advice (`bad_route`).
+the same tier, mode and caller would get. `GET /advice` takes `review_of` as a job id; its
+`preferred` field is always an empty list.
 
 ## Usage tracking
 
@@ -521,10 +521,11 @@ carry them too. A static file that is actually served keeps its normal caching a
 other three; errors under `/static/` are marked `no-store` like any other response.
 
 Intake validation failures answer `422` with an `error.code` naming what was wrong: `POST /jobs`
-rejects an unknown pool id in `exclude_pools` with `bad_pool`, alongside `bad_route`, `bad_tier`,
-`bad_caller` and the other field codes, and a `review_of` without `kind=review` or naming an
-unknown job with `bad_review_of`. `GET /advice` reports invalid query values — an unknown tier,
-mode, pool or reviewed job — as `bad_request`.
+rejects `exclude_pools` or `prefer_routes` with `routing_override`, alongside `bad_route`,
+`bad_tier`, `bad_caller` and the other field codes, and a `review_of` without `kind=review` or
+naming an unknown job with `bad_review_of`. `GET /advice` rejects the same two parameters with
+`routing_override` and reports other invalid query values — an unknown tier, mode or reviewed
+job — as `bad_request`.
 
 `POST /jobs` takes an optional `request_id`: 1–128 characters of `[A-Za-z0-9._:-]`; any other
 value is rejected `422 bad_request_id`. The pair (caller or empty string, `request_id`) is the
