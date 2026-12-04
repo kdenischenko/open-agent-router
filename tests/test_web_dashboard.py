@@ -315,8 +315,7 @@ def test_calibration_form_offers_only_real_pairs(client, tokens):
     groups = re.findall(group, target, re.S)
     options = {
         (label, pool): re.findall(
-            r'<option value="([^"]+)" data-kind="(fixed|rolling)"'
-            r' data-months="\d+" data-days="\d+" data-hours="\d+">([^<]+)</option>',
+            r'<option value="([^"]+)" data-kind="(fixed|rolling)">([^<]+)</option>',
             body,
         )
         for label, pool, body in groups
@@ -417,9 +416,9 @@ def window_json(**changes):
         "known": True,
         "used": 0.4,
         "expected": 0.5,
+        "lag": 0.1,
         "forecast": 0.8,
         "window_start": None,
-        "lag": 0.1,
         "resets_at": None,
         "source": "manual",
         "figure_source": "manual",
@@ -734,14 +733,8 @@ def test_calibration_confirmation_without_reset_has_no_tail(client, tokens):
 def test_calibration_form_marks_rolling_windows(client, tokens):
     authenticated_client(client, tokens)
     text = client.get("/calibrate").text
-    rolling = (
-        '<option value="1:0" data-kind="rolling" '
-        'data-months="0" data-days="0" data-hours="5">5h</option>'
-    )
-    fixed = (
-        '<option value="1:1" data-kind="fixed" '
-        'data-months="1" data-days="0" data-hours="0">month</option>'
-    )
+    rolling = '<option value="1:0" data-kind="rolling">5h</option>'
+    fixed = '<option value="1:1" data-kind="fixed">month</option>'
     assert rolling in text
     assert fixed in text
 

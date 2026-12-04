@@ -18,6 +18,8 @@ All notable changes are documented here. The format follows
 
 - A reset reported further ahead than one window, as after an early subscription renewal, is
   kept instead of dropped, both from usage sources and in manual calibration.
+- The calibration preview no longer shows an expected share derived from the calendar: the
+  period start comes from the gateway's history, and the Limits page shows it after saving.
 - Automatic routing no longer takes caller constraints that change its choice. A job or an
   advice request with `exclude_pools` or `prefer_routes` (`--exclude-pool`, `--prefer-route`)
   is rejected with `422 routing_override` in the API, CLI, MCP and dashboard, with or without
