@@ -749,7 +749,9 @@ def test_rate_note_not_in_db_and_event_has_no_note(api, rig) -> None:
     assert rows
     assert secret not in " ".join(str(part) for row in rows for part in row)
     rated = [data for kind, data in seen if kind == "job.rated"]
-    assert rated == [{"job_id": job_id, "value": "partial", "should_tier": "standard"}]
+    assert rated == [
+        {"job_id": job_id, "job": job_id, "value": "partial", "should_tier": "standard"}
+    ]
     assert all("note" not in data for _, data in seen)
 
 

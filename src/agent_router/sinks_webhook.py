@@ -98,7 +98,7 @@ class WebhookSink:
 
         action = event.type.partition(".")[2].replace("_", " ") or event.type
         data = event.data
-        job = _one_line(data.get("job"))
+        job = _one_line(_job_id(data))
         route = _one_line(data.get("route"))
         pool = _one_line(data.get("pool"))
         error_code = _one_line(data.get("error_code"))
@@ -124,13 +124,17 @@ class WebhookSink:
     def _job_link(self, event: Event) -> str | None:
         if self.base_url is None:
             return None
-        job = event.data.get("job")
+        job = _job_id(event.data)
         if job is None:
             return None
         return f"{self.base_url.rstrip('/')}/jobs/{job}"
 
     def close(self) -> None:
         pass
+
+
+def _job_id(data: Mapping[str, Any]) -> Any:
+    return data["job"] if "job" in data else data.get("job_id")
 
 
 def _one_line(value: Any) -> str | None:

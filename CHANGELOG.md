@@ -16,6 +16,8 @@ All notable changes are documented here. The format follows
 - Observations record the period length of the provider's limit: Codex reports it with each
   meter, and the five-hour and weekly limits of the other sources and the Claude Code status
   line are five hours and seven days. The store schema moves to version 12.
+- The `job.rated` and `classifier.voted` events carry the job id in `job` next to the existing
+  `job_id`, like every other job event.
 
 ### Removed
 
@@ -49,6 +51,10 @@ All notable changes are documented here. The format follows
 - The `claude-code` usage source reads the session and weekly percentages from the `/usage`
   text when the CLI's structured report has no limit rows, instead of failing with
   `malformed_response`; such figures carry no reset times and a warning.
+- The webhook sink builds its dashboard link from the job id in `job` or `job_id`, so
+  `job.rated` and `classifier.voted` events get a link and a readable job line too.
+- The attempt outcome type lists `gateway_restarted`, the outcome restart recovery sets on an
+  attempt interrupted by a gateway restart.
 
 ## [0.5.0] - 2026-11-28
 
