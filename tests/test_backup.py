@@ -11,7 +11,7 @@ import pytest
 from typer.testing import CliRunner
 
 from agent_router import cli
-from agent_router.backup import backup_database
+from agent_router.backup import BackupTargetError, backup_database
 from agent_router.clock import FakeClock
 from agent_router.config import load_config
 from agent_router.jobstore import open_jobstore
@@ -193,3 +193,62 @@ def test_backup_accepts_a_relative_source_path(
 
     assert size > 0
     assert (tmp_path / "copy.sqlite").exists()
+
+
+def _open_wal_database(path: Path) -> sqlite3.Connection:
+    writer = sqlite3.connect(path)
+    writer.execute("PRAGMA journal_mode=WAL")
+    writer.execute("CREATE TABLE item (id INTEGER PRIMARY KEY, body TEXT)")
+    writer.execute("INSERT INTO item (body) VALUES ('before')")
+    writer.commit()
+    return writer
+
+
+@pytest.mark.parametrize(
+    "target_of",
+    [
+        lambda source: source,
+        lambda source: source.parent / "alias" / ".." / source.name,
+        lambda source: source.with_name(source.name.upper()),
+        lambda source: source.with_name(f"{source.name}-wal"),
+        lambda source: source.with_name(f"{source.name}-shm"),
+    ],
+    ids=["same", "dot-dot", "case", "wal", "shm"],
+)
+def test_backup_refuses_the_live_database_and_its_sidecar_files(tmp_path: Path, target_of) -> None:
+    source = tmp_path / "live.sqlite"
+    (tmp_path / "alias").mkdir()
+    writer = _open_wal_database(source)
+    target = target_of(source)
+    if target.name != target.name.lower() and not target.parent.joinpath(target.name).exists():
+        writer.close()
+        pytest.skip("file system is case-sensitive")
+    before = sorted(path.name for path in tmp_path.iterdir())
+    try:
+        with pytest.raises(BackupTargetError) as error:
+            backup_database(source, target)
+        assert error.value.code == "bad_backup_target"
+        assert sorted(path.name for path in tmp_path.iterdir()) == before
+        writer.execute("INSERT INTO item (body) VALUES ('after')")
+        writer.commit()
+    finally:
+        writer.close()
+
+    reopened = sqlite3.connect(source)
+    try:
+        bodies = [row[0] for row in reopened.execute("SELECT body FROM item ORDER BY id")]
+    finally:
+        reopened.close()
+    assert bodies == ["before", "after"]
+
+
+def test_cli_backup_refuses_the_live_database(gateway_home: Path) -> None:
+    _seed_gateway(gateway_home, ["j_000000000001"])
+    database = gateway_home / "agent-router.sqlite"
+    size = database.stat().st_size
+
+    result = CliRunner().invoke(cli.app, ["backup", str(database)])
+
+    assert result.exit_code == 1
+    assert "bad_backup_target" in result.output
+    assert database.stat().st_size == size
