@@ -39,8 +39,10 @@ def _future_database(home: Path) -> Path:
     return path
 
 
-def _snapshot(home: Path) -> dict[str, bytes]:
-    return {path.name: path.read_bytes() for path in home.iterdir()}
+def _snapshot(home: Path) -> dict[str, bytes | None]:
+    # only the database and its journals: other processes may drop transient files nearby
+    names = ("agent-router.sqlite", "agent-router.sqlite-wal", "agent-router.sqlite-journal")
+    return {name: (home / name).read_bytes() if (home / name).exists() else None for name in names}
 
 
 def test_a_fresh_database_is_at_the_latest_schema(tmp_path: Path) -> None:
