@@ -6,7 +6,7 @@ import json
 import logging
 import sys
 from collections.abc import Callable, Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -149,8 +149,8 @@ def test_ok_read_reports_every_quota_field() -> None:
 
     assert read.ok
     assert read.points == (
-        UsagePoint("limit5h", 0.25, datetime(2026, 1, 1, 5, tzinfo=UTC)),
-        UsagePoint("limit7d", 0.4, datetime(2026, 1, 5, tzinfo=UTC)),
+        UsagePoint("limit5h", 0.25, datetime(2026, 1, 1, 5, tzinfo=UTC), timedelta(hours=5)),
+        UsagePoint("limit7d", 0.4, datetime(2026, 1, 5, tzinfo=UTC), timedelta(days=7)),
         UsagePoint("monthTotal", 0.5, datetime(2026, 2, 1, tzinfo=UTC)),
         UsagePoint("monthCode", 0.75, datetime(2026, 2, 1, tzinfo=UTC)),
     )

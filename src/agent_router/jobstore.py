@@ -346,6 +346,7 @@ def _result_data(result: AttemptResult | None) -> str | None:
 def _attempt_result(raw: str | None) -> AttemptResult | None:
     if raw is None:
         return None
+    store.migrate(12, ["ALTER TABLE observations ADD COLUMN length_s INTEGER"])
     try:
         data = json.loads(raw)
         if not isinstance(data, dict):

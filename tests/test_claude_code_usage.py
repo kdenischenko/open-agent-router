@@ -7,7 +7,7 @@ import logging
 import os
 import sys
 from collections.abc import Callable, Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -113,8 +113,18 @@ def test_signed_in_read_reports_session_and_week() -> None:
 
     assert read.ok
     assert read.points == (
-        UsagePoint("session", 0.12, datetime(2026, 11, 22, 23, 10, 0, 258546, tzinfo=UTC)),
-        UsagePoint("weekly_all", 0.37, datetime(2026, 11, 28, 6, 0, 0, 258566, tzinfo=UTC)),
+        UsagePoint(
+            "session",
+            0.12,
+            datetime(2026, 11, 22, 23, 10, 0, 258546, tzinfo=UTC),
+            timedelta(hours=5),
+        ),
+        UsagePoint(
+            "weekly_all",
+            0.37,
+            datetime(2026, 11, 28, 6, 0, 0, 258566, tzinfo=UTC),
+            timedelta(days=7),
+        ),
     )
     assert stream.calls == [[str(CLI), *USAGE_ARGS]]
     assert read.warning is None
@@ -330,7 +340,10 @@ def test_empty_limits_fall_back_to_the_usage_text() -> None:
     read = build(FakeStream(limits_null())).read()
 
     assert read.ok
-    assert read.points == (UsagePoint("session", 0.12), UsagePoint("weekly_all", 0.37))
+    assert read.points == (
+        UsagePoint("session", 0.12, length=timedelta(hours=5)),
+        UsagePoint("weekly_all", 0.37, length=timedelta(days=7)),
+    )
     assert read.warning == "the Claude Code CLI sent no structured limits; figures read from text"
 
 
@@ -342,7 +355,7 @@ def test_usage_text_fallback_ignores_model_specific_weeks() -> None:
     read = build(FakeStream(limits_null(text))).read()
 
     assert read.ok
-    assert read.points == (UsagePoint("session", 0.045),)
+    assert read.points == (UsagePoint("session", 0.045, length=timedelta(hours=5)),)
 
 
 @pytest.mark.parametrize(

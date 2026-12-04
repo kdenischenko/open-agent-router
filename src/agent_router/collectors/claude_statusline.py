@@ -13,6 +13,8 @@ from agent_router.store import Observation
 
 SOURCE = "claude_statusline"
 SAME_WINDOW = timedelta(minutes=10)
+# the period of each limit, fixed by the limit itself
+LENGTHS = {"five_hour": timedelta(hours=5), "seven_day": timedelta(days=7)}
 
 
 def _number(value: Any) -> float | None:
@@ -22,7 +24,9 @@ def _number(value: Any) -> float | None:
     return number if math.isfinite(number) else None
 
 
-def _observation(entry: Any, pool: str, window: str, now: datetime) -> Observation | None:
+def _observation(
+    entry: Any, pool: str, window: str, now: datetime, length: timedelta
+) -> Observation | None:
     if not isinstance(entry, Mapping):
         return None
     percent = _number(entry.get("used_percentage"))
@@ -33,7 +37,9 @@ def _observation(entry: Any, pool: str, window: str, now: datetime) -> Observati
         resets_at = datetime.fromtimestamp(epoch, UTC)
     except (OverflowError, OSError, ValueError):
         return None
-    return Observation(pool, window, min(percent, 100.0) / 100.0, now, resets_at, SOURCE)
+    return Observation(
+        pool, window, min(percent, 100.0) / 100.0, now, resets_at, SOURCE, length=length
+    )
 
 
 def observations_from_rate_limits(
@@ -45,7 +51,7 @@ def observations_from_rate_limits(
     now = to_utc(now)
     found = []
     for key, window in (("five_hour", settings.five_hour), ("seven_day", settings.seven_day)):
-        obs = _observation(block.get(key), settings.pool, window, now)
+        obs = _observation(block.get(key), settings.pool, window, now, LENGTHS[key])
         if obs is not None:
             found.append(obs)
     return found

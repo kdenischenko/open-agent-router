@@ -13,6 +13,9 @@ All notable changes are documented here. The format follows
   spend rate holds. `status` returns it with the window's `window_start`, `agent-router status`
   prints lag, forecast and the period start, an `advice` choice reason ends with the forecast, and
   the dashboard shows it on the pool card and in the windows table next to the period start.
+- Observations record the period length of the provider's limit: Codex reports it with each
+  meter, and the five-hour and weekly limits of the other sources and the Claude Code status
+  line are five hours and seven days. The store schema moves to version 12.
 
 ### Fixed
 

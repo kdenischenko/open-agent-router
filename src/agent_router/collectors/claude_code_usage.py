@@ -20,7 +20,7 @@ import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from agent_router.clock import to_utc
@@ -40,6 +40,8 @@ DEFAULT_EXECUTABLE = "claude"
 TIMEOUT_S = 60.0
 SYNTHETIC_MODEL = "<synthetic>"
 KINDS = frozenset({"session", "weekly_all"})
+# the period of each limit, fixed by the limit itself: a five-hour session and a week
+LENGTHS = {"session": timedelta(hours=5), "weekly_all": timedelta(days=7)}
 # no user settings, hooks, plugins or MCP servers: the gateway needs the command and nothing else
 USAGE_ARGS = (
     "-p",
@@ -196,7 +198,9 @@ def _point(row: object) -> UsagePoint | None:
         resets_at = _reset_time(row.get("resets_at"))
     except ValueError:
         return None
-    return UsagePoint(field=str(kind), fraction=percent / 100, resets_at=resets_at)
+    return UsagePoint(
+        field=str(kind), fraction=percent / 100, resets_at=resets_at, length=LENGTHS[kind]
+    )
 
 
 def _text(message: object) -> str:
@@ -267,7 +271,7 @@ def _text_points(text: str) -> tuple[UsagePoint, ...]:
             continue
         percent = float(match.group(1))
         if percent <= 100:
-            points.append(UsagePoint(field=kind, fraction=percent / 100))
+            points.append(UsagePoint(field=kind, fraction=percent / 100, length=LENGTHS[kind]))
     return tuple(points)
 
 

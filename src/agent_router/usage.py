@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Protocol
 
 from agent_router.clock import to_utc
@@ -24,11 +24,13 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class UsagePoint:
-    """One reported field: the used share of a window and when it resets."""
+    """One reported field: the used share of a window, when it resets and how long it lasts."""
 
     field: str  # source field name, e.g. "monthly"
     fraction: float  # used share 0..1
     resets_at: datetime | None = None  # UTC
+    # the limit's period as the provider defines it; None when only its reset history tells
+    length: timedelta | None = None
 
 
 @dataclass(frozen=True)
@@ -92,6 +94,13 @@ def _reset_for(window: Window | None, resets_at: datetime | None, now: datetime)
     return resets_at if resets_at > now else None
 
 
+def _length_for(window: Window | None, length: timedelta | None) -> timedelta | None:
+    """The limit's period worth recording: only a fixed window resets at the end of one."""
+    if length is None or window is None or window.kind == "rolling" or length <= timedelta(0):
+        return None
+    return length
+
+
 def observations(
     pool: Pool, spec: UsageSourceSpec, read: UsageRead, observed_at: datetime
 ) -> list[Observation]:
@@ -118,6 +127,7 @@ def observations(
                 observed_at=observed_at,
                 resets_at=_reset_for(by_id.get(window), point.resets_at, observed_at),
                 source=spec.observation_source,
+                length=_length_for(by_id.get(window), point.length),
             )
         )
     return result

@@ -17,7 +17,7 @@ import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from agent_router import __version__
@@ -184,6 +184,18 @@ def _reset_time(value: object) -> datetime | None:
         raise ValueError("reset time is outside the supported range") from exc
 
 
+def _window_length(value: object) -> timedelta | None:
+    """The meter's period from `windowDurationMins`; a missing or bad value is unknown."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    if not math.isfinite(value) or value <= 0:
+        return None
+    try:
+        return timedelta(minutes=value)
+    except OverflowError:
+        return None
+
+
 def _point(kind: str, row: object) -> UsagePoint | None:
     """One rate-limit meter as a point; a bad percent or reset time skips it."""
     if not isinstance(row, Mapping):
@@ -197,7 +209,12 @@ def _point(kind: str, row: object) -> UsagePoint | None:
         resets_at = _reset_time(row.get("resetsAt"))
     except ValueError:
         return None
-    return UsagePoint(field=kind, fraction=percent / 100, resets_at=resets_at)
+    return UsagePoint(
+        field=kind,
+        fraction=percent / 100,
+        resets_at=resets_at,
+        length=_window_length(row.get("windowDurationMins")),
+    )
 
 
 def _points(limits: object) -> tuple[UsagePoint, ...]:

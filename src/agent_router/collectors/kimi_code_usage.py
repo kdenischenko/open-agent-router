@@ -19,7 +19,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 import httpx
@@ -43,6 +43,9 @@ MIN_VERSION = "2.8.1"  # `web --json` first shipped here; older CLIs reject the 
 USAGE_ARGS = ("web", "--json", "--port", "0", "--log-level", "silent")
 USAGE_PATH = "/api/v1/oauth/usage"
 FIELDS = ("limit5h", "limit7d", "monthTotal", "monthCode")
+# the period of the five-hour and weekly limits is fixed by the limit itself; a monthly
+# quota's period runs from one reset to the next, so it comes from the reset history
+LENGTHS = {"limit5h": timedelta(hours=5), "limit7d": timedelta(days=7)}
 
 # on_ready gets the origin, the ephemeral token and the seconds left of the read budget; its
 # UsageRead is the read's result. The runner returns (failure, read); exactly one is not None.
@@ -223,7 +226,9 @@ def _point(field: str, meter: object) -> UsagePoint | None:
         resets_at = _reset_time(meter.get("resetAt"))
     except ValueError:
         return None
-    return UsagePoint(field=field, fraction=float(ratio), resets_at=resets_at)
+    return UsagePoint(
+        field=field, fraction=float(ratio), resets_at=resets_at, length=LENGTHS.get(field)
+    )
 
 
 def _points(usages: object) -> tuple[UsagePoint, ...]:
