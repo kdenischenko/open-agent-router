@@ -1708,9 +1708,37 @@ def test_request_id_is_scoped_per_caller(api, rig) -> None:
 
 
 @requires_git
-@pytest.mark.parametrize("change", [{"scenario": "exit 1"}, {"mode": "write"}])
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"scenario": "exit 1"},
+        {"cwd": "другой каталог"},  # non-ascii on purpose
+        {"mode": "write"},
+        {"tier": "strong"},
+        {"kind": "research"},
+        {"route": "fake/main"},
+        {"timeout_s": 30},
+        {"exclude_pools": ["pool-a"]},
+        {"prefer_routes": ["fake/main"]},
+        {"review_of": "j_missing"},
+    ],
+    ids=[
+        "prompt",
+        "cwd",
+        "mode",
+        "tier",
+        "kind",
+        "route",
+        "timeout_s",
+        "exclude_pools",
+        "prefer_routes",
+        "review_of",
+    ],
+)
 def test_conflicting_reuse_of_a_request_id_is_rejected(api, rig, change) -> None:
     assert submit_body(api, rig, request_id="req-1").status_code == 201
+    if "cwd" in change:
+        change["cwd"] = rig.plain(change["cwd"])
 
     response = submit_body(api, rig, request_id="req-1", **change)
 

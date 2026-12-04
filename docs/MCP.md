@@ -64,8 +64,9 @@ full `log_tail`, attempts and timestamps.
   omitted. When the submit's answer is lost because the gateway is unreachable, the tool
   retries up to twice with the same `request_id`, and the gateway returns the existing job
   instead of starting a second one; a rejection is never retried. When you repeat such a
-  submit yourself, pass the same `request_id` again. A repeated id whose prompt, directory
-  or mode does not match the stored job is rejected with `request_id_conflict`.
+  submit yourself, pass the same `request_id` again. A repeated id whose request identity —
+  prompt, directory, mode, tier, kind, route, timeout, pool exclusions, route preferences or
+  review target — does not match the stored job is rejected with `request_id_conflict`.
 - Write the job with full context: the directory it may work in, the expected result
   and the constraints. Do not submit a second write job in the same directory until
   the first one has finished.

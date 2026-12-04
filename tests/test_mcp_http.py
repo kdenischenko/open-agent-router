@@ -229,6 +229,27 @@ def test_every_tool_returns_what_stdio_returns(
         assert remote[name] == local[name], name
 
 
+def test_changed_field_with_the_same_request_id_is_rejected(live, gateway) -> None:
+    async def main():
+        async with over_http(live, gateway.tokens.client) as client:
+            submit = {
+                "prompt": "test job\nfake: exit 0\n",
+                "cwd": gateway.cwd(),
+                "request_id": "same-request",
+            }
+            first = result_view(await client.call_tool("submit_job", submit))
+            conflict = result_view(
+                await client.call_tool("submit_job", {**submit, "tier": "strong"})
+            )
+            return first, conflict
+
+    first, conflict = anyio.run(main)
+    assert first[0] is False
+    assert conflict[0] is True
+    assert "request_id_conflict" in conflict[1][0]
+    assert "request_id is already used for a different job" in conflict[1][0]
+
+
 def test_admin_token_is_accepted(live, gateway) -> None:
     async def main():
         async with over_http(live, gateway.tokens.admin) as client:

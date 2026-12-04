@@ -554,12 +554,14 @@ job — as `bad_request`.
 `POST /jobs` takes an optional `request_id`: 1–128 characters of `[A-Za-z0-9._:-]`; any other
 value is rejected `422 bad_request_id`. The pair (caller or empty string, `request_id`) is the
 idempotency key of the submit, enforced by the UNIQUE index on the `jobs` table — the constraint
-is the source of truth, so two concurrent submits with one key still create one job. A repeated
-submit with a known key and the same prompt hash, working directory and mode returns the existing
-job with `200` (same `{"job_id", "status"}` body, no new job, no announce, no classifier submit),
-while a new job answers `201`. A key reused with a different prompt, directory or mode is rejected
-`422 request_id_conflict`. The key is remembered only while the job is kept: after `purge` the
-same `request_id` creates a new job again.
+is the source of truth, so two concurrent submits with one key still create one job. The identity
+of a submit is its prompt hash, normalized working directory, mode, tier, kind, route, `timeout_s`,
+`review_of`, the set of `excluded_pools` (unordered, so a permutation replays) and the tuple of
+`preferred_routes` (ordered, so a permutation is a different request). A repeated submit with a
+known key and the same identity returns the existing job with `200` (same `{"job_id", "status"}`
+body, no new job, no announce, no classifier submit), while a new job answers `201`. A key reused
+with any differing identity field is rejected `422 request_id_conflict`. The key is remembered
+only while the job is kept: after `purge` the same `request_id` creates a new job again.
 
 Tokens are files `client.token` / `admin.token` in the gateway home, created by `init` (or the first
 `serve`) with owner-only permissions where the OS supports them. The dashboard (`web.py`, Jinja2, no
