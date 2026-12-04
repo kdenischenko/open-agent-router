@@ -111,3 +111,29 @@ def test_a_database_written_by_0_5_0_upgrades_and_keeps_its_rows(tmp_path: Path)
         assert observation.source == "manual"
     finally:
         store.close()
+
+
+def test_a_wal_database_from_a_newer_build_keeps_its_database_and_wal_bytes(
+    tmp_path: Path,
+) -> None:
+    store = open_store(StorageSettings(), tmp_path)
+    store.close()
+    path = tmp_path / "agent-router.sqlite"
+    writer = sqlite3.connect(path)
+    try:
+        writer.execute("PRAGMA wal_autocheckpoint = 0")
+        writer.execute(f"PRAGMA user_version = {LATEST_SCHEMA + 1}")
+        writer.execute("CREATE TABLE from_the_future (x INTEGER)")
+        writer.commit()
+        wal = tmp_path / "agent-router.sqlite-wal"
+        assert wal.stat().st_size > 0
+        before = (path.read_bytes(), wal.read_bytes())
+
+        with pytest.raises(SchemaTooNewError):
+            open_store(StorageSettings(), tmp_path)
+        with pytest.raises(ExportError):
+            run_export(path, tmp_path / "out", datetime(2026, 1, 1, tzinfo=UTC), None, "jsonl")
+
+        assert (path.read_bytes(), wal.read_bytes()) == before
+    finally:
+        writer.close()
