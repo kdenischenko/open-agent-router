@@ -550,6 +550,7 @@ def test_classifier_result_is_stored_on_next_tick(make_rig) -> None:
     voted = [data for kind, data in rig.bus.seen if kind == "classifier.voted"]
     assert voted[0] == {
         "job_id": job.id,
+        "job": job.id,
         "classifier_id": "systemone",
         "tier": "cheap",
         "confidence": 0.8,

@@ -8,16 +8,19 @@ import subprocess
 import sys
 import unicodedata
 from pathlib import Path
+from typing import get_args
 
 import pytest
 
 from agent_router import jobs as jobs_module
 from agent_router.config import Config, TaskSettings
 from agent_router.jobs import (
+    OUTCOMES,
     STATUSES,
     TERMINAL,
     AttemptResult,
     JobRequest,
+    Outcome,
     RequestRejected,
     can_transition,
     new_job_id,
@@ -453,3 +456,8 @@ def test_check_cwd_error_has_no_os_text(config: Config, root: Path, monkeypatch)
     assert "OSError" in caught.value.message
     assert str(root) not in caught.value.message
     assert root.as_posix() not in caught.value.message
+
+
+def test_every_stored_attempt_outcome_is_in_the_published_vocabulary() -> None:
+    assert set(OUTCOMES) == {"ok", "limit", "error", "timeout", "cancelled", "gateway_restarted"}
+    assert set(get_args(Outcome)) == set(OUTCOMES)

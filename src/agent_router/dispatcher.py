@@ -543,6 +543,7 @@ class Dispatcher(RecoveryMixin):
                 "classifier.voted",
                 {
                     "job_id": job_id,
+                    "job": job_id,
                     "classifier_id": vote.classifier_id,
                     "tier": vote.tier,
                     "confidence": vote.confidence,

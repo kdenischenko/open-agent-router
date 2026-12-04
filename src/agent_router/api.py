@@ -556,7 +556,12 @@ def rate(gateway: Gateway, job_id: str, body: RatingBody) -> dict[str, Any]:
     dispatcher.jobs.add_rating(rating)
     gateway.bus.publish(
         "job.rated",
-        {"job_id": job_id, "value": rating.value, "should_tier": rating.should_tier},
+        {
+            "job_id": job_id,
+            "job": job_id,
+            "value": rating.value,
+            "should_tier": rating.should_tier,
+        },
     )
     return job_json(job, dispatcher.jobs.attempts(job_id), rating)
 
