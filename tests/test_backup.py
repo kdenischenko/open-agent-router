@@ -223,12 +223,15 @@ def test_backup_refuses_the_live_database_and_its_sidecar_files(tmp_path: Path, 
     if target.name != target.name.lower() and not target.parent.joinpath(target.name).exists():
         writer.close()
         pytest.skip("file system is case-sensitive")
-    before = sorted(path.name for path in tmp_path.iterdir())
+    database_files = [source.with_name(source.name + suffix) for suffix in ("", "-wal")]
+    before = [path.read_bytes() for path in database_files]
     try:
         with pytest.raises(BackupTargetError) as error:
             backup_database(source, target)
         assert error.value.code == "bad_backup_target"
-        assert sorted(path.name for path in tmp_path.iterdir()) == before
+        # no temporary copy is left next to the target
+        assert not list(tmp_path.glob(f".{target.name}.*.tmp"))
+        assert [path.read_bytes() for path in database_files] == before
         writer.execute("INSERT INTO item (body) VALUES ('after')")
         writer.commit()
     finally:

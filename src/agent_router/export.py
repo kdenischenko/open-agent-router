@@ -16,7 +16,7 @@ from typing import Any, Literal
 from agent_router.config import effort_of
 from agent_router.jobs import Attempt, Job, Rating
 from agent_router.jobstore import _ATTEMPT_COLUMNS, _RATING_COLUMNS, _attempt, _job, _rating
-from agent_router.store import from_us, to_us
+from agent_router.store import LATEST_SCHEMA, from_us, schema_too_new_message, to_us
 
 JOB_CSV_COLUMNS = (
     "id",
@@ -454,6 +454,8 @@ def export(
             f"database schema is version {version}, export requires {REQUIRED_SCHEMA}:"
             " restart the gateway with the new version and it will migrate the database"
         )
+    if version > LATEST_SCHEMA:
+        raise ExportError(schema_too_new_message(version))
     salt = _salt(db_path)
     conn = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)
     try:

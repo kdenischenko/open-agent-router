@@ -347,6 +347,7 @@ def migrate_jobs_schema(store: Store) -> None:
     store.migrate(10, _SCHEMA_V10)
     store.migrate(11, _SCHEMA_V11)
     store.migrate(12, ["ALTER TABLE observations ADD COLUMN length_s INTEGER"])
+    # a new migration also raises store.LATEST_SCHEMA
 
 
 _ATTEMPT_COLUMNS = (
