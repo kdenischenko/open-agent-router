@@ -27,3 +27,4 @@ venv/
 env/
 .pypirc
 .scratch/
+!tests/fixtures/*.sqlite

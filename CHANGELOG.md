@@ -25,6 +25,9 @@ All notable changes are documented here. The format follows
 
 ### Fixed
 
+- A database written by a newer version is refused before anything in it changes: the store,
+  the gateway and `export` fail with a message naming the database's schema version and the
+  latest one this build supports, instead of reading and writing it as if it were compatible.
 - A reset reported further ahead than one window, as after an early subscription renewal, is
   kept instead of dropped, both from usage sources and in manual calibration.
 - Pace comes from the provider's facts only. A window's reset is the one its latest reading
