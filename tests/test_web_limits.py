@@ -138,6 +138,7 @@ def test_known_window_renders_a_limit_card(web, rig, monkeypatch, path):
     progress = r'<progress\b(?=[^>]*max="100")(?=[^>]*value="40.0")[^>]*>'
     assert re.search(progress, bar)
     assert "expected 50.0%" in class_block(window_html, "limit-usage")
+    assert "forecast 80.0% at reset" in class_block(window_html, "limit-usage")
     pace = (
         r'<\w+\b(?=[^>]*class="[^"]*\busage-pace\b)'
         r'(?=[^>]*data-expected="50.0")(?=[^>]*\bhidden\b)[^>]*>'
@@ -165,6 +166,18 @@ def test_window_ahead_of_expected_pace(web, rig, monkeypatch):
     status = class_block(text, "limit-status")
     assert "ahead of pace" in status
     assert "approval-badge--warn" in status
+
+
+def test_limit_table_shows_forecast_and_period_start(web, rig, monkeypatch):
+    window = window_json(window_start="2026-12-04T05:23:00+00:00")
+    text = show_limits(web, rig, monkeypatch, [pool_json(window)], "/fragments/limits").text
+
+    table = element_block(text, r'<details\b[^>]*class="limit-table"[^>]*>')
+    headers = re.findall(r'<th scope="col">([^<]+)</th>', table)
+    assert headers[3:7] == ["Expected", "Behind", "Forecast", "Period start"]
+    cells = re.findall(r"<td>([^<]*)</td>", table)
+    assert "80.0%" in cells
+    assert not any(cell.strip() == "—" for cell in cells[4:6])
 
 
 @pytest.mark.parametrize("path", PATHS)

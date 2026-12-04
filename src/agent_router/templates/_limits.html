@@ -70,6 +70,7 @@
         <p class="limit-usage">
           <strong>{{ '%.1f%%'|format(window.used * 100) }} used</strong>
           {% if window.expected is not none %}<span>expected {{ '%.1f%%'|format(window.expected * 100) }}</span>{% endif %}
+          {% if window.forecast is not none %}<span>forecast {{ '%.1f%%'|format(window.forecast * 100) }} at reset</span>{% endif %}
         </p>
         {% endif %}
         <p class="limit-reset">Reset:
@@ -144,6 +145,8 @@
           <th scope="col">Usage</th>
           <th scope="col">Expected</th>
           <th scope="col">Behind</th>
+          <th scope="col">Forecast</th>
+          <th scope="col">Period start</th>
           <th scope="col">Reset</th>
           <th scope="col">Source</th>
           <th scope="col">Age</th>
@@ -159,6 +162,8 @@
             <td>{% if window.used is none %}—{% else %}{{ '%.1f%%'|format(window.used * 100) }}{% endif %}</td>
             <td>{% if window.expected is none %}—{% else %}{{ '%.1f%%'|format(window.expected * 100) }}{% endif %}</td>
             <td>{% if window.lag is none %}—{% else %}{{ '%.1f%%'|format(window.lag * 100) }}{% endif %}</td>
+            <td>{% if window.forecast is none %}—{% else %}{{ '%.1f%%'|format(window.forecast * 100) }}{% endif %}</td>
+            <td>{% if window.window_start %}{{ local(window.window_start) }}{% else %}—{% endif %}</td>
             <td>{% if window.resets_at %}{{ local(window.resets_at) }}{% elif window.kind == 'fixed' and not window.anchored %}set the reset time{% else %}—{% endif %}</td>
             <td>{{ window.source or '—' }}{% if window.estimated %} (estimate){% endif %}</td>
             <td>{{ window.age_s|age }}</td>

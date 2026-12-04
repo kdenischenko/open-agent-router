@@ -468,6 +468,11 @@ def _status_window_line(window: dict) -> str:
     if window.get("role", "pace") == "pace":
         # a guard window only caps usage, it has no expected pace
         parts.append(f"expected {_percent(window.get('expected'))}")
+        parts.append(f"lag {_percent(window.get('lag'))}")
+        parts.append(f"forecast {_percent(window.get('forecast'))}")
+    window_start = window.get("window_start")
+    if window_start:
+        parts.append(f"start: {format_local(window_start)}")
     parts.append(f"reset: {format_local(resets_at) if resets_at else 'unknown'}")
     parts.append(f"source: {window.get('source') or 'no data'}")
     parts.append(f"figure: {window.get('figure_source') or 'unknown'}")

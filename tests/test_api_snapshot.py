@@ -61,6 +61,8 @@ WINDOW_FIELDS = {
     "expected",
     "lag",
     "urgency",
+    "forecast",
+    "window_start",
     "resets_at",
     "source",
     "figure_source",

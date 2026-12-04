@@ -159,6 +159,8 @@ def _pace_reason(status: PoolStatus) -> str:
         f" {_percent(pace.state.used or 0.0)}% used,"
         f" {_percent(1.0 - expected)}% left"
     )
+    if pace.forecast is not None:
+        detail += f", forecast {_percent(pace.forecast)}% at reset"
     return f"{verb} by {_percent(abs(lag))} pp ({detail})"
 
 

@@ -417,6 +417,8 @@ def window_json(**changes):
         "known": True,
         "used": 0.4,
         "expected": 0.5,
+        "forecast": 0.8,
+        "window_start": None,
         "lag": 0.1,
         "resets_at": None,
         "source": "manual",

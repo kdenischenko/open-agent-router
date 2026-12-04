@@ -172,7 +172,12 @@ before the reset, so the score divides it by the remaining share of the window (
 = (1 - used) / (1 - expected) - 1` — how many times faster than an even pace the pool must
 spend to use up its window. The pool's urgency, like its lag, is the minimum across its pace
 windows (the window closest to exhaustion dominates), so a pool whose reset is near and whose
-allowance is still unspent outranks a pool with the same lag but weeks of time left. The same
+allowance is still unspent outranks a pool with the same lag but weeks of time left. Each pace
+window also carries a `forecast`: the used share at the reset if the period's average spend rate
+holds, `used + used / (now - start) * (reset - now)`, where `start` is the window's period start.
+It is 0 when nothing is used, may exceed 1 (the allowance runs out before the reset), and is null
+without a reset or before any time of the period has passed. `status` returns it with
+`window_start` next to `expected` and `lag`, and an `advice` choice reason ends with it. The same
 function backs the `advice` API and CLI, so the shown recommendation is exactly what a job with
 the same tier, mode and caller would get. `GET /advice` takes `review_of` as a job id; its
 `preferred` field is always an empty list.

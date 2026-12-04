@@ -158,7 +158,8 @@ def test_weight_shifts_by_points() -> None:
     decision = decide(CHEAP, snap, [RouteView(a, weight=-20.0), RouteView(b)])
     assert ids(decision) == ["b/1", "a/1"]
     assert reason_of(decision, "a/1") == (
-        "behind pace by 15 pp (week: 50% of time elapsed, 35% used, 50% left), weight −20"
+        "behind pace by 15 pp (week: 50% of time elapsed, 35% used, 50% left,"
+        " forecast 70% at reset), weight −20"
     )
     assert reason_of(decision, "b/1") == _pace_reason(snap.pools["b"])
 

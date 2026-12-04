@@ -180,6 +180,8 @@ def _window_json(pace: WindowPace, now: datetime, observation_source: str | None
         "expected": pace.expected,
         "lag": pace.lag,
         "urgency": pace.urgency,
+        "forecast": pace.forecast,
+        "window_start": _iso(state.window_start),
         "resets_at": _iso(state.resets_at),
         "source": state.source,
         "figure_source": _figure_source(state.source, observation_source),

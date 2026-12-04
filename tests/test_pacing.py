@@ -209,3 +209,48 @@ def test_pool_urgency_is_minimum_of_pace_windows():
     ]
     status = pool_status(make_pool(week, month), states, NOW)
     assert status.urgency == pytest.approx(min(0.10 / 0.50, 0.10 / 0.10))
+
+
+# --- forecast -------------------------------------------------------------------
+
+
+def test_forecast_carries_the_average_spend_of_the_period_to_the_reset():
+    w = win()
+    start = NOW - timedelta(days=2)
+    pace = window_pace(w, known(w, 0.2, start, NOW + timedelta(days=5)), NOW)
+    # 0.1 a day for 2 days, 5 more days at the same rate
+    assert pace.forecast == pytest.approx(0.7)
+
+
+def test_forecast_may_exceed_the_whole_window():
+    w = win()
+    start = NOW - timedelta(days=1)
+    pace = window_pace(w, known(w, 0.3, start, NOW + timedelta(days=6)), NOW)
+    assert pace.forecast == pytest.approx(2.1)
+
+
+def test_forecast_is_zero_when_nothing_is_used():
+    w = win()
+    pace = window_pace(w, known(w, 0.0, NOW, NOW + timedelta(days=7)), NOW)
+    assert pace.forecast == 0.0
+
+
+def test_no_forecast_without_reset_or_elapsed_time():
+    w = win()
+    assert window_pace(w, known(w, 0.5), NOW).forecast is None
+    assert window_pace(w, known(w, 0.5, NOW, NOW + timedelta(days=7)), NOW).forecast is None
+
+
+def test_guard_window_has_no_forecast():
+    w = win("5h", "5h", "fixed", "guard")
+    assert window_pace(w, fixed_state(w, 0.5, 0.5, timedelta(hours=5)), NOW).forecast is None
+
+
+def test_early_renewal_paces_from_the_moment_it_was_seen():
+    w = win("month", "1mo")
+    seen = datetime(2026, 12, 4, 5, 23, tzinfo=UTC)
+    state = known(w, 0.0, seen, datetime(2027, 1, 6, tzinfo=UTC), observed=seen)
+    pace = window_pace(w, state, seen)
+    assert pace.expected == pytest.approx(0.0)
+    assert pace.lag == pytest.approx(0.0)
+    assert pace.forecast == 0.0

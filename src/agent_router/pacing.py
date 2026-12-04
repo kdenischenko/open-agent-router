@@ -23,6 +23,7 @@ class WindowPace:
     lag: float | None
     blocked: bool
     urgency: float | None
+    forecast: float | None = None  # used share at the reset if the period's average rate holds
 
 
 @dataclass(frozen=True)
@@ -38,10 +39,10 @@ class PoolStatus:
 
 
 def window_pace(window: Window, state: WindowState, now: datetime) -> WindowPace:
-    """Expected usage, lag and urgency; computed only for a known pace window with a reset."""
+    """Expected usage, lag, urgency and forecast; only for a known pace window with a reset."""
     now = to_utc(now)
     used = state.used if state.known else None
-    expected = lag = urgency = None
+    expected = lag = urgency = forecast = None
     if (
         window.role == "pace"
         and used is not None
@@ -54,6 +55,7 @@ def window_pace(window: Window, state: WindowState, now: datetime) -> WindowPace
         lag = expected - used
         # how much faster than an even pace the pool must spend to use up its window
         urgency = lag / max(1.0 - expected, TIME_LEFT_FLOOR)
+        forecast = _forecast(used, state.window_start, state.resets_at, now)
     blocked = used is not None and used >= window.block_at - _EPS
     return WindowPace(
         window=window,
@@ -62,7 +64,22 @@ def window_pace(window: Window, state: WindowState, now: datetime) -> WindowPace
         lag=lag,
         blocked=blocked,
         urgency=urgency,
+        forecast=forecast,
     )
+
+
+def _forecast(used: float, start: datetime, reset: datetime, now: datetime) -> float | None:
+    """Used share at the reset: the period's average spend rate carried to the reset.
+
+    None when no time of the period has passed yet, so a rate cannot be measured.
+    """
+    if used <= 0.0:
+        return 0.0
+    elapsed = (now - start).total_seconds()
+    if elapsed <= 0.0:
+        return None
+    left = max(0.0, (reset - now).total_seconds())
+    return used + used / elapsed * left
 
 
 def blocked_until(pace: WindowPace) -> datetime | None:
