@@ -207,8 +207,9 @@ code when there is no data. Each pool maps source fields to its window ids with
 `[pools.usage] windows`, and the mapped points become observations with
 `source = spec.observation_source` (e.g. `opencode_go_usage`); the newest observation of a window
 wins, and for `usd` windows journal spend after it is added on top, as above. A rolling window
-gets no reset time, and a fixed window's reset is dropped when it is not in the future or lies
-more than one window ahead, the same bounds manual calibration enforces. `[usage].mode = "auto"`
+gets no reset time, and a fixed window's reset is dropped when it is not in the future, the same
+rule manual calibration enforces; a reset further ahead than one window is kept as reported, since
+a renewed subscription resets a whole period after the renewal. `[usage].mode = "auto"`
 reads the sources on every `[usage].interval`; `"manual"` keeps calibration-only behavior. A pool
 may override the mode.
 The shipped `opencode-go` source reads the OpenCode Go plan meters (`rolling`, `weekly`,
