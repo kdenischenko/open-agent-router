@@ -488,7 +488,12 @@ Adapters (`adapters/`) build argv/stdin and parse output:
 
 Every adapter prepends a preamble to the prompt: work only in the given directory, no
 `git commit` / `git push` / history rewriting, no long-running background processes, end with a
-concise report; read mode adds "do not create, modify, or delete any files". Each adapter module
+concise report; read mode adds "do not create, modify, or delete any files". Jobs below the
+strong tier also get a plan-of-work block: split the task into a numbered list of small steps,
+do them one at a time and check each result, prefer several small edits over one large rewrite,
+and split a twice-failed step instead of repeating it; the cheap variant asks for finer steps and
+a closing report of what remains when stuck. The block keeps weaker models from stalling on one
+large action. Each adapter module
 exposes `HARNESS = HarnessSpec(...)` and registers via the `agent_router.harnesses` entry-point
 group; counters use `agent_router.counters`.
 
