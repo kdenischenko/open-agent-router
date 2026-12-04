@@ -67,6 +67,13 @@ over HTTP at `/mcp` pick up the new version with the gateway restart alone; a st
 client keeps one `agent-router mcp` process per harness, and each harness must be
 restarted or reconfigured. Both transports are described in [MCP.md](MCP.md).
 
+A new version may migrate the database to a newer schema on its first start; the
+migration is one-way. To downgrade, restore a backup taken with the older version
+(`agent-router backup`, see [Backup and restore](#backup-and-restore)). An older
+version refuses a database written by a newer one, before changing anything in it:
+`serve` and the other commands that open the store exit with `database schema is
+version N, this build supports up to M`, and `export` fails with the same message.
+
 ## 3. Create the config and tokens
 
 ```powershell

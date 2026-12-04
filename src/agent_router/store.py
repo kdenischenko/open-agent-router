@@ -130,11 +130,40 @@ _SCHEMA_V1 = (
 )
 
 
+# Latest schema version this build reads and writes; the job store migrations end here
+LATEST_SCHEMA = 12
+
+
+class SchemaTooNewError(sqlite3.DatabaseError):
+    """The database was written by a newer build; nothing in it was changed."""
+
+
+def schema_too_new_message(found: int) -> str:
+    return (
+        f"database schema is version {found}, this build supports up to {LATEST_SCHEMA}:"
+        " upgrade agent-router or restore a backup taken with this version"
+    )
+
+
+def check_schema_not_newer(path: Path) -> None:
+    """Raises SchemaTooNewError for a database newer than this build; reads only."""
+    if not path.exists():
+        return
+    conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+    try:
+        found = int(conn.execute("PRAGMA user_version").fetchone()[0])
+    finally:
+        conn.close()
+    if found > LATEST_SCHEMA:
+        raise SchemaTooNewError(schema_too_new_message(found))
+
+
 class SqliteStore:
     """SQLite: WAL, synchronous=NORMAL, 5 s busy_timeout, one connection per thread."""
 
     def __init__(self, path: Path) -> None:
         self.path = Path(path)
+        check_schema_not_newer(self.path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._local = threading.local()
         self._lock = threading.Lock()
@@ -191,6 +220,8 @@ class SqliteStore:
         """Migrate schema to `version` (from `version - 1`); a completed migration is skipped."""
         with self.transaction() as conn:
             current = int(conn.execute("PRAGMA user_version").fetchone()[0])
+            if current > LATEST_SCHEMA:
+                raise SchemaTooNewError(schema_too_new_message(current))
             if current >= version:
                 return
             if current != version - 1:
