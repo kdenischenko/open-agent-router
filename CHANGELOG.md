@@ -46,6 +46,10 @@ All notable changes are documented here. The format follows
   reported and the newest reading of the previous period.
 - The calibration preview no longer shows an expected share derived from the calendar: the
   period comes from the provider's readings, and the Limits page shows it after saving.
+- A repeated `request_id` replays only when the full request identity matches — prompt hash,
+  normalized directory, mode, tier, kind, route, timeout, `review_of`, excluded pools as an
+  unordered set and preferred routes as an ordered tuple; any difference is rejected with
+  `request_id_conflict`.
 - Automatic routing no longer takes caller constraints that change its choice. A job or an
   advice request with `exclude_pools` or `prefer_routes` (`--exclude-pool`, `--prefer-route`)
   is rejected with `422 routing_override` in the API, CLI, MCP and dashboard, with or without

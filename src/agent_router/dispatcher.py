@@ -318,8 +318,9 @@ class Dispatcher(RecoveryMixin):
     def submit_tracked(self, req: JobRequest) -> tuple[Job, bool]:
         """Submit a job; returns the job and whether it was created by this call.
 
-        A request_id makes the submit idempotent: a repeated request with the same prompt,
-        directory and mode returns the existing job instead of creating a second one.
+        A request_id makes the submit idempotent: a repeated request returns the existing job
+        only when its prompt, directory, mode, tier, kind, route, timeout, excluded pools,
+        preferred routes and review target all match.
         """
         existing = self._request_replay(req)
         if existing is not None:
@@ -374,10 +375,18 @@ class Dispatcher(RecoveryMixin):
 
     def _replayed(self, existing: Job, req: JobRequest) -> Job:
         """The existing job, or request_id_conflict when the same key names a different job."""
+        stored = existing.request
         same = (
-            existing.request.mode == req.mode
+            stored.mode == req.mode
             and existing.prompt_sha256 == hashlib.sha256(req.prompt.encode("utf-8")).hexdigest()
-            and directory_key(existing.request.cwd) == directory_key(req.cwd)
+            and directory_key(stored.cwd) == directory_key(req.cwd)
+            and stored.tier == req.tier
+            and stored.kind == req.kind
+            and stored.route == req.route
+            and stored.timeout_s == req.timeout_s
+            and frozenset(stored.excluded_pools) == frozenset(req.excluded_pools)
+            and tuple(stored.preferred_routes) == tuple(req.preferred_routes)
+            and stored.review_of == req.review_of
         )
         if not same:
             raise RequestRejected(
