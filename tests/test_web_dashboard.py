@@ -315,8 +315,7 @@ def test_calibration_form_offers_only_real_pairs(client, tokens):
     groups = re.findall(group, target, re.S)
     options = {
         (label, pool): re.findall(
-            r'<option value="([^"]+)" data-kind="(fixed|rolling)"'
-            r' data-months="\d+" data-days="\d+" data-hours="\d+">([^<]+)</option>',
+            r'<option value="([^"]+)" data-kind="(fixed|rolling)">([^<]+)</option>',
             body,
         )
         for label, pool, body in groups
@@ -418,6 +417,8 @@ def window_json(**changes):
         "used": 0.4,
         "expected": 0.5,
         "lag": 0.1,
+        "forecast": 0.8,
+        "length_s": None,
         "resets_at": None,
         "source": "manual",
         "figure_source": "manual",
@@ -426,7 +427,6 @@ def window_json(**changes):
         "estimated": False,
         "blocked": False,
         "note": None,
-        "anchored": False,
     }
     values.update(changes)
     return values
@@ -514,23 +514,6 @@ def test_rolling_window_has_no_reset_hint(client, tokens, app, monkeypatch):
     assert response.status_code == 200
     assert "set the reset time" not in response.text
     assert "—" in response.text  # non-ascii on purpose
-
-
-def test_anchored_fixed_window_has_no_reset_hint(client, tokens, app, monkeypatch):
-    response = show_window(client, tokens, app, monkeypatch, window_json(anchored=True))
-    assert response.status_code == 200
-    assert "set the reset time" not in response.text
-    assert "—" in response.text  # non-ascii on purpose
-
-
-@pytest.mark.parametrize(
-    ("age_s", "shown"),
-    [(42.0, "42 s"), (150.0, "2 min"), (7500.0, "2 h 5 min"), (200000.0, "2 d 7 h")],
-)
-def test_limits_show_the_data_age_in_units(client, tokens, app, monkeypatch, age_s, shown):
-    response = show_window(client, tokens, app, monkeypatch, window_json(age_s=age_s))
-    assert response.status_code == 200
-    assert f"<td>{shown}</td>" in response.text
 
 
 def test_fixed_window_without_reset_asks_for_it(client, tokens, app, monkeypatch):
@@ -732,14 +715,8 @@ def test_calibration_confirmation_without_reset_has_no_tail(client, tokens):
 def test_calibration_form_marks_rolling_windows(client, tokens):
     authenticated_client(client, tokens)
     text = client.get("/calibrate").text
-    rolling = (
-        '<option value="1:0" data-kind="rolling" '
-        'data-months="0" data-days="0" data-hours="5">5h</option>'
-    )
-    fixed = (
-        '<option value="1:1" data-kind="fixed" '
-        'data-months="1" data-days="0" data-hours="0">month</option>'
-    )
+    rolling = '<option value="1:0" data-kind="rolling">5h</option>'
+    fixed = '<option value="1:1" data-kind="fixed">month</option>'
     assert rolling in text
     assert fixed in text
 

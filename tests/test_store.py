@@ -8,6 +8,7 @@ import pytest
 
 from agent_router import plugins
 from agent_router.config import ConfigError, StorageSettings
+from agent_router.jobstore import migrate_jobs_schema
 from agent_router.store import CounterSample, Observation, SqliteStore, open_store
 
 T0 = datetime(2026, 11, 12, 10, tzinfo=UTC)
@@ -372,3 +373,39 @@ def test_counter_at_none_outside_tolerance(store):
     store.add_counter_sample(CounterSample("p", 10.0, T0 - timedelta(minutes=30)))
     store.add_counter_sample(CounterSample("p", 11.0, T0 + timedelta(minutes=40)))
     assert store.counter_at("p", T0, timedelta(minutes=15)) is None
+
+
+def test_window_length_needs_the_migrated_schema(store):
+    with pytest.raises(RuntimeError, match="observations.length_s"):
+        store.add_observation(Observation("p", "week", 0.1, T0, None, "codex", timedelta(days=7)))
+
+
+def test_window_length_is_stored_and_found(store):
+    migrate_jobs_schema(store)
+    week = timedelta(days=7)
+    store.add_observation(Observation("p", "week", 0.1, T0, T0 + week, "codex", week))
+    store.add_observation(Observation("p", "week", 0.2, T0 + timedelta(hours=1), None, "manual"))
+    assert store.observations("p", "week")[1].length == week
+    assert store.last_length("p", "week") == week
+    # a new length is a new reading even when the figure and the reset stay the same
+    later = T0 + timedelta(hours=2)
+    assert store.add_observation(Observation("p", "week", 0.2, later, None, "manual")) is False
+    assert store.add_observation(
+        Observation("p", "week", 0.2, later, None, "codex", timedelta(days=6))
+    )
+    assert store.last_length("p", "week") == timedelta(days=6)
+
+
+def test_earlier_reset_skips_manual_and_later_resets(store):
+    first, second, third = (T0 + timedelta(days=days) for days in (1, 31, 61))
+    store.add_observation(Observation("p", "month", 0.5, T0, first, "kimi"))
+    store.add_observation(Observation("p", "month", 0.1, T0 + timedelta(days=2), second, "kimi"))
+    store.add_observation(Observation("p", "month", 0.2, T0 + timedelta(days=3), third, "manual"))
+    assert store.earlier_reset("p", "month", third) == second
+    assert store.earlier_reset("p", "month", second) == first
+    assert store.earlier_reset("p", "month", first) is None
+
+
+def test_window_length_must_be_positive():
+    with pytest.raises(ValueError, match="window length"):
+        Observation("p", "week", 0.1, T0, None, "codex", timedelta(0))

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -92,9 +92,9 @@ def build(handler, env: dict[str, str] | None = None) -> OpenCodeGoUsage:
 
 def go_pool() -> Pool:
     """A pool shaped like the template's OpenCode Go pool, with all three meters mapped."""
-    guard = Window("5h", Duration(hours=5), "rolling", "guard", None, None, 1.0)
-    week = Window("week", Duration(days=7), "rolling", "guard", None, None, 1.0)
-    month = Window("month", Duration(months=1), "fixed", "pace", None, None, 1.0)
+    guard = Window("5h", Duration(hours=5), "rolling", "guard", None, 1.0)
+    week = Window("week", Duration(days=7), "rolling", "guard", None, 1.0)
+    month = Window("month", Duration(months=1), "fixed", "pace", None, 1.0)
     usage = PoolUsage(
         source="opencode-go",
         windows={"rolling": "5h", "weekly": "week", "monthly": "month"},
@@ -119,8 +119,8 @@ def test_ok_read_reports_every_meter() -> None:
 
     assert read.ok
     assert read.points == (
-        UsagePoint("rolling", 0.3, datetime(2026, 11, 21, 15, tzinfo=UTC)),
-        UsagePoint("weekly", 1.0, datetime(2026, 11, 23, tzinfo=UTC)),
+        UsagePoint("rolling", 0.3, datetime(2026, 11, 21, 15, tzinfo=UTC), timedelta(hours=5)),
+        UsagePoint("weekly", 1.0, datetime(2026, 11, 23, tzinfo=UTC), timedelta(days=7)),
         UsagePoint("monthly", 0.5, datetime(2026, 12, 1, tzinfo=UTC)),
     )
     assert str(seen[0].url) == USAGE_URL

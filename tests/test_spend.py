@@ -395,7 +395,7 @@ def test_update_attempt_same_transaction(jobstore, tmp_path, monkeypatch) -> Non
 
 
 def win(kind: str = "fixed") -> Window:
-    return Window("week", parse_duration("7d"), kind, "pace", None, 10.0, 1.0)
+    return Window("week", parse_duration("7d"), kind, "pace", 10.0, 1.0)
 
 
 def pool_of(window: Window, unit: str = "usd", counter: str | None = None) -> Pool:
@@ -472,7 +472,7 @@ def test_no_base_sample_keeps_journal(store, jobstore) -> None:
 
 
 def test_percent_pool_ignores_journal(store, jobstore) -> None:
-    w = Window("week", parse_duration("7d"), "fixed", "pace", None, None, 1.0)
+    w = Window("week", parse_duration("7d"), "fixed", "pace", None, 1.0)
     observe(store, 0.4, NOW - timedelta(hours=1), NOW + timedelta(days=2))
     jobstore.add_spend(entry(NOW - timedelta(minutes=30), 5.0, estimated=True))
     state = window_state(pool_of(w, unit="percent"), w, store, NOW, TOL, spend=jobstore)

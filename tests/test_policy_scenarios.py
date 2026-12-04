@@ -190,7 +190,7 @@ def snapshot_of(config, scenario: Scenario) -> Snapshot:
             end = start + timedelta(days=7)
             states.append(
                 WindowState(
-                    pool.id, "week", True, 0.5 - lag, "manual", NOW, start, end, False, None
+                    pool.id, "week", True, 0.5 - lag, "manual", NOW, end - start, end, False, None
                 )
             )
         status = pool_status(pool, states, NOW)

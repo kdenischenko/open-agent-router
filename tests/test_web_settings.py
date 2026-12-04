@@ -32,11 +32,6 @@ def config(home, monkeypatch):
         "[[routes]]",
         1,
     )
-    text = text.replace(
-        'role = "pace"\n  limit_usd = 60',
-        'role = "pace"\n  anchor = 2026-11-01T00:00:00Z\n  limit_usd = 60',
-        1,
-    )
     return write_config(home, text)
 
 
@@ -66,7 +61,6 @@ def test_settings_shows_configuration_and_doctor_hints(client, tokens):
         "1mo",
         "fixed",
         "pace",
-        "2026-11-01",
         "cline/glm-5.3",
         "harness",
         "cline",

@@ -652,18 +652,20 @@ it, after jobs, check the percentages in the ChatGPT plan and record them with
 `agent-router calibrate chatgpt-plus ...` as above. The same holds for the `kimi-code` usage
 source and `agent-router calibrate kimi-code ...`.
 
-- A `kind = "fixed"` window (month, Claude and ChatGPT 5h and week) takes a reset time no further
-  than one window ahead: `--resets-in 12d` or `--resets-at 2026-12-01` (a date alone means
-  midnight; add a local time as `"2026-12-01 14:00"`; `01.12.2026` also works). A reset more than
-  five minutes past that is rejected. Specify it once: later calibrations without a reset time keep
-  the last one, moved forward by the window length. With no reset time ever recorded, `status` shows
-  `reset: unknown`, and the router ranks that pool after pools with a known pace. The
+- A `kind = "fixed"` window (month, Claude and ChatGPT 5h and week) takes a reset time in the
+  future: `--resets-in 12d` or `--resets-at 2026-12-01` (a date alone means midnight; add a local
+  time as `"2026-12-01 14:00"`; `01.12.2026` also works). A renewed subscription may reset more
+  than one window ahead, and that reset is kept as given. Give the reset with every calibration:
+  one without it leaves the reset unknown, and so does a reset that has passed until the next
+  calibration. With no reset known, `status` shows `reset: unknown`, and the router ranks that
+  pool after pools with a known pace. Pace also needs the length of the period that ends at the
+  reset, which only a usage source reports (see "Route choice" in `docs/DESIGN.md`): a pool calibrated by
+  hand alone shows its usage and reset but no expected pace. The
   dashboard's Calibrate page asks for the provider first, then its window and the reset date.
 - A `kind = "rolling"` window (`5h` and `week` for OpenCode Go, `5h` for Kimi Code) has no reset
   time: calibrate it without a reset, and record it again once the window length has passed.
 - After recording, the CLI prints `Recorded: <pool> / <window>, <percent>%, resets <local time>`
-  (the reset kept from an earlier calibration when none was given; without the reset tail when
-  no reset is known), and the dashboard opens with a `Recorded ...` line above the limits.
+  (without the reset tail when none was given), and the dashboard opens with a `Recorded ...` line above the limits.
 - For `opencode-go`, after calibration the gateway automatically adds spending from the OpenCode
   counter and the Cline job log.
 

@@ -16,7 +16,6 @@ from typing import TYPE_CHECKING, Protocol
 
 from agent_router.clock import to_utc
 from agent_router.config_model import Pool, PoolUsage, Window
-from agent_router.periods import shift
 from agent_router.store import Observation
 
 if TYPE_CHECKING:
@@ -25,11 +24,13 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class UsagePoint:
-    """One reported field: the used share of a window and when it resets."""
+    """One reported field: the used share of a window, when it resets and how long it lasts."""
 
     field: str  # source field name, e.g. "monthly"
     fraction: float  # used share 0..1
     resets_at: datetime | None = None  # UTC
+    # the limit's period as the provider defines it; None when only its reset history tells
+    length: timedelta | None = None
 
 
 @dataclass(frozen=True)
@@ -81,21 +82,23 @@ def _valid_fraction(value: object) -> bool:
     return math.isfinite(value) and 0.0 <= float(value) <= 1.0
 
 
-RESET_SLACK = timedelta(minutes=5)  # same tolerance as manual calibration
-
-
 def _reset_for(window: Window | None, resets_at: datetime | None, now: datetime) -> datetime | None:
     """The reset time worth recording for a window, or None.
 
-    A rolling window has no reset time of its own, and the ledger rejects one. For a fixed
-    window, a reset that is not in the future or lies more than one window ahead is dropped
-    the way manual calibration refuses it; the figure itself is still recorded.
+    A rolling window has no reset time of its own, and the ledger rejects one. A fixed
+    window keeps the provider's reset as is when it lies in the future: a renewed
+    subscription may reset more than one window ahead. The figure itself is always recorded.
     """
     if resets_at is None or window is None or window.kind == "rolling":
         return None
-    if resets_at <= now or resets_at > shift(now, window.duration, 1) + RESET_SLACK:
+    return resets_at if resets_at > now else None
+
+
+def _length_for(window: Window | None, length: timedelta | None) -> timedelta | None:
+    """The limit's period worth recording: only a fixed window resets at the end of one."""
+    if length is None or window is None or window.kind == "rolling" or length <= timedelta(0):
         return None
-    return resets_at
+    return length
 
 
 def observations(
@@ -124,6 +127,7 @@ def observations(
                 observed_at=observed_at,
                 resets_at=_reset_for(by_id.get(window), point.resets_at, observed_at),
                 source=spec.observation_source,
+                length=_length_for(by_id.get(window), point.length),
             )
         )
     return result

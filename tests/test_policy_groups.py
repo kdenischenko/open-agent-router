@@ -30,7 +30,7 @@ from helpers import full_config_text, write_config
 
 NOW = datetime(2026, 11, 12, 12, tzinfo=UTC)
 TZ = timezone(timedelta(hours=3))
-WEEK = Window("week", parse_duration("7d"), "fixed", "pace", None, None, 1.0)
+WEEK = Window("week", parse_duration("7d"), "fixed", "pace", None, 1.0)
 
 
 def pool_of(pool_id: str, reserve: float = 0.0, reserve_tier=None) -> Pool:
@@ -50,7 +50,7 @@ def status(pool_id: str, lag: float | None, **pool_fields):
                 0.5 - lag,
                 "manual",
                 NOW,
-                start,
+                timedelta(days=7),
                 start + timedelta(days=7),
                 False,
                 None,
@@ -158,7 +158,8 @@ def test_weight_shifts_by_points() -> None:
     decision = decide(CHEAP, snap, [RouteView(a, weight=-20.0), RouteView(b)])
     assert ids(decision) == ["b/1", "a/1"]
     assert reason_of(decision, "a/1") == (
-        "behind pace by 15 pp (week: 50% of time elapsed, 35% used, 50% left), weight −20"
+        "behind pace by 15 pp (week: 50% of time elapsed, 35% used, 50% left,"
+        " forecast 70% at reset), weight −20"
     )
     assert reason_of(decision, "b/1") == _pace_reason(snap.pools["b"])
 

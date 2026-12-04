@@ -153,22 +153,6 @@ function setupCalibration() {
     return Number.isFinite(wall) ? new Date(wall - offsetMs) : null;
   };
 
-  // the start of a fixed window that resets at `reset`: calendar months in UTC with the day
-  // clamped to the month end, as periods.shift counts them, then days and hours
-  const windowStart = (reset, option) => {
-    const months = Number(option.dataset.months || 0);
-    const total = reset.getUTCFullYear() * 12 + reset.getUTCMonth() - months;
-    const year = Math.floor(total / 12);
-    const month = total - year * 12;
-    const lastDay = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
-    const start = Date.UTC(
-      year, month, Math.min(reset.getUTCDate(), lastDay),
-      reset.getUTCHours(), reset.getUTCMinutes(), reset.getUTCSeconds(),
-    );
-    const hours = Number(option.dataset.days || 0) * 24 + Number(option.dataset.hours || 0);
-    return new Date(start - hours * 60 * 60 * 1000);
-  };
-
   const updatePreview = () => {
     if (!preview) return;
     const lines = [];
@@ -176,16 +160,9 @@ function setupCalibration() {
       const used = Number(percent.value);
       if (Number.isFinite(used)) lines.push(`used ${used}%`);
     }
+    // the expected share depends on when the period started, which only the gateway's
+    // history knows: the Limits page shows it once the calibration is saved
     const reset = resetMoment();
-    const chosen = target.selectedOptions[0];
-    if (reset && chosen?.dataset.kind === 'fixed') {
-      const start = windowStart(reset, chosen);
-      const length = reset.getTime() - start.getTime();
-      if (length > 0) {
-        const expected = Math.min(100, Math.max(0, (Date.now() - start.getTime()) / length * 100));
-        lines.push(`expected ${expected.toFixed(1)}%`);
-      }
-    }
     if (reset) {
       const wall = new Date(reset.getTime() + offsetMs);
       const pad = (part) => String(part).padStart(2, '0');

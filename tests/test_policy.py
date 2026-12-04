@@ -23,8 +23,8 @@ from helpers import full_config_text
 
 NOW = datetime(2026, 11, 12, 12, tzinfo=UTC)
 TZ = timezone(timedelta(hours=3))
-WEEK = Window("week", parse_duration("7d"), "fixed", "pace", None, None, 1.0)
-GUARD = Window("5h", parse_duration("5h"), "rolling", "guard", None, None, 0.9)
+WEEK = Window("week", parse_duration("7d"), "fixed", "pace", None, 1.0)
+GUARD = Window("5h", parse_duration("5h"), "rolling", "guard", None, 0.9)
 
 
 def make_pool(id, reserve=0.0, reserve_tier=None):
@@ -34,7 +34,16 @@ def make_pool(id, reserve=0.0, reserve_tier=None):
 def week_state(pool, used, elapsed):
     start = NOW - timedelta(days=7) * elapsed
     return WindowState(
-        pool, "week", True, used, "manual", NOW, start, start + timedelta(days=7), False, None
+        pool,
+        "week",
+        True,
+        used,
+        "manual",
+        NOW,
+        timedelta(days=7),
+        start + timedelta(days=7),
+        False,
+        None,
     )
 
 
@@ -293,8 +302,16 @@ def test_reason_for_lagging_and_leading_pool():
     snap = snapshot(status("a", 0.38, elapsed=0.61), status("b", 0.80, elapsed=0.50))
     decision = decide(REQ, snap, views(route("ra", "a"), route("rb", "b")))
     assert [(item.route.id, item.reason) for item in decision.chosen] == [
-        ("ra", "behind pace by 23 pp (week: 61% of time elapsed, 38% used, 39% left)"),
-        ("rb", "ahead of pace by 30 pp (week: 50% of time elapsed, 80% used, 50% left)"),
+        (
+            "ra",
+            "behind pace by 23 pp (week: 61% of time elapsed, 38% used, 39% left,"
+            " forecast 62% at reset)",
+        ),
+        (
+            "rb",
+            "ahead of pace by 30 pp (week: 50% of time elapsed, 80% used, 50% left,"
+            " forecast 160% at reset)",
+        ),
     ]
 
 
@@ -418,7 +435,7 @@ def test_bench_decide(tmp_path):
                     0.2 + 0.1 * index,
                     "manual",
                     NOW,
-                    start if window.kind == "fixed" else None,
+                    length if window.kind == "fixed" else None,
                     start + length if window.kind == "fixed" else None,
                     False,
                     None,
@@ -475,5 +492,5 @@ def test_pool_close_to_its_reset_outranks_a_pool_with_more_time():
 def test_reason_names_the_time_left_in_the_window():
     decision = decide(REQ, snapshot(status("a", 0.86, elapsed=0.97)), views(route("ra", "a")))
     assert decision.chosen[0].reason == (
-        "behind pace by 11 pp (week: 97% of time elapsed, 86% used, 3% left)"
+        "behind pace by 11 pp (week: 97% of time elapsed, 86% used, 3% left, forecast 89% at reset)"
     )

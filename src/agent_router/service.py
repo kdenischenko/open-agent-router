@@ -180,6 +180,8 @@ def _window_json(pace: WindowPace, now: datetime, observation_source: str | None
         "expected": pace.expected,
         "lag": pace.lag,
         "urgency": pace.urgency,
+        "forecast": pace.forecast,
+        "length_s": None if state.length is None else state.length.total_seconds(),
         "resets_at": _iso(state.resets_at),
         "source": state.source,
         "figure_source": _figure_source(state.source, observation_source),
@@ -189,7 +191,6 @@ def _window_json(pace: WindowPace, now: datetime, observation_source: str | None
         "estimated_prices": state.estimated_prices,
         "blocked": pace.blocked,
         "note": state.note,
-        "anchored": pace.window.anchor is not None,
     }
 
 

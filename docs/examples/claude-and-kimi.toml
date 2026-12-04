@@ -49,8 +49,6 @@ reserve_tier = "strong"
   duration = "7d"
   kind = "fixed"
   role = "pace"
-  # made-up reset anchor, move it to the real reset day of your plan
-  anchor = 2026-11-16T00:00:00Z
 
 # kimi code: percent of the plan, monthly billing cycle
 [[pools]]
@@ -69,8 +67,6 @@ unit = "percent"
   duration = "1mo"
   kind = "fixed"
   role = "pace"
-  # made-up reset anchor, move it to the real billing day of your plan
-  anchor = 2026-11-01T00:00:00Z
 
 # the pro model is the strong fallback, so keep it off cheap tasks
 [[routes]]

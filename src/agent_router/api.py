@@ -7,7 +7,7 @@ import contextlib
 import hashlib
 import threading
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
-from datetime import UTC, datetime, timedelta, tzinfo
+from datetime import UTC, datetime, tzinfo
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -51,7 +51,7 @@ from agent_router.jobs import (
     routing_override,
 )
 from agent_router.ledger import window_state
-from agent_router.periods import parse_span, shift
+from agent_router.periods import parse_span
 from agent_router.registry import Counter, load_counter
 from agent_router.service import Gateway, decision_json, worker_loop
 from agent_router.sinks import EventSink, attach_sinks
@@ -338,12 +338,6 @@ def calibrate(gateway: Gateway, body: ObservationBody) -> dict[str, Any]:
             "bad_request",
             f"window {window.id} is rolling: it has no reset time, calibrate without a reset",
         )
-    if (
-        resets_at is not None
-        and window.kind == "fixed"
-        and resets_at > shift(now, window.duration, 1) + timedelta(minutes=5)
-    ):
-        raise ApiError(422, "bad_request", f"reset is more than one {window.id} window ahead")
     obs = Observation(pool.id, body.window, float(body.percent) / 100.0, now, resets_at, "manual")
     with gateway.write_lock:
         added = gateway.record_observation(obs)

@@ -1087,7 +1087,15 @@ def test_stale_fixed_observation_is_noted_in_stored_decision(make_rig) -> None:
         )
     )
     rig.store.add_observation(
-        Observation("pool-b", "week", 0.8, now, now + timedelta(days=1), "manual")
+        Observation(
+            "pool-b",
+            "week",
+            0.8,
+            now,
+            now + timedelta(days=1),
+            "claude_statusline",
+            timedelta(days=7),
+        )
     )
     job = rig.submit(rig.plain())
     rig.tick()

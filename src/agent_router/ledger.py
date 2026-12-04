@@ -7,9 +7,9 @@ from datetime import datetime, timedelta
 
 from agent_router.clock import to_utc
 from agent_router.config import Pool, Window
-from agent_router.periods import shift, window_bounds
+from agent_router.periods import shift
 from agent_router.spend import SpendReader
-from agent_router.store import CounterSample, Store
+from agent_router.store import CounterSample, Observation, Store
 
 SCHEDULED_RESET = "scheduled_reset"
 NOTE_NO_DATA = "no data"
@@ -19,7 +19,6 @@ NOTE_NO_RESET = "no data, set the reset time"
 NOTE_NO_BASE_SAMPLE = "counter: no baseline sample"
 NOTE_BASE_AFTER_START = "counter: baseline sample taken after the window start"
 NOTE_SCALE_CHANGED = "counter: model weights changed — recalibrate the pool"
-_RESET_LOOKBACK = 50  # observations searched for an earlier reset time
 
 
 @dataclass(frozen=True)
@@ -30,7 +29,7 @@ class WindowState:
     used: float | None
     source: str | None  # "manual" | "claude_statusline" | "scheduled_reset"
     observed_at: datetime | None
-    window_start: datetime | None
+    length: timedelta | None  # the period of the provider's limit that ends at resets_at
     resets_at: datetime | None
     estimated: bool
     note: str | None
@@ -45,7 +44,7 @@ def _unknown(pool: Pool, window: Window, note: str, **fields: datetime | None) -
         used=None,
         source=None,
         observed_at=fields.get("observed_at"),
-        window_start=fields.get("window_start"),
+        length=None,
         resets_at=fields.get("resets_at"),
         estimated=False,
         note=note,
@@ -69,12 +68,21 @@ def _counter_spend(store: Store, pool_id: str, base_sample: CounterSample) -> tu
     return spent, scale_changed
 
 
-def _earlier_reset(store: Store, pool: Pool, window: Window) -> datetime | None:
-    """Latest trustworthy reset reported for the window, or None."""
-    for obs in store.observations(pool.id, window.id, limit=_RESET_LOOKBACK):
-        if obs.resets_at is not None and obs.resets_at > obs.observed_at:
-            return obs.resets_at
-    return None
+def _length(
+    store: Store, pool: Pool, window: Window, obs: Observation, reset: datetime
+) -> timedelta | None:
+    """The period of the provider's limit that ends at `reset`, or None when no fact gives it.
+
+    The provider names it with the reading, or with an earlier reading of the same limit; a
+    limit without a fixed period runs from the previous reset the provider reported to this one.
+    """
+    if obs.length is not None:
+        return obs.length
+    known = store.last_length(pool.id, window.id)
+    if known is not None:
+        return known
+    previous = store.earlier_reset(pool.id, window.id, reset)
+    return None if previous is None else reset - previous
 
 
 def window_state(
@@ -85,13 +93,10 @@ def window_state(
     base_tolerance: timedelta = timedelta(minutes=15),
     spend: SpendReader | None = None,
 ) -> WindowState:
-    """Window state: latest observation, scheduled reset, counter-based estimate."""
+    """Window state: latest observation, a passed reset, counter-based estimate."""
     now = to_utc(now)
     obs = store.last_observation(pool.id, window.id)
     if obs is None:
-        if window.kind == "fixed" and window.anchor is not None:
-            start, end = window_bounds(window.anchor, window.duration, now)
-            return _unknown(pool, window, NOTE_NO_DATA, window_start=start, resets_at=end)
         return _unknown(pool, window, NOTE_NO_DATA)
 
     observed_at = min(obs.observed_at, now)  # an observation "from the future" counts as made now
@@ -102,7 +107,7 @@ def window_state(
         used=min(obs.fraction, 1.0),
         source=obs.source,
         observed_at=observed_at,
-        window_start=None,
+        length=None,
         resets_at=None,
         estimated=False,
         note=None,
@@ -113,19 +118,10 @@ def window_state(
         if shift(observed_at, window.duration, 1) <= now:
             return _unknown(pool, window, NOTE_STALE, observed_at=observed_at)
     else:
+        # only the latest reading names the reset: an older one may belong to another period
         reset = obs.resets_at
         if reset is not None and reset <= observed_at:
             reset = None  # the reset reported by the observation lies in its past: untrustworthy
-        origin = reset  # the moment from which subsequent resets are counted
-        start = None if reset is None else shift(reset, window.duration, -1)
-        if reset is None:
-            # a calibration without a reset time keeps the schedule an earlier one reported
-            origin = _earlier_reset(store, pool, window)
-            if origin is not None:
-                start, reset = window_bounds(origin, window.duration, observed_at)
-        if reset is None and window.anchor is not None:
-            origin = window.anchor  # a calendar month is counted from the original anchor
-            start, reset = window_bounds(origin, window.duration, observed_at)
         if (
             (reset is None or reset > now)
             and window.max_age is not None
@@ -136,24 +132,23 @@ def window_state(
                 window,
                 NOTE_STALE_FIXED,
                 observed_at=observed_at,
-                window_start=start,
                 resets_at=reset,
             )
-        if reset is None or origin is None:
+        if reset is None:
             state = replace(state, note=NOTE_NO_RESET)
-        elif reset <= now:  # the moment equal to the reset belongs to the new window
-            start, end = window_bounds(origin, window.duration, now)
+        elif reset <= now:
+            # the limit has reset: nothing of the new period is used yet, and only the next
+            # reading tells when it resets again
             state = replace(
                 state,
                 used=0.0,
                 source=SCHEDULED_RESET,
-                observed_at=start,
-                window_start=start,
-                resets_at=end,
+                observed_at=reset,
+                note=NOTE_NO_RESET,
             )
-            base_moment = start
+            base_moment = reset
         else:
-            state = replace(state, window_start=start, resets_at=reset)
+            state = replace(state, resets_at=reset, length=_length(store, pool, window, obs, reset))
 
     if pool.unit != "usd" or not window.limit_usd:
         return state

@@ -164,30 +164,16 @@ def test_calibration_hints_errors_and_values_are_linked(client, tokens):
     assert "hidden" in preview.group(0)
 
 
-@pytest.mark.parametrize(
-    ("target", "months", "days", "hours"),
-    [("0:0", 0, 0, 5), ("0:1", 0, 7, 0), ("1:1", 1, 0, 0)],
-)
-def test_window_options_carry_duration(client, tokens, target, months, days, hours):
-    authenticated_client(client, tokens)
-
-    text = client.get("/calibrate").text
-    option = re.search(rf'<option value="{target}"[^>]*>', text)
-    assert option is not None
-    for name, value in (("months", months), ("days", days), ("hours", hours)):
-        assert f'data-{name}="{value}"' in option.group(0)
-
-
 def test_calibration_script_has_preview_validation_and_persistent_highlight(client):
     script = client.get("/static/app.js").text
 
     assert "calibration-preview" in script
     # the same grammar as periods.parse_span, where \d matches any Unicode decimal digit
     assert r"/^(?:(\p{Nd}+)d)?(?:(\p{Nd}+)h)?(?:(\p{Nd}+)m)?$/u" in script
-    assert "Math.min(reset.getUTCDate(), lastDay)" in script  # month end clamps like shift
+    # the period start comes from the gateway's history, not from a calendar in the browser
+    assert "getUTCMonth() - months" not in script
     assert "dataset.utcOffsetMinutes" in script  # dates in the dashboard time zone
     assert "input.disabled ? '' : input.value" in script  # disabled reset fields are not sent
-    assert "expected ${expected.toFixed(1)}%" in script
     assert "aria-invalid" in script
     assert "aria-describedby" in script
     assert "event.preventDefault()" in script

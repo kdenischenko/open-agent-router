@@ -31,7 +31,7 @@ SAMPLE = json.loads(
 
 
 def win(limit_usd: float = 30.0) -> Window:
-    return Window("week", parse_duration("7d"), "fixed", "pace", None, limit_usd, 1.0)
+    return Window("week", parse_duration("7d"), "fixed", "pace", limit_usd, 1.0)
 
 
 def weighted_pool(window: Window | None = None, **fields) -> Pool:

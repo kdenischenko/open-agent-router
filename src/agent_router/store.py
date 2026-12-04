@@ -37,10 +37,14 @@ class Observation:
     observed_at: datetime
     resets_at: datetime | None
     source: str
+    # the length of the provider's limit period behind the figure, when the provider defines it
+    length: timedelta | None = None
 
     def __post_init__(self) -> None:
         if isinstance(self.fraction, bool) or not isinstance(self.fraction, int | float):
             raise ValueError("fraction must be a number")
+        if self.length is not None and self.length <= timedelta(0):
+            raise ValueError(f"window length must be positive: {self.length!r}")
         if not 0.0 <= self.fraction <= 1.0:  # NaN also ends up here
             raise ValueError(f"fraction outside 0..1: {self.fraction!r}")
         object.__setattr__(self, "fraction", float(self.fraction))
@@ -78,6 +82,14 @@ class Store(Protocol):
 
     def observations(self, pool: str, window: str, limit: int = 100) -> list[Observation]:
         """Window history, newest first."""
+        ...
+
+    def earlier_reset(self, pool: str, window: str, before: datetime) -> datetime | None:
+        """Latest reset a non-manual source reported for the window that lies before `before`."""
+        ...
+
+    def last_length(self, pool: str, window: str) -> timedelta | None:
+        """Window length from the latest non-manual observation that carries one."""
         ...
 
     def add_counter_sample(self, sample: CounterSample) -> None: ...
@@ -129,6 +141,7 @@ class SqliteStore:
         self._connections: dict[weakref.ref[threading.Thread], sqlite3.Connection] = {}
         self._closed = False
         self._scale_hash_column: bool | None = None  # caches a positive answer
+        self._obs_length_column: bool | None = None  # caches a positive answer
         self.migrate(1, _SCHEMA_V1)
 
     # --- connections and schema -------------------------------------------------
@@ -199,8 +212,24 @@ class SqliteStore:
 
     _OBS_COLUMNS = "pool, window, fraction, observed_at, resets_at, source"
 
+    def _has_obs_length(self) -> bool:
+        """Whether observations.length_s exists; older databases may not have it yet."""
+        if self._obs_length_column:
+            return True
+        rows = self.connection().execute("PRAGMA table_info(observations)").fetchall()
+        present = any(row[1] == "length_s" for row in rows)
+        if present:
+            self._obs_length_column = True
+        return present
+
+    def _obs_columns(self) -> str:
+        if self._has_obs_length():
+            return self._OBS_COLUMNS + ", length_s"
+        return self._OBS_COLUMNS
+
     @staticmethod
     def _observation(row: Sequence[Any]) -> Observation:
+        length = row[6] if len(row) > 6 else None
         return Observation(
             pool=row[0],
             window=row[1],
@@ -208,14 +237,23 @@ class SqliteStore:
             observed_at=from_us(row[3]),
             resets_at=None if row[4] is None else from_us(row[4]),
             source=row[5],
+            length=None if length is None else timedelta(seconds=length),
         )
 
     def add_observation(self, obs: Observation) -> bool:
         observed = to_us(obs.observed_at)
         resets = None if obs.resets_at is None else to_us(obs.resets_at)
+        length = None if obs.length is None else int(obs.length.total_seconds())
+        with_length = self._has_obs_length()
+        if length is not None and not with_length:
+            raise RuntimeError(
+                "database has no observations.length_s column: upgrade the store schema to"
+                " version 12"
+            )
         with self.transaction() as conn:
             last = conn.execute(
-                "SELECT id, fraction, observed_at, resets_at, source FROM observations"
+                f"SELECT id, fraction, observed_at, resets_at, source"
+                f"{', length_s' if with_length else ''} FROM observations"
                 " WHERE pool = ? AND window = ? ORDER BY observed_at DESC, id DESC LIMIT 1",
                 (obs.pool, obs.window),
             ).fetchone()
@@ -224,6 +262,7 @@ class SqliteStore:
                 and last[4] == obs.source
                 and last[1] == obs.fraction
                 and last[3] == resets
+                and (not with_length or last[5] == length)
             )
             if same:
                 conn.execute(
@@ -231,9 +270,20 @@ class SqliteStore:
                     (max(observed, last[2]), last[0]),
                 )
                 return False
+            values: tuple[Any, ...] = (
+                obs.pool,
+                obs.window,
+                obs.fraction,
+                observed,
+                resets,
+                obs.source,
+            )
+            if with_length:
+                values += (length,)
             conn.execute(
-                f"INSERT INTO observations ({self._OBS_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?)",
-                (obs.pool, obs.window, obs.fraction, observed, resets, obs.source),
+                f"INSERT INTO observations ({self._obs_columns()})"
+                f" VALUES ({', '.join('?' * len(values))})",
+                values,
             )
             return True
 
@@ -243,11 +293,39 @@ class SqliteStore:
 
     def observations(self, pool: str, window: str, limit: int = 100) -> list[Observation]:
         rows = self.connection().execute(
-            f"SELECT {self._OBS_COLUMNS} FROM observations WHERE pool = ? AND window = ?"
+            f"SELECT {self._obs_columns()} FROM observations WHERE pool = ? AND window = ?"
             " ORDER BY observed_at DESC, id DESC LIMIT ?",
             (pool, window, int(limit)),
         )
         return [self._observation(row) for row in rows.fetchall()]
+
+    def earlier_reset(self, pool: str, window: str, before: datetime) -> datetime | None:
+        row = (
+            self.connection()
+            .execute(
+                "SELECT resets_at FROM observations WHERE pool = ? AND window = ?"
+                " AND source != 'manual' AND resets_at IS NOT NULL AND resets_at < ?"
+                " ORDER BY observed_at DESC, id DESC LIMIT 1",
+                (pool, window, to_us(before)),
+            )
+            .fetchone()
+        )
+        return None if row is None else from_us(row[0])
+
+    def last_length(self, pool: str, window: str) -> timedelta | None:
+        if not self._has_obs_length():
+            return None
+        row = (
+            self.connection()
+            .execute(
+                "SELECT length_s FROM observations WHERE pool = ? AND window = ?"
+                " AND source != 'manual' AND length_s IS NOT NULL"
+                " ORDER BY observed_at DESC, id DESC LIMIT 1",
+                (pool, window),
+            )
+            .fetchone()
+        )
+        return None if row is None else timedelta(seconds=row[0])
 
     # --- counter ------------------------------------------------------------
 

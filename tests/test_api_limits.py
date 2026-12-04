@@ -144,7 +144,7 @@ def test_calibration_changes_snapshot(client, tokens, clock):
     assert window["source"] == "manual" and window["resets_at"] == reset.isoformat()
 
 
-def test_calibration_reports_the_kept_window_reset(client, tokens, clock):
+def test_calibration_without_a_reset_leaves_the_window_reset_unknown(client, tokens, clock):
     reset = clock.now() + timedelta(days=2)
     calibrate(
         client, tokens, pool="claude-pro", window="week", percent=10, resets_at=reset.isoformat()
@@ -152,7 +152,7 @@ def test_calibration_reports_the_kept_window_reset(client, tokens, clock):
     again = calibrate(client, tokens, pool="claude-pro", window="week", percent=20)
     assert again.status_code == 200
     assert again.json()["resets_at"] is None
-    assert again.json()["window_resets_at"] == reset.isoformat()
+    assert again.json()["window_resets_at"] is None
     rolling = calibrate(client, tokens, pool="kimi-code", window="5h", percent=20)
     assert rolling.json()["window_resets_at"] is None
 
@@ -307,7 +307,13 @@ def test_statusline_not_configured(store, clock, tokens, home):
 # --- advice -----------------------------------------------------------------------
 
 
-def test_advice_returns_chosen_and_excluded(client, tokens):
+def test_advice_returns_chosen_and_excluded(client, tokens, store, clock):
+    # the month runs from the reset the provider reported before to the calibrated one
+    now = clock.now()
+    previous = Observation(
+        "kimi-code", "month", 0.9, now - timedelta(days=25), now - timedelta(days=20), "kimi"
+    )
+    store.add_observation(previous)
     calibrate(client, tokens, pool="kimi-code", window="month", percent=20, resets_in="10d")
     response = client.get("/api/v1/advice?tier=standard", headers=bearer(tokens.client))
     assert response.status_code == 200
@@ -405,43 +411,22 @@ def test_calibrate_rejects_reset_for_rolling_window(client, tokens, store, clock
     assert calibrate(client, tokens, pool="kimi-code", window="5h", percent=10).status_code == 200
 
 
-def test_calibrate_rejects_reset_beyond_one_window(client, tokens, store, clock):
-    far = calibrate(client, tokens, pool="claude-pro", window="5h", percent=10, resets_in="5h10m")
-    assert far.status_code == 422
-    assert far.json()["error"]["message"] == "reset is more than one 5h window ahead"
-    assert store.last_observation("claude-pro", "5h") is None
-    near = calibrate(client, tokens, pool="claude-pro", window="5h", percent=10, resets_in="4h")
-    assert near.status_code == 200
-    edge = (clock.now() + timedelta(hours=5, minutes=5)).isoformat()
-    assert (
-        calibrate(
-            client, tokens, pool="claude-pro", window="5h", percent=10, resets_at=edge
-        ).status_code
-        == 200
-    )
-
-
-def test_calibrate_month_window_edge(client, tokens, clock):
+def test_calibrate_accepts_a_reset_further_than_one_window_ahead(client, tokens, store, clock):
+    # a renewed subscription resets a whole period after the renewal, past the old reset
     clock.set(datetime(2026, 1, 31, 10, tzinfo=UTC))
     accepted = calibrate(
         client,
         tokens,
         pool="kimi-code",
         window="month",
-        percent=10,
-        resets_at="2026-02-01T00:00:00+00:00",
-    )
-    assert accepted.status_code == 200
-    rejected = calibrate(
-        client,
-        tokens,
-        pool="kimi-code",
-        window="month",
-        percent=10,
+        percent=0,
         resets_at="2026-03-01T00:00:00+00:00",
     )
-    assert rejected.status_code == 422
-    assert rejected.json()["error"]["message"] == "reset is more than one month window ahead"
+    assert accepted.status_code == 200
+    assert accepted.json()["resets_at"] == "2026-03-01T00:00:00+00:00"
+    assert store.last_observation("kimi-code", "month").resets_at == datetime(
+        2026, 3, 1, tzinfo=UTC
+    )
 
 
 def test_calibrate_checks_past_before_rolling(client, tokens):

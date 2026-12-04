@@ -11,7 +11,6 @@ from agent_router.periods import (
     parse_moment,
     parse_span,
     shift,
-    window_bounds,
 )
 
 
@@ -44,82 +43,42 @@ def test_parse_span_garbage(text):
         parse_span(text)
 
 
-def test_window_bounds_hours():
-    start, end = window_bounds(utc(2026, 11, 12, 10), Duration(hours=5), utc(2026, 11, 12, 23, 30))
-    assert (start, end) == (utc(2026, 11, 12, 20), utc(2026, 11, 13, 1))
-
-
-def test_window_bounds_anchor_in_future():
-    start, end = window_bounds(utc(2026, 11, 13, 6), Duration(hours=5), utc(2026, 11, 12, 23, 30))
-    assert (start, end) == (utc(2026, 11, 12, 20), utc(2026, 11, 13, 1))
-
-
-def test_window_bounds_now_on_boundary_starts_new_window():
-    start, end = window_bounds(utc(2026, 11, 12, 10), Duration(hours=5), utc(2026, 11, 12, 20))
-    assert (start, end) == (utc(2026, 11, 12, 20), utc(2026, 11, 13, 1))
-
-
-def test_window_bounds_days():
-    start, end = window_bounds(utc(2026, 11, 2, 9), Duration(days=7), utc(2026, 11, 12, 8))
-    assert (start, end) == (utc(2026, 11, 9, 9), utc(2026, 11, 16, 9))
-
-
-def test_month_from_day_31_clamps_and_counts_from_anchor():
-    anchor = utc(2026, 1, 31, 12)
+def test_month_from_day_31_clamps_and_counts_from_the_moment():
+    moment = utc(2026, 1, 31, 12)
     month = Duration(months=1)
-    assert shift(anchor, month, 1) == utc(2026, 2, 28, 12)
-    assert shift(anchor, month, 2) == utc(2026, 3, 31, 12)
-    assert shift(anchor, month, 3) == utc(2026, 4, 30, 12)
-    assert window_bounds(anchor, month, utc(2026, 2, 10)) == (anchor, utc(2026, 2, 28, 12))
-    assert window_bounds(anchor, month, utc(2026, 3, 1)) == (
-        utc(2026, 2, 28, 12),
-        utc(2026, 3, 31, 12),
-    )
-    assert window_bounds(anchor, month, utc(2026, 4, 1)) == (
-        utc(2026, 3, 31, 12),
-        utc(2026, 4, 30, 12),
-    )
+    assert shift(moment, month, 1) == utc(2026, 2, 28, 12)
+    assert shift(moment, month, 2) == utc(2026, 3, 31, 12)
+    assert shift(moment, month, 3) == utc(2026, 4, 30, 12)
 
 
 def test_month_leap_year():
-    anchor = utc(2028, 1, 31, 12)
-    assert shift(anchor, Duration(months=1), 1) == utc(2028, 2, 29, 12)
-    assert window_bounds(anchor, Duration(months=1), utc(2028, 2, 29, 12)) == (
-        utc(2028, 2, 29, 12),
-        utc(2028, 3, 31, 12),
-    )
+    moment = utc(2028, 1, 31, 12)
+    assert shift(moment, Duration(months=1), 1) == utc(2028, 2, 29, 12)
+    assert shift(utc(2028, 2, 29, 12), Duration(months=1), 1) == utc(2028, 3, 29, 12)
 
 
 def test_month_backwards_and_across_years():
-    anchor = utc(2026, 1, 31, 12)
-    assert shift(anchor, Duration(months=1), -2) == utc(2025, 11, 30, 12)
-    assert shift(anchor, Duration(months=1), 12) == utc(2027, 1, 31, 12)
-    start, end = window_bounds(anchor, Duration(months=1), utc(2025, 12, 15))
-    assert (start, end) == (utc(2025, 11, 30, 12), utc(2025, 12, 31, 12))
+    moment = utc(2026, 1, 31, 12)
+    assert shift(moment, Duration(months=1), -2) == utc(2025, 11, 30, 12)
+    assert shift(moment, Duration(months=1), 12) == utc(2027, 1, 31, 12)
 
 
 def test_naive_datetimes_rejected():
     naive = datetime(2026, 11, 12, 10)
-    with pytest.raises(ValueError):
-        window_bounds(naive, Duration(hours=5), utc(2026, 11, 12, 23))
-    with pytest.raises(ValueError):
-        window_bounds(utc(2026, 11, 12, 10), Duration(hours=5), naive)
     with pytest.raises(ValueError):
         shift(naive, Duration(hours=5), 1)
 
 
 def test_other_timezones_are_converted_to_utc():
     msk = timezone(timedelta(hours=3))
-    start, end = window_bounds(
-        datetime(2026, 11, 12, 13, tzinfo=msk), Duration(hours=5), utc(2026, 11, 12, 23, 30)
-    )
-    assert (start, end) == (utc(2026, 11, 12, 20), utc(2026, 11, 13, 1))
-    assert start.tzinfo is UTC
+    moment = shift(datetime(2026, 11, 12, 13, tzinfo=msk), Duration(hours=5), 1)
+    assert moment == utc(2026, 11, 12, 15)
+    assert moment.tzinfo is UTC
 
 
 def test_zero_duration_rejected():
     with pytest.raises(ValueError):
-        window_bounds(utc(2026, 1, 1), Duration(), utc(2026, 1, 2))
+        shift(utc(2026, 1, 1), Duration(), 1)
 
 
 def test_fake_clock():

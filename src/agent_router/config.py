@@ -13,7 +13,6 @@ from typing import Any
 
 import platformdirs
 
-from agent_router.clock import to_utc
 from agent_router.config_classifier import (
     _parse_classifier,
 )
@@ -109,9 +108,7 @@ _DENIED_HEADERS = frozenset(
 )
 
 
-_WINDOW_KEYS = frozenset(
-    {"id", "duration", "kind", "role", "anchor", "limit_usd", "block_at", "max_age"}
-)
+_WINDOW_KEYS = frozenset({"id", "duration", "kind", "role", "limit_usd", "block_at", "max_age"})
 
 
 def _parse_windows(value: Any, unit: str, pool_label: str, errors: list[str]) -> tuple[Window, ...]:
@@ -136,15 +133,6 @@ def _parse_windows(value: Any, unit: str, pool_label: str, errors: list[str]) ->
         role = _choice(raw.get("role"), ("pace", "guard"), f"{label}.role", errors, "guard")
         if kind == "rolling" and role == "pace":
             errors.append(f"{label}: a rolling window cannot have the pace role")
-        anchor = None
-        if raw.get("anchor") is not None:
-            if not isinstance(raw["anchor"], datetime):
-                errors.append(f"{label}.anchor: a TOML date-time with an offset is required")
-            else:
-                try:
-                    anchor = to_utc(raw["anchor"])
-                except ValueError as exc:
-                    errors.append(f"{label}.anchor: {exc}")
         limit_usd = raw.get("limit_usd")
         if unit == "usd" and limit_usd is None:
             errors.append(f"{label}.limit_usd: required for a usd window")
@@ -175,7 +163,6 @@ def _parse_windows(value: Any, unit: str, pool_label: str, errors: list[str]) ->
                 duration=duration,
                 kind=kind,
                 role=role,
-                anchor=anchor,
                 limit_usd=limit_usd,
                 block_at=block_at,
                 max_age=max_age,

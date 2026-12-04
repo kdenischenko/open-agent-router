@@ -61,7 +61,6 @@ def pool_with(windows: dict[str, str]) -> Pool:
         duration=Duration(days=7),
         kind="fixed",
         role="pace",
-        anchor=None,
         limit_usd=None,
         block_at=1.0,
     )
@@ -70,7 +69,6 @@ def pool_with(windows: dict[str, str]) -> Pool:
         duration=Duration(hours=5),
         kind="rolling",
         role="guard",
-        anchor=None,
         limit_usd=None,
         block_at=0.9,
     )
@@ -231,13 +229,17 @@ def test_empty_usage_source_is_config_error(tmp_path: Path) -> None:
     assert "pools[0].usage.source: must not be empty" in caught.value.messages
 
 
-@pytest.mark.parametrize(
-    "resets_at",
-    [NOW - timedelta(minutes=1), NOW, NOW + timedelta(days=8)],
-    ids=["past", "now", "beyond-one-window"],
-)
-def test_observations_drop_implausible_reset_times(resets_at: datetime) -> None:
+@pytest.mark.parametrize("resets_at", [NOW - timedelta(minutes=1), NOW], ids=["past", "now"])
+def test_observations_drop_reset_times_not_in_the_future(resets_at: datetime) -> None:
     read = UsageRead(points=(UsagePoint("monthly", 0.4, resets_at),))
     [item] = observations(pool_with({"monthly": "week"}), fake_spec(), read, NOW)
     assert item.resets_at is None
     assert item.fraction == 0.4  # the figure itself is still recorded
+
+
+def test_observations_keep_a_reset_further_than_one_window_ahead() -> None:
+    # a renewed subscription resets a whole period after the renewal, past the old reset
+    far = NOW + timedelta(days=8)
+    read = UsageRead(points=(UsagePoint("monthly", 0.0, far),))
+    [item] = observations(pool_with({"monthly": "week"}), fake_spec(), read, NOW)
+    assert item.resets_at == far

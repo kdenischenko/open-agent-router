@@ -897,7 +897,6 @@ def web_router(deps: Gateway) -> APIRouter:
                             "kind": window.kind,
                             "role": window.role,
                             "duration": str(window.duration),
-                            "anchor": window.anchor.isoformat() if window.anchor else None,
                         }
                         for window in pool.windows
                     ],

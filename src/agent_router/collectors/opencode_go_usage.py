@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import httpx
 
@@ -16,6 +16,9 @@ from agent_router.usage import UsagePoint, UsageRead, UsageSourceSpec
 USAGE_URL = "https://opencode.ai/inference/go/v1/usage"
 DEFAULT_API_KEY_ENV = "OPENCODE_GO_API_KEY"
 TIMEOUT_S = 10.0
+# the period of the rolling and weekly meters is fixed by the meter itself; the monthly
+# meter's period runs from one reset to the next, so it comes from the reset history
+LENGTHS = {"rolling": timedelta(hours=5), "weekly": timedelta(days=7)}
 
 
 def _reset_time(value: object) -> datetime | None:
@@ -43,7 +46,9 @@ def _point(field: str, meter: object) -> UsagePoint | None:
         resets_at = _reset_time(meter.get("resetsAt"))
     except ValueError:
         return None
-    return UsagePoint(field=field, fraction=percent / 100, resets_at=resets_at)
+    return UsagePoint(
+        field=field, fraction=percent / 100, resets_at=resets_at, length=LENGTHS.get(field)
+    )
 
 
 def _points(body: object) -> tuple[UsagePoint, ...]:

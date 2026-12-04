@@ -836,14 +836,15 @@ def test_cli_calibrate_prints_reset(runner: CliRunner, test_gateway: None) -> No
     assert f"Recorded: claude-pro / week, 42%, resets {expected}" in result.output
 
 
-def test_cli_calibrate_prints_the_kept_reset(runner: CliRunner, test_gateway: None) -> None:
+def test_cli_calibrate_without_a_reset_keeps_no_earlier_one(
+    runner: CliRunner, test_gateway: None
+) -> None:
     first = ["calibrate", "claude-pro", "week", "42", "--resets-at", "2026-11-15T00:00:00+00:00"]
     assert runner.invoke(cli.app, first).exit_code == 0
     result = runner.invoke(cli.app, ["calibrate", "claude-pro", "week", "50"])
 
     assert result.exit_code == 0, result.output
-    expected = format_local(datetime(2026, 11, 15, tzinfo=UTC))
-    assert f"Recorded: claude-pro / week, 50%, resets {expected}" in result.output
+    assert result.output.strip() == "Recorded: claude-pro / week, 50%"
 
 
 def test_cli_calibrate_without_reset_prints_no_tail(runner: CliRunner, test_gateway: None) -> None:

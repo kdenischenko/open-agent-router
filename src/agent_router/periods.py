@@ -89,13 +89,13 @@ def _check(d: Duration) -> None:
         raise ValueError("duration must be positive")
 
 
-def shift(anchor: datetime, d: Duration, k: int) -> datetime:
-    """anchor + k*d.
+def shift(moment: datetime, d: Duration, k: int) -> datetime:
+    """moment + k*d.
 
     Months are calendar-based: the day clamps to the end of the month,
-    counted from the anchor.
+    counted from the moment.
     """
-    base = to_utc(anchor)
+    base = to_utc(moment)
     _check(d)
     if d.months:
         index = base.year * 12 + (base.month - 1) + k * d.months
@@ -108,18 +108,3 @@ def shift(anchor: datetime, d: Duration, k: int) -> datetime:
 def approx_length(d: Duration) -> timedelta:
     """Approximate length (month = 30 days): for rough estimates and age comparison only."""
     return timedelta(hours=d.hours, days=d.days + 30 * d.months)
-
-
-def window_bounds(anchor: datetime, d: Duration, now: datetime) -> tuple[datetime, datetime]:
-    """Bounds of the window containing now: start <= now < end.
-
-    The reset moment already belongs to the next window.
-    """
-    base, moment = to_utc(anchor), to_utc(now)
-    _check(d)
-    k = (moment - base) // approx_length(d)
-    while shift(base, d, k) > moment:
-        k -= 1
-    while shift(base, d, k + 1) <= moment:
-        k += 1
-    return shift(base, d, k), shift(base, d, k + 1)

@@ -7,7 +7,7 @@ import importlib.resources
 import json
 import tomllib
 from dataclasses import FrozenInstanceError
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
 from types import MappingProxyType
 
@@ -330,18 +330,11 @@ def test_config_error_string_contains_all_messages(config_module) -> None:
     assert "second problem" in str(error)
 
 
-def test_anchor_is_converted_to_utc(tmp_path: Path, config_module) -> None:
-    text = VALID_CONFIG.replace(
-        'role = "pace"', 'role = "pace"\nanchor = 2026-01-31T12:00:00+03:00'
-    )
-    config = load_text(tmp_path, config_module, text)
-    assert config.pools[0].windows[0].anchor == datetime(2026, 1, 31, 9, tzinfo=UTC)
-
-
-def test_naive_anchor_is_rejected(tmp_path: Path, config_module) -> None:
-    text = VALID_CONFIG.replace('role = "pace"', 'role = "pace"\nanchor = 2026-01-31T12:00:00')
-    with pytest.raises(config_module.ConfigError):
-        load_text(tmp_path, config_module, text)
+def test_window_anchor_is_an_unknown_key(tmp_path: Path, config_module) -> None:
+    # a window's reset comes from the provider, never from a configured calendar
+    text = VALID_CONFIG.replace('role = "pace"', 'role = "pace"\nanchor = 2026-01-31T12:00:00Z')
+    messages = error_messages(tmp_path, config_module, text)
+    assert any(message.endswith(".anchor: unknown key") for message in messages)
 
 
 def test_config_uses_immutable_containers(default_config) -> None:
@@ -490,13 +483,6 @@ def test_non_string_duration_is_a_config_error(tmp_path: Path, config_module, li
     text = VALID_CONFIG.replace('duration = "7d"', line)
     messages = error_messages(tmp_path, config_module, text)
     assert any("duration" in message for message in messages)
-
-
-@pytest.mark.parametrize("anchor", ['"2026-01-31T12:00:00+03:00"', "2026-01-31", "12:00:00", "5"])
-def test_anchor_must_be_toml_datetime(tmp_path: Path, config_module, anchor: str) -> None:
-    text = VALID_CONFIG.replace('role = "pace"', f'role = "pace"\nanchor = {anchor}')
-    messages = error_messages(tmp_path, config_module, text)
-    assert any("anchor" in message for message in messages)
 
 
 def test_statusline_must_point_to_existing_pool_and_windows(tmp_path: Path, config_module) -> None:

@@ -19,7 +19,7 @@
       {% set pool_index = loop.index0 %}
       <optgroup label="{{ pool.title }}" data-pool="{{ pool_index }}">
       {% for window in pool.windows %}
-        <option value="{{ pool_index }}:{{ loop.index0 }}" data-kind="{{ window.kind }}" data-months="{{ window.duration.months }}" data-days="{{ window.duration.days }}" data-hours="{{ window.duration.hours }}"{% if values.get('target') == pool_index|string + ':' + loop.index0|string %} selected{% endif %}>{{ window.id }}</option>
+        <option value="{{ pool_index }}:{{ loop.index0 }}" data-kind="{{ window.kind }}"{% if values.get('target') == pool_index|string + ':' + loop.index0|string %} selected{% endif %}>{{ window.id }}</option>
       {% endfor %}
       </optgroup>
     {% endfor %}

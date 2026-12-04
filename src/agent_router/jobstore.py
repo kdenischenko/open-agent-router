@@ -288,6 +288,51 @@ _SCHEMA_V11 = (
 )
 
 
+def _newer(alias: str, condition: str = "") -> str:
+    """SQL: an observation of the candidate's window recorded after the candidate."""
+    return (
+        f"EXISTS (SELECT 1 FROM observations AS {alias}"
+        f" WHERE {alias}.pool = candidate.pool AND {alias}.window = candidate.window"
+        f" AND ({alias}.observed_at > candidate.observed_at OR"
+        f" ({alias}.observed_at = candidate.observed_at AND {alias}.id > candidate.id))"
+        f"{condition})"
+    )
+
+
+def _purgeable_observations() -> str:
+    """SQL selecting observations older than the cutoff that the ledger no longer needs.
+
+    The ledger reads the latest observation of a window, the latest window length a usage
+    source reported, and the reset a usage source reported for the period before the current
+    one, so an old observation stays while it is the newest of any of these.
+    """
+    provider = " AND {0}.source != 'manual'"
+    newer_length = _newer(
+        "lengthy", provider.format("lengthy") + " AND lengthy.length_s IS NOT NULL"
+    )
+    same_reset = _newer(
+        "same", provider.format("same") + " AND same.resets_at = candidate.resets_at"
+    )
+    # two later periods mean the candidate's reset no longer measures the current period
+    later_periods = _newer(
+        "later",
+        provider.format("later")
+        + " AND later.resets_at > candidate.resets_at AND "
+        + _newer(
+            "latest",
+            provider.format("latest") + " AND latest.resets_at > later.resets_at",
+        ),
+    )
+    return (
+        "SELECT id FROM observations AS candidate WHERE candidate.observed_at < ?"
+        f" AND {_newer('newer')}"
+        " AND (candidate.length_s IS NULL OR candidate.source = 'manual'"
+        f" OR {newer_length})"
+        " AND (candidate.source = 'manual' OR candidate.resets_at IS NULL"
+        f" OR {same_reset} OR {later_periods})"
+    )
+
+
 def migrate_jobs_schema(store: Store) -> None:
     """Migrates the SQLite schema to the latest version; called by both the job store and the
     gateway."""
@@ -301,6 +346,7 @@ def migrate_jobs_schema(store: Store) -> None:
     store.migrate(9, _SCHEMA_V9)
     store.migrate(10, _SCHEMA_V10)
     store.migrate(11, _SCHEMA_V11)
+    store.migrate(12, ["ALTER TABLE observations ADD COLUMN length_s INTEGER"])
 
 
 _ATTEMPT_COLUMNS = (
@@ -821,20 +867,7 @@ class SqliteJobStore:
     ) -> tuple[int, int]:
         moment = to_us(before)
         counter_moment = to_us(counter_samples_before)
-        observation_ids = (
-            "SELECT id FROM observations AS candidate WHERE candidate.observed_at < ? AND EXISTS ("
-            "SELECT 1 FROM observations AS newer"
-            " WHERE newer.pool = candidate.pool AND newer.window = candidate.window"
-            " AND (newer.observed_at > candidate.observed_at OR"
-            " (newer.observed_at = candidate.observed_at AND newer.id > candidate.id)))"
-            " AND (candidate.resets_at IS NULL OR candidate.resets_at <= candidate.observed_at"
-            " OR EXISTS (SELECT 1 FROM observations AS newer_reset"
-            " WHERE newer_reset.pool = candidate.pool AND newer_reset.window = candidate.window"
-            " AND newer_reset.resets_at > newer_reset.observed_at"
-            " AND (newer_reset.observed_at > candidate.observed_at OR"
-            " (newer_reset.observed_at = candidate.observed_at"
-            " AND newer_reset.id > candidate.id))))"
-        )
+        observation_ids = _purgeable_observations()
         sample_condition = "sampled_at < ?"
         if dry_run:
             conn = self._store.connection()

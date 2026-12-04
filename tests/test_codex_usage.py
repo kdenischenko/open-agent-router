@@ -7,7 +7,7 @@ import logging
 import os
 import sys
 from collections.abc import Callable, Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -101,8 +101,12 @@ def test_signed_in_read_reports_five_hour_and_week() -> None:
 
     assert read.ok
     assert read.points == (
-        UsagePoint("primary", 0.08, datetime(2026, 11, 28, 14, 24, 13, tzinfo=UTC)),
-        UsagePoint("secondary", 0.01, datetime(2026, 12, 5, 9, 24, 13, tzinfo=UTC)),
+        UsagePoint(
+            "primary", 0.08, datetime(2026, 11, 28, 14, 24, 13, tzinfo=UTC), timedelta(hours=5)
+        ),
+        UsagePoint(
+            "secondary", 0.01, datetime(2026, 12, 5, 9, 24, 13, tzinfo=UTC), timedelta(days=7)
+        ),
     )
     assert stream.calls == [[str(CLI), *USAGE_ARGS]]
     assert stream.timeouts == [60.0]
@@ -201,7 +205,7 @@ def test_null_reset_is_accepted() -> None:
     read = build(FakeStream(changed_limits(primary=primary, secondary=None))).read()
 
     assert read.ok
-    assert read.points == (UsagePoint("primary", 0.085, None),)
+    assert read.points == (UsagePoint("primary", 0.085, None, timedelta(hours=5)),)
 
 
 def test_no_valid_points_is_malformed_and_logged(caplog: pytest.LogCaptureFixture) -> None:
@@ -323,3 +327,12 @@ def test_stdin_stays_open_until_the_answer_arrives(tmp_path: Path) -> None:
 
     assert failure is None
     assert any(json.loads(line).get("id") == 2 for line in stream_lines)
+
+
+@pytest.mark.parametrize("minutes", [None, 0, -5, "300", True, float("inf")])
+def test_bad_window_length_keeps_the_meter_without_a_length(minutes: object) -> None:
+    primary = {"usedPercent": 8.5, "windowDurationMins": minutes, "resetsAt": None}
+
+    read = build(FakeStream(changed_limits(primary=primary, secondary=None))).read()
+
+    assert read.points == (UsagePoint("primary", 0.085, None, None),)
