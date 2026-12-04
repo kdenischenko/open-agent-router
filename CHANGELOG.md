@@ -27,6 +27,9 @@ All notable changes are documented here. The format follows
 
 ### Fixed
 
+- A database written by a newer version is refused before anything in it changes: the store,
+  the gateway and `export` fail with a message naming the database's schema version and the
+  latest one this build supports, instead of reading and writing it as if it were compatible.
 - `agent-router backup` refuses a target that is the live database or its `-wal`, `-shm` or
   `-journal` file, also through another spelling of the path, with `bad_backup_target` before
   writing anything; replacing the open database used to lose the gateway's later writes.
