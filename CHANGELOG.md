@@ -17,6 +17,12 @@ All notable changes are documented here. The format follows
   meter, and the five-hour and weekly limits of the other sources and the Claude Code status
   line are five hours and seven days. The store schema moves to version 12.
 
+### Removed
+
+- The `anchor` key of a window: a reset comes from the provider, never from a configured
+  calendar. A configuration that still sets it fails with `unknown key`. The `anchored` field
+  of a `status` window and the settings page's "Reset anchor" column are gone with it.
+
 ### Fixed
 
 - A reset reported further ahead than one window, as after an early subscription renewal, is

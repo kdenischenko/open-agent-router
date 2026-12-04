@@ -49,8 +49,6 @@ reserve_tier = "strong"
   duration = "1mo"
   kind = "fixed"
   role = "pace"
-  # made-up reset anchor, move it to the real billing day of your plan
-  anchor = 2026-11-01T00:00:00Z
 
 # opencode go plan: hard usd limits read from the local opencode stats
 [[pools]]
@@ -73,8 +71,6 @@ counter_provider = "opencode-go"
   kind = "fixed"
   role = "pace"
   limit_usd = 50  # made up
-  # made-up reset anchor, move it to the real billing day of your plan
-  anchor = 2026-11-01T00:00:00Z
 
 [[routes]]
 id = "kimi-cli/k3.1-pro"

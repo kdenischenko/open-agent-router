@@ -25,7 +25,7 @@ delegated to a harness.
 - **Pool** — one subscription's quota: a set of windows, a unit (`percent` or `usd`), optional
   model weights, a reserve, and levers (`priority`, `weight`). Several routes may spend one pool.
 - **Window** — a quota window inside a pool: `duration` (for example `5h`, `7d`, `1mo`), a kind
-  (`fixed` — resets at a known or anchored moment, or `rolling`), a role (`pace` — drives
+  (`fixed` — resets at the moment the provider reports, or `rolling`), a role (`pace` — drives
   scheduling; `guard` — only blocks; rolling windows cannot be `pace`), `block_at`, the used
   fraction at which the pool stops serving, and an optional `max_age` — a span like `75m`, `3h`
   or `2d` — after which a fixed observation is treated as "no data" (default: half the window

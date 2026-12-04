@@ -92,9 +92,9 @@ def build(handler, env: dict[str, str] | None = None) -> OpenCodeGoUsage:
 
 def go_pool() -> Pool:
     """A pool shaped like the template's OpenCode Go pool, with all three meters mapped."""
-    guard = Window("5h", Duration(hours=5), "rolling", "guard", None, None, 1.0)
-    week = Window("week", Duration(days=7), "rolling", "guard", None, None, 1.0)
-    month = Window("month", Duration(months=1), "fixed", "pace", None, None, 1.0)
+    guard = Window("5h", Duration(hours=5), "rolling", "guard", None, 1.0)
+    week = Window("week", Duration(days=7), "rolling", "guard", None, 1.0)
+    month = Window("month", Duration(months=1), "fixed", "pace", None, 1.0)
     usage = PoolUsage(
         source="opencode-go",
         windows={"rolling": "5h", "weekly": "week", "monthly": "month"},

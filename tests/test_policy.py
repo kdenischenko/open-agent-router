@@ -23,8 +23,8 @@ from helpers import full_config_text
 
 NOW = datetime(2026, 11, 12, 12, tzinfo=UTC)
 TZ = timezone(timedelta(hours=3))
-WEEK = Window("week", parse_duration("7d"), "fixed", "pace", None, None, 1.0)
-GUARD = Window("5h", parse_duration("5h"), "rolling", "guard", None, None, 0.9)
+WEEK = Window("week", parse_duration("7d"), "fixed", "pace", None, 1.0)
+GUARD = Window("5h", parse_duration("5h"), "rolling", "guard", None, 0.9)
 
 
 def make_pool(id, reserve=0.0, reserve_tier=None):

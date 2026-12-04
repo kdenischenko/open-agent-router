@@ -424,7 +424,6 @@ def month_window() -> Window:
         duration=parse_duration("1mo"),
         kind="fixed",
         role="pace",
-        anchor=None,
         limit_usd=None,
         block_at=1.0,
     )

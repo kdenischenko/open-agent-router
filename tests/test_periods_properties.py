@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import calendar
 import math
 import random
 from datetime import UTC, datetime, timedelta
@@ -10,9 +9,8 @@ import pytest
 from agent_router.config import Window
 from agent_router.ledger import WindowState
 from agent_router.pacing import window_pace
-from agent_router.periods import Duration, parse_duration, shift, window_bounds
+from agent_router.periods import parse_duration
 
-WINDOW_SEED = 20261112
 PACE_SEED = 20261113
 CASE_COUNT = 200
 DURATION_TEXTS = ("5h", "3d", "7d", "1mo")
@@ -22,71 +20,6 @@ DURATION_SPANS = {
     "7d": timedelta(days=7),
     "1mo": timedelta(days=30),
 }
-
-
-def _random_anchor(rng: random.Random, case: int) -> datetime:
-    year = rng.randint(2020, 2030)
-    month = rng.randint(1, 12)
-    if case % 17 == 0:
-        year = rng.choice((2020, 2024, 2028))
-        month = 2
-        day = 29
-    elif case % 3 == 0:
-        month_days = calendar.monthrange(year, month)[1]
-        edge_days = tuple(day for day in (29, 30, 31) if day <= month_days)
-        day = rng.choice(edge_days) if edge_days else 28
-    else:
-        day = rng.randint(1, calendar.monthrange(year, month)[1])
-    return datetime(
-        year,
-        month,
-        day,
-        rng.randrange(24),
-        rng.randrange(60),
-        rng.randrange(60),
-        tzinfo=UTC,
-    )
-
-
-def _window_cases(text: str) -> list:
-    rng = random.Random(WINDOW_SEED)
-    cases = []
-    for case in range(CASE_COUNT):
-        anchor = _random_anchor(rng, case)
-        direction = 1 if case % 2 else -1
-        offset = timedelta(seconds=rng.randint(1, 3 * 365 * 24 * 60 * 60))
-        now = anchor + direction * offset
-        case_id = (
-            f"seed={WINDOW_SEED};case={case};anchor={anchor.isoformat()};"
-            f"duration={text};now={now.isoformat()}"
-        )
-        cases.append(pytest.param(anchor, parse_duration(text), now, id=case_id))
-    return cases
-
-
-def _shift_index(anchor: datetime, duration: Duration, start: datetime) -> int:
-    if duration.months:
-        months = (start.year - anchor.year) * 12 + start.month - anchor.month
-        assert months % duration.months == 0
-        return months // duration.months
-    span = timedelta(hours=duration.hours, days=duration.days)
-    elapsed = start - anchor
-    assert elapsed % span == timedelta(0)
-    return elapsed // span
-
-
-@pytest.mark.parametrize(
-    ("anchor", "duration", "now"),
-    [case for text in DURATION_TEXTS for case in _window_cases(text)],
-)
-def test_window_bounds_properties(anchor: datetime, duration: Duration, now: datetime):
-    start, end = window_bounds(anchor, duration, now)
-
-    assert start <= now < end
-    assert start < end
-    k = _shift_index(anchor, duration, start)
-    assert start == shift(anchor, duration, k)
-    assert end == shift(anchor, duration, k + 1)
 
 
 def _pace_cases() -> list:
@@ -101,7 +34,6 @@ def _pace_cases() -> list:
             duration=parse_duration(text),
             kind=kind,
             role=role,
-            anchor=None,
             limit_usd=None,
             block_at=1.0 if role == "pace" else 0.9,
         )

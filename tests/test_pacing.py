@@ -15,7 +15,7 @@ NOW = datetime(2026, 11, 12, 12, tzinfo=UTC)
 def win(id="week", duration="7d", kind="fixed", role="pace", block_at=None):
     if block_at is None:
         block_at = 1.0 if role == "pace" else 0.9
-    return Window(id, parse_duration(duration), kind, role, None, None, block_at)
+    return Window(id, parse_duration(duration), kind, role, None, block_at)
 
 
 def make_pool(*windows, reserve=0.0, reserve_tier=None):

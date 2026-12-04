@@ -23,7 +23,7 @@
         <table>
           <caption>Windows</caption>
           <thead>
-            <tr><th scope="col">ID</th><th scope="col">Kind</th><th scope="col">Role</th><th scope="col">Duration</th><th scope="col">Reset anchor</th></tr>
+            <tr><th scope="col">ID</th><th scope="col">Kind</th><th scope="col">Role</th><th scope="col">Duration</th></tr>
           </thead>
           <tbody>
             {% for window in pool.windows %}
@@ -32,7 +32,6 @@
               <td>{{ window.kind }}</td>
               <td>{{ window.role }}</td>
               <td>{{ window.duration }}</td>
-              <td>{% if window.anchor %}<time datetime="{{ window.anchor }}">{{ window.anchor }}</time>{% else %}—{% endif %}</td>
             </tr>
             {% endfor %}
           </tbody>

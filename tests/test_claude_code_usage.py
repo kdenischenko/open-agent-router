@@ -90,8 +90,8 @@ def build(stream: FakeStream, command: FakeCommand | None = None, resolve=found)
 
 
 def claude_pool() -> Pool:
-    five = Window("5h", Duration(hours=5), "rolling", "guard", None, None, 1.0)
-    week = Window("week", Duration(days=7), "fixed", "pace", None, None, 1.0)
+    five = Window("5h", Duration(hours=5), "rolling", "guard", None, 1.0)
+    week = Window("week", Duration(days=7), "fixed", "pace", None, 1.0)
     usage = PoolUsage(source="claude-code", windows={"session": "5h", "weekly_all": "week"})
     return Pool(
         "claude-pro",

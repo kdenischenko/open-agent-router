@@ -48,8 +48,6 @@ counter_provider = "opencode-go"
   kind = "fixed"
   role = "pace"
   limit_usd = 50  # made up
-  # made-up reset anchor, move it to the real billing day of your plan
-  anchor = 2026-11-01T00:00:00Z
 
 # cheap small model for routine tasks
 [[routes]]

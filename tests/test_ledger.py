@@ -15,9 +15,9 @@ NOW = datetime(2026, 11, 12, 12, tzinfo=UTC)
 TOL = timedelta(minutes=15)
 
 
-def win(id="week", duration="7d", kind="fixed", role="pace", anchor=None, limit_usd=None):
+def win(id="week", duration="7d", kind="fixed", role="pace", limit_usd=None):
     block_at = 1.0 if role == "pace" else 0.9
-    return Window(id, parse_duration(duration), kind, role, anchor, limit_usd, block_at)
+    return Window(id, parse_duration(duration), kind, role, limit_usd, block_at)
 
 
 def make_pool(*windows, unit="percent", counter=None):

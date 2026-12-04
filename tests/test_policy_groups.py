@@ -30,7 +30,7 @@ from helpers import full_config_text, write_config
 
 NOW = datetime(2026, 11, 12, 12, tzinfo=UTC)
 TZ = timezone(timedelta(hours=3))
-WEEK = Window("week", parse_duration("7d"), "fixed", "pace", None, None, 1.0)
+WEEK = Window("week", parse_duration("7d"), "fixed", "pace", None, 1.0)
 
 
 def pool_of(pool_id: str, reserve: float = 0.0, reserve_tier=None) -> Pool:

@@ -6,7 +6,7 @@ import hashlib
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Literal
@@ -70,7 +70,6 @@ class Window:
     duration: Duration
     kind: Literal["fixed", "rolling"]
     role: Literal["pace", "guard"]
-    anchor: datetime | None
     limit_usd: float | None
     block_at: float
     max_age: timedelta | None = None

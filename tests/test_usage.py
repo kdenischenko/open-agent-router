@@ -61,7 +61,6 @@ def pool_with(windows: dict[str, str]) -> Pool:
         duration=Duration(days=7),
         kind="fixed",
         role="pace",
-        anchor=None,
         limit_usd=None,
         block_at=1.0,
     )
@@ -70,7 +69,6 @@ def pool_with(windows: dict[str, str]) -> Pool:
         duration=Duration(hours=5),
         kind="rolling",
         role="guard",
-        anchor=None,
         limit_usd=None,
         block_at=0.9,
     )

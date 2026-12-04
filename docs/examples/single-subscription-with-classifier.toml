@@ -58,8 +58,6 @@ reserve_tier = "strong"
   duration = "1mo"
   kind = "fixed"
   role = "pace"
-  # made-up reset anchor, move it to the real billing day of your plan
-  anchor = 2026-11-01T00:00:00Z
 
 [[routes]]
 id = "kimi-cli/k3.1-pro"
