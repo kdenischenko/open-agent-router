@@ -11,6 +11,13 @@ from pathlib import Path
 
 BACKUP_NAME_FORMAT = "agent-router-%Y%m%d-%H%M%S.sqlite"
 _BACKUP_NAME = re.compile(r"agent-router-\d{8}-\d{6}\.sqlite")
+_SIDECAR_SUFFIXES = ("", "-wal", "-shm", "-journal")
+
+
+class BackupTargetError(ValueError):
+    """The backup destination would overwrite the live database or one of its files."""
+
+    code = "bad_backup_target"
 
 
 def default_backup_path(home: Path, moment: datetime) -> Path:
@@ -18,7 +25,24 @@ def default_backup_path(home: Path, moment: datetime) -> Path:
     return home / "backups" / name
 
 
+def _comparable(path: Path) -> str:
+    return os.path.normcase(str(path.resolve()))
+
+
+def _check_target(source: Path, target: Path) -> None:
+    resolved_target = _comparable(target)
+    resolved_source = source.resolve()
+    for suffix in _SIDECAR_SUFFIXES:
+        live = resolved_source.with_name(resolved_source.name + suffix)
+        same = _comparable(live) == resolved_target
+        if not same and live.exists() and target.exists():
+            same = os.path.samefile(live, target)
+        if same:
+            raise BackupTargetError(f"backup target is a file of the live database: {target}")
+
+
 def backup_database(source: Path, target: Path) -> int:
+    _check_target(source, target)
     source_connection = sqlite3.connect(f"{source.resolve().as_uri()}?mode=ro", uri=True)
     temporary = None
     try:

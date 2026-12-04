@@ -25,6 +25,9 @@ All notable changes are documented here. The format follows
 
 ### Fixed
 
+- `agent-router backup` refuses a target that is the live database or its `-wal`, `-shm` or
+  `-journal` file, also through another spelling of the path, with `bad_backup_target` before
+  writing anything; replacing the open database used to lose the gateway's later writes.
 - A reset reported further ahead than one window, as after an early subscription renewal, is
   kept instead of dropped, both from usage sources and in manual calibration.
 - Pace comes from the provider's facts only. A window's reset is the one its latest reading

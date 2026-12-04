@@ -21,7 +21,12 @@ from urllib.parse import urlparse
 import typer
 
 from agent_router import __version__, cli_gateway, cli_jobs
-from agent_router.backup import backup_database, default_backup_path, prune_backups
+from agent_router.backup import (
+    BackupTargetError,
+    backup_database,
+    default_backup_path,
+    prune_backups,
+)
 from agent_router.cli_common import _config, _export_moment, _gateway, _request
 from agent_router.cli_jobs import _job_failure, _job_request
 from agent_router.client import GatewayClient, GatewayError, GatewayUnavailable
@@ -302,6 +307,9 @@ def backup(
         if keep is not None:
             for removed in prune_backups(target.parent, keep):
                 typer.echo(removed)
+    except BackupTargetError as exc:
+        typer.echo(f"{exc.code}: {exc}")
+        raise typer.Exit(1) from exc
     except (OSError, sqlite3.Error) as exc:
         typer.echo(f"backup failed: {exc}")
         raise typer.Exit(1) from exc

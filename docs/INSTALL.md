@@ -791,6 +791,10 @@ that file is the target:
 agent-router backup D:/agent-router-backups/snapshot.sqlite
 ```
 
+A target that is the live database or its `-wal`, `-shm` or `-journal` file, under
+any spelling of the path, is refused with `bad_backup_target` before anything is
+written.
+
 `--keep N` (N at least 1) prunes older timestamp-named backups in the target
 directory after a successful backup, keeping the newest N by filename; files that
 are not agent-router timestamped backups are left alone:
