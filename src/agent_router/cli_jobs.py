@@ -167,15 +167,22 @@ def run(
         None, "--caller", help="Name of the calling agent, e.g. claude-code"
     ),
     route: str | None = typer.Option(
-        None, "--route", help="Use this route instead of letting the gateway choose"
+        None,
+        "--route",
+        help="Pin the job to this route; without it the gateway alone chooses the route",
     ),
+    # hidden, yet still sent: the gateway refuses them instead of the CLI dropping them silently
     exclude_pool: list[str] = typer.Option(
-        [], "--exclude-pool", help="Pool that must not run the job; repeat to exclude several"
+        [],
+        "--exclude-pool",
+        hidden=True,
+        help="Not accepted: the gateway rejects it with routing_override; pin --route instead",
     ),
     prefer_route: list[str] = typer.Option(
         [],
         "--prefer-route",
-        help="Route to try first, in order; the gateway still falls back to other routes",
+        hidden=True,
+        help="Not accepted: the gateway rejects it with routing_override; pin --route instead",
     ),
     review_of: str | None = typer.Option(
         None,

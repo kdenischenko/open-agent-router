@@ -104,13 +104,18 @@ def advice(
     mode: str | None = typer.Option(
         None, "--mode", help="Job mode: read or write; without it routes of either mode match"
     ),
+    # hidden, yet still sent: the gateway refuses them instead of the CLI dropping them silently
     exclude_pool: list[str] = typer.Option(
-        [], "--exclude-pool", help="Pool to leave out of the choice; repeat to exclude several"
+        [],
+        "--exclude-pool",
+        hidden=True,
+        help="Not accepted: the gateway rejects it with routing_override; pin --route instead",
     ),
     prefer_route: list[str] = typer.Option(
         [],
         "--prefer-route",
-        help="Route to put first in the choice; repeat to rank several",
+        hidden=True,
+        help="Not accepted: the gateway rejects it with routing_override; pin --route instead",
     ),
     review_of: str | None = typer.Option(
         None,
@@ -118,7 +123,7 @@ def advice(
         help="Show the choice for a review of this job: the author's model and pool drop out",
     ),
 ) -> None:
-    """Show which routes match a job and why the others are excluded."""
+    """Show the gateway's own choice for a job and why the other routes are excluded."""
     params: dict[str, Any] = {"tier": tier, "caller": caller, "mode": mode}
     if exclude_pool:
         params["exclude_pools"] = exclude_pool

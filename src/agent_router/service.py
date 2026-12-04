@@ -144,15 +144,12 @@ def advise(
     caller: str | None,
     mode: Mode | None = None,
     views: Sequence[RouteView] | None = None,
-    exclude_pools: frozenset[str] = frozenset(),
     reviewed_route: str | None = None,
-    preferred_routes: tuple[str, ...] = (),
 ) -> Decision:
     """Advice on where to send; without a mode, routes of either mode match.
 
     The caller's pool comes from [callers]. `reviewed_route` is the route of the job being
-    reviewed: its model group and pool are excluded. Eligible `preferred_routes` come first
-    in the given order; the rest keep the normal order.
+    reviewed: its model group and pool are excluded.
     """
     caller_pool = config.callers.get(caller) if caller else None
     model_group, pool = review_targets(config, reviewed_route)
@@ -160,8 +157,6 @@ def advise(
         tier=tier,
         mode=mode,
         caller_pool=caller_pool,
-        request_excluded_pools=exclude_pools,
-        preferred_routes=preferred_routes,
         kind="harness",
         reviewed_model_group=model_group,
         reviewed_pool=pool,
@@ -313,7 +308,6 @@ def decision_json(
     tier: Tier,
     decision: Decision,
     mode: Mode | None = None,
-    preferred: Sequence[str] = (),
 ) -> dict[str, Any]:
     def item(entry: Any) -> dict[str, Any]:
         return {
@@ -328,7 +322,7 @@ def decision_json(
         "mode": mode,
         "chosen": [item(entry) for entry in decision.chosen],
         "excluded": [item(entry) for entry in decision.excluded],
-        "preferred": list(preferred),
+        "preferred": [],  # a caller cannot rank routes: the field stays empty for its readers
         "note": decision.note,
     }
 
@@ -423,20 +417,10 @@ class Gateway:
         tier: Tier,
         caller: str | None,
         mode: Mode | None = None,
-        exclude_pools: frozenset[str] = frozenset(),
         reviewed_route: str | None = None,
-        preferred_routes: tuple[str, ...] = (),
     ) -> Decision:
         return advise(
-            self.config,
-            self.snapshot(),
-            tier,
-            caller,
-            mode,
-            self.views(),
-            exclude_pools,
-            reviewed_route,
-            preferred_routes,
+            self.config, self.snapshot(), tier, caller, mode, self.views(), reviewed_route
         )
 
     def pool(self, pool_id: str) -> Pool | None:

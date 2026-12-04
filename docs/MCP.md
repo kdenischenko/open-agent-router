@@ -47,15 +47,12 @@ full `log_tail`, attempts and timestamps.
   config, for example `claude-code`. The gateway then keeps the job off the
   subscription the orchestrator itself runs on.
 - `route` is a route id from `advice`, for example `opencode-cli/glm-5.3`; it pins the job
-  to that route instead of letting the gateway choose, and the job is still rejected
-  if the route cannot serve it.
-- `prefer_routes` is an optional list of route ids that `submit_job` and `advice` put first,
-  in the given order. It is a preference, not a pin: an error on a preferred route falls
-  back to the other routes, and an ineligible one shows in the excluded list with its usual
-  reason. Route ids must be known and non-empty.
-- `exclude_pools` is an optional list of pool ids that `submit_job` and `advice` leave out of
-  the route choice. Advice marks their routes `excluded by request`; a pinned route on an
-  excluded pool is rejected. Pool ids must be known and non-empty.
+  to that route, and the job is still rejected if the route cannot serve it. Routing has
+  two modes: without `route` the gateway alone picks the route, with `route` the pinned
+  route is the whole choice. Check `advice` and `status` first when you want a say.
+- `exclude_pools` and `prefer_routes` are not accepted: `submit_job` and `advice` return a
+  `routing_override` error for any value, with or without `route`, because they would make
+  the caller's choice look like the gateway's. Pin `route` instead.
 - `kind` marks what the job is for: `code`, `review`, `research` or `other`. A review does
   not need it set by hand: `review_of` sets `kind=review` itself.
 - `review_of` is the id of a job whose result the new job reviews; `submit_job` then sends

@@ -22,8 +22,6 @@ class RouteRequest:
     caller_pool: str | None = None
     excluded_routes: frozenset[str] = frozenset()
     excluded_pools: frozenset[str] = frozenset()
-    request_excluded_pools: frozenset[str] = frozenset()
-    preferred_routes: tuple[str, ...] = ()  # eligible preferred routes go first, in this order
     explicit: bool = False  # explicit route: reserve and caller pool do not apply
     kind: RouteKind = "harness"
     model_group: str | None = None
@@ -123,8 +121,6 @@ def _exclusion(request: RouteRequest, snapshot: Snapshot, view: RouteView) -> st
         return f"does not serve tier {request.tier}"
     if request.mode is not None and request.mode not in route.modes:
         return f"mode {request.mode} not supported"
-    if route.pool in request.request_excluded_pools:
-        return "excluded by request"
     if route.id in request.excluded_routes or route.pool in request.excluded_pools:
         return "excluded for this job"
     if not request.explicit and request.caller_pool == route.pool:
@@ -276,9 +272,6 @@ def _decide(request: RouteRequest, snapshot: Snapshot, routes: Sequence[RouteVie
     ordered_groups.sort(key=lambda item: (item[0], item[1]))
     excluded.sort(key=lambda item: item.route.id)
     chosen = tuple(choice for _, _, members in ordered_groups for _, _, choice in members)
-    if request.preferred_routes:
-        rank = {route_id: index for index, route_id in enumerate(request.preferred_routes)}
-        chosen = tuple(sorted(chosen, key=lambda choice: rank.get(choice.route.id, len(rank))))
     return Decision(
         chosen=chosen,
         excluded=tuple(excluded),

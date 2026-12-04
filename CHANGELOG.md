@@ -12,6 +12,14 @@ All notable changes are documented here. The format follows
 
 ### Fixed
 
+- Automatic routing no longer takes caller constraints that change its choice. A job or an
+  advice request with `exclude_pools` or `prefer_routes` (`--exclude-pool`, `--prefer-route`)
+  is rejected with `422 routing_override` in the API, CLI, MCP and dashboard, with or without
+  `route`: the gateway alone picks an automatic route, and a caller that wants a say pins
+  `route` instead. Advice shows only the gateway's own choice, and its `preferred` field stays
+  empty; the dashboard's job form no longer offers excluded pools. Jobs stored with these
+  fields still load, and a queued one fails with `routing_override` instead of running on a
+  narrowed choice.
 - The `claude-code` usage source reads the session and weekly percentages from the `/usage`
   text when the CLI's structured report has no limit rows, instead of failing with
   `malformed_response`; such figures carry no reset times and a warning.

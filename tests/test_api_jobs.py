@@ -364,14 +364,58 @@ def test_known_caller_is_accepted(api, rig) -> None:
     assert api.get(f"/api/v1/jobs/{job_id}", headers=cl(rig)).json()["caller"] == "agent-a"
 
 
+# --- routing modes: automatic or a pinned route, nothing in between ----------------------------
+
+ROUTING_OVERRIDES = [
+    {"exclude_pools": ["pool-a"]},
+    {"prefer_routes": ["fake/main"]},
+    {"exclude_pools": ["pool-a"], "prefer_routes": ["fake/main"]},
+]
+
+
+@pytest.mark.parametrize("override", ROUTING_OVERRIDES)
+def test_automatic_job_with_routing_override_is_rejected(api, rig, override) -> None:
+    response = api.post("/api/v1/jobs", json=rig.body(**override), headers=cl(rig))
+
+    assert response.status_code == 422
+    error = response.json()["error"]
+    assert error["code"] == "routing_override"
+    assert "pin a route instead" in error["message"]
+    for name in override:
+        assert name in error["message"]
+
+
+@pytest.mark.parametrize("override", ROUTING_OVERRIDES)
+def test_pinned_job_with_routing_override_is_rejected(api, rig, override) -> None:
+    response = api.post(
+        "/api/v1/jobs", json=rig.body(route="fake/main", **override), headers=cl(rig)
+    )
+
+    assert response.status_code == 422
+    error = response.json()["error"]
+    assert error["code"] == "routing_override"
+    assert "route is the whole choice" in error["message"]
+
+
+def test_routing_override_is_rejected_before_unknown_ids_are_checked(api, rig) -> None:
+    response = api.post(
+        "/api/v1/jobs",
+        json=rig.body(exclude_pools=["missing"], prefer_routes=["missing"]),
+        headers=cl(rig),
+    )
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "routing_override"
+
+
 @requires_git
-def test_exclude_pools_is_accepted_and_stored(api, rig) -> None:
-    job_id = post(api, rig, exclude_pools=["pool-a"])
+def test_empty_routing_override_lists_leave_the_job_automatic(api, rig) -> None:
+    job_id = post(api, rig, exclude_pools=[], prefer_routes=[])
 
     job = rig.jobs.get(job_id)
     assert job is not None
-    assert job.request.excluded_pools == frozenset({"pool-a"})
-    assert job.excluded_pools == frozenset()
+    assert job.request.excluded_pools == frozenset()
+    assert job.request.preferred_routes == ()
 
 
 @pytest.mark.parametrize("exclude_pools", ["pool-a", [1], ["pool-a", ""]])
@@ -383,53 +427,21 @@ def test_exclude_pools_rejects_invalid_values(api, rig, exclude_pools) -> None:
     assert "exclude_pools" in response.json()["error"]["message"]
 
 
-def test_exclude_pools_rejects_unknown_pool(api, rig) -> None:
-    response = api.post("/api/v1/jobs", json=rig.body(exclude_pools=["missing"]), headers=cl(rig))
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"exclude_pools": ["pool-a"]},
+        {"prefer_routes": ["fake/main"]},
+        {"exclude_pools": ["missing"], "prefer_routes": ["missing"]},
+    ],
+)
+def test_advice_rejects_routing_override(api, rig, params) -> None:
+    response = api.get("/api/v1/advice", params=params, headers=cl(rig))
 
     assert response.status_code == 422
-    assert response.json()["error"] == {
-        "code": "bad_pool",
-        "message": "unknown pool: missing",
-    }
-
-
-@requires_git
-def test_exclude_pools_leaving_no_route_uses_existing_error(api, rig) -> None:
-    job = run_job(api, rig, exclude_pools=["pool-a"])
-
-    assert job["status"] == "failed"
-    assert job["error"]["code"] == "no_route"
-    assert "fake/main: excluded by request" in job["error"]["message"]
-
-
-@requires_git
-def test_exclude_pools_rejects_an_ineligible_pinned_route(api, rig) -> None:
-    job = run_job(api, rig, route="fake/main", exclude_pools=["pool-a"])
-
-    assert job["status"] == "failed"
-    assert job["error"]["code"] == "no_route"
-    assert "fake/main: excluded by request" in job["error"]["message"]
-
-
-def test_advice_excludes_requested_pools(api, rig) -> None:
-    response = api.get("/api/v1/advice", params={"exclude_pools": ["pool-a"]}, headers=cl(rig))
-
-    assert response.status_code == 200
-    body = response.json()
-    assert body["chosen"] == []
-    assert [(item["route"], item["reason"]) for item in body["excluded"]] == [
-        ("fake/main", "excluded by request")
-    ]
-
-
-def test_advice_rejects_unknown_excluded_pool(api, rig) -> None:
-    response = api.get("/api/v1/advice", params={"exclude_pools": ["missing"]}, headers=cl(rig))
-
-    assert response.status_code == 422
-    assert response.json()["error"] == {
-        "code": "bad_request",
-        "message": "unknown pool: missing",
-    }
+    error = response.json()["error"]
+    assert error["code"] == "routing_override"
+    assert "pin a route instead" in error["message"]
 
 
 # --- review_of: a review stays off the model that wrote the code -------------------------
@@ -1647,44 +1659,12 @@ def test_progress_after_finish_and_unknown_id(api, rig) -> None:
 # --- preferred routes ------------------------------------------------------------------------
 
 
-def test_prefer_routes_is_accepted_and_stored(api, rig) -> None:
-    job_id = post(api, rig, prefer_routes=["fake/main"])
-
-    job = rig.jobs.get(job_id)
-    assert job is not None
-    assert job.request.preferred_routes == ("fake/main",)
-    assert job.request.route is None
-
-
-def test_prefer_routes_rejects_unknown_route(api, rig) -> None:
-    response = api.post("/api/v1/jobs", json=rig.body(prefer_routes=["missing"]), headers=cl(rig))
-
-    assert response.status_code == 422
-    assert response.json()["error"] == {"code": "bad_route", "message": "unknown route: missing"}
-
-
 @pytest.mark.parametrize("prefer_routes", ["fake/main", [1], ["fake/main", ""]])
 def test_prefer_routes_rejects_invalid_values(api, rig, prefer_routes) -> None:
     response = api.post("/api/v1/jobs", json=rig.body(prefer_routes=prefer_routes), headers=cl(rig))
 
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "bad_request"
-
-
-def test_advice_reports_preferred_routes(api, rig) -> None:
-    response = api.get("/api/v1/advice", params={"prefer_routes": ["fake/main"]}, headers=cl(rig))
-
-    assert response.status_code == 200
-    body = response.json()
-    assert body["preferred"] == ["fake/main"]
-    assert [item["route"] for item in body["chosen"]] == ["fake/main"]
-
-
-def test_advice_rejects_unknown_preferred_route(api, rig) -> None:
-    response = api.get("/api/v1/advice", params={"prefer_routes": ["missing"]}, headers=cl(rig))
-
-    assert response.status_code == 422
-    assert response.json()["error"]["code"] == "bad_route"
 
 
 # --- request_id ----------------------------------------------------------------------

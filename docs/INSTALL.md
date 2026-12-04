@@ -689,8 +689,10 @@ agent-router approve <job-id>
 agent-router wait <job-id>
 ```
 
-`advice` shows which routes are suitable and why the others are excluded. `run --no-wait`
-prints the job id. The template routes have `confirm = true`, so the job waits until you
+`advice` shows which routes are suitable and why the others are excluded: the gateway's own
+choice, the one a job without `--route` gets. To run elsewhere, pin `--route`; excluding
+pools or preferring routes is rejected with `routing_override`. `run --no-wait` prints the
+job id. The template routes have `confirm = true`, so the job waits until you
 approve it with `agent-router approve` or on the dashboard; a route with `confirm = false`
 starts at once. Without `--no-wait`, `run` waits up to 100 seconds and prints
 `job awaits approval: agent-router approve <id> before <time>, then agent-router wait <id>`

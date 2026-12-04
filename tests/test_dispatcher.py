@@ -3735,31 +3735,50 @@ def test_no_route_without_caller_pool_has_no_hint(make_rig) -> None:
 TWO_ROUTES = (route("a/main", "pool-a", 5), route("b/main", "pool-b", 4))
 
 
-@requires_git
-def test_request_excluded_pool_uses_another_pool_without_job_exclusion(make_rig) -> None:
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"excluded_pools": frozenset({"pool-a"})},
+        {"preferred_routes": ("b/main",)},
+        {"route": "a/main", "excluded_pools": frozenset({"pool-b"})},
+    ],
+)
+def test_submit_rejects_a_routing_override(make_rig, fields) -> None:
     rig = make_rig(routes=TWO_ROUTES)
-    job = rig.submit(rig.plain(), excluded_pools=frozenset({"pool-a"}))
 
-    assert job.excluded_pools == frozenset()
-    rig.tick(2)
+    with pytest.raises(RequestRejected) as rejected:
+        rig.submit(rig.plain(), **fields)
 
-    done = rig.job(job)
-    assert (done.status, done.route) == ("completed", "b/main")
-    (attempt,) = rig.attempts(job)
-    assert attempt.decision is not None
-    assert {"route": "a/main", "reason": "excluded by request"} in attempt.decision["excluded"]
+    assert rejected.value.code == "routing_override"
+    assert rig.dispatcher.jobs.count_waiting() == 0
 
 
 @requires_git
-def test_request_excluded_pool_no_route_names_request_reason(make_rig) -> None:
-    rig = make_rig(routes=(route("a/main", "pool-a", 5),))
-    job = rig.submit(rig.plain(), excluded_pools=frozenset({"pool-a"}))
+def test_stored_job_with_routing_override_fails_with_the_same_code(make_rig) -> None:
+    # a job stored before the rule still loads; it fails instead of running on a narrowed choice
+    rig = make_rig(routes=TWO_ROUTES)
+    request = JobRequest(
+        "p",
+        rig.plain(),
+        excluded_pools=frozenset({"pool-a"}),
+        preferred_routes=("b/main",),
+    )
+    job = Job(
+        id="j_0123456789ab",
+        request=request,
+        status="queued",
+        tier="standard",
+        tier_source="default",
+        repo_root=None,
+        created_at=rig.clock.now(),
+    )
+    rig.dispatcher.jobs.create(job)
 
     rig.tick()
 
     done = rig.job(job)
-    assert (done.status, done.error_code) == ("failed", "no_route")
-    assert "a/main: excluded by request" in (done.error_message or "")
+    assert (done.status, done.error_code, done.route) == ("failed", "routing_override", None)
+    assert rig.attempts(job) == []
 
 
 # --- review jobs: the author of the reviewed job is avoided -------------------------------
@@ -4193,52 +4212,6 @@ def test_progress_idle_left_grows_no_shorter_than_the_limit(make_rig) -> None:
     finally:
         release.set()
         executor.shutdown(wait=True, cancel_futures=True)
-
-
-# --- preferred routes ------------------------------------------------------------------------
-
-
-@requires_git
-def test_preferred_route_runs_first(make_rig) -> None:
-    rig = make_rig(routes=TWO_ROUTES)
-    job = rig.submit(rig.plain(), preferred_routes=("b/main",))
-    rig.tick(2)
-
-    done = rig.job(job)
-    assert (done.status, done.route) == ("completed", "b/main")
-    (attempt,) = rig.attempts(job)
-    assert attempt.decision is not None
-    assert attempt.decision["preferred"] == ["b/main"]
-
-
-@requires_git
-def test_preferred_route_error_falls_back_to_another_route(make_rig) -> None:
-    rig = make_rig(routes=TWO_ROUTES)
-    rig.runner.add(Step("error:boom", exit_code=2))
-    job = rig.submit(rig.plain(), preferred_routes=("b/main",))
-    rig.tick(4)
-
-    done = rig.job(job)
-    assert (done.status, done.route) == ("completed", "a/main")
-    first, second = rig.attempts(job)
-    assert (first.route, first.outcome) == ("b/main", "error")
-    assert second.route == "a/main"
-
-
-@requires_git
-def test_ineligible_preferred_route_shows_in_the_decision_snapshot(make_rig) -> None:
-    rig = make_rig(routes=TWO_ROUTES)
-    job = rig.submit(
-        rig.plain(), preferred_routes=("b/main",), excluded_pools=frozenset({"pool-b"})
-    )
-    rig.tick(2)
-
-    done = rig.job(job)
-    assert (done.status, done.route) == ("completed", "a/main")
-    (attempt,) = rig.attempts(job)
-    assert attempt.decision is not None
-    assert attempt.decision["preferred"] == ["b/main"]
-    assert {"route": "b/main", "reason": "excluded by request"} in attempt.decision["excluded"]
 
 
 # --- content rejected -----------------------------------------------------------------------
