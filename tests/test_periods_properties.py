@@ -126,7 +126,7 @@ def _pace_cases() -> list:
             used=used if known else None,
             source="manual" if known else None,
             observed_at=observed_at if known else None,
-            window_start=window_start,
+            length=length,
             resets_at=resets_at,
             estimated=False,
             note=None if known else "no data",

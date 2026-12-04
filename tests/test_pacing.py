@@ -23,8 +23,10 @@ def make_pool(*windows, reserve=0.0, reserve_tier=None):
 
 
 def known(window, used, start=None, resets=None, observed=None):
+    """A known state; the period runs from `start` to `resets` when both are given."""
+    length = resets - start if start is not None and resets is not None else None
     return WindowState(
-        "p", window.id, True, used, "manual", observed or NOW, start, resets, False, None
+        "p", window.id, True, used, "manual", observed or NOW, length, resets, False, None
     )
 
 
@@ -246,11 +248,42 @@ def test_guard_window_has_no_forecast():
     assert window_pace(w, fixed_state(w, 0.5, 0.5, timedelta(hours=5)), NOW).forecast is None
 
 
-def test_early_renewal_paces_from_the_moment_it_was_seen():
+def length_state(window, used, length, resets):
+    return WindowState("p", window.id, True, used, "manual", NOW, length, resets, False, None)
+
+
+def test_early_renewal_with_nothing_used_is_on_pace():
+    # Kimi renewed early: the month from Dec 6 to Jan 6 has not begun on Dec 4
     w = win("month", "1mo")
-    seen = datetime(2026, 12, 4, 5, 23, tzinfo=UTC)
-    state = known(w, 0.0, seen, datetime(2027, 1, 6, tzinfo=UTC), observed=seen)
-    pace = window_pace(w, state, seen)
-    assert pace.expected == pytest.approx(0.0)
-    assert pace.lag == pytest.approx(0.0)
+    now = datetime(2026, 12, 4, 5, 23, tzinfo=UTC)
+    reset = datetime(2027, 1, 6, tzinfo=UTC)
+    state = length_state(w, 0.0, reset - datetime(2026, 12, 6, tzinfo=UTC), reset)
+    pace = window_pace(w, state, now)
+    assert pace.expected == 0.0
+    assert pace.lag == 0.0
     assert pace.forecast == 0.0
+    assert pace.urgency == 0.0
+
+
+def test_spend_before_the_period_begins_has_no_forecast():
+    w = win()
+    state = length_state(w, 0.1, timedelta(days=7), NOW + timedelta(days=8))
+    pace = window_pace(w, state, NOW)
+    assert pace.expected == 0.0
+    assert pace.lag == pytest.approx(-0.1)
+    assert pace.forecast is None
+
+
+def test_expected_comes_from_the_period_length_and_the_time_to_reset():
+    w = win("month", "1mo")
+    state = length_state(w, 0.2, timedelta(days=31), NOW + timedelta(days=21))
+    pace = window_pace(w, state, NOW)
+    assert pace.expected == pytest.approx(10 / 31)
+    assert pace.forecast == pytest.approx(0.2 + 0.2 / 10 * 21)
+
+
+def test_no_pace_without_the_period_length():
+    w = win()
+    pace = window_pace(w, length_state(w, 0.4, None, NOW + timedelta(days=3)), NOW)
+    assert pace.expected is None and pace.lag is None
+    assert pace.urgency is None and pace.forecast is None

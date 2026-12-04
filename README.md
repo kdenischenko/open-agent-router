@@ -268,7 +268,7 @@ option.
 | `init` | Create the gateway home, `config.toml`, tokens; `--allowed-root DIR` allows job dirs |
 | `serve` | Run the gateway on `127.0.0.1` (`--port` overrides `server.port`) |
 | `mcp` | Run an MCP server over stdio for orchestrator agents |
-| `status` | Show pool usage, expected pace, lag, forecast at reset, period start and window resets in local time |
+| `status` | Show pool usage, expected pace, lag, forecast at reset, period length and window resets in local time |
 | `advice` | Show matching routes for a tier (and `--mode read` or `write`) and why the others are excluded: the gateway's own choice, the one an automatic job gets; `--review-of JOB_ID` shows the choice for a review of that job |
 | `calibrate POOL WINDOW PERCENT` | Record the usage your subscription shows; `--resets-at` or `--resets-in 10d` sets the reset of a fixed window, a rolling window takes none (admin token) |
 | `usage refresh [POOL]` | Read the usage sources now and record what they report; without a pool every pool with a source outside `manual` mode is read, and a pool read within the last 60 s is skipped (admin token) |

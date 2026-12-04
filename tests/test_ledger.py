@@ -6,6 +6,7 @@ import pytest
 
 from agent_router import ledger as ledger_module
 from agent_router.config import Pool, Window
+from agent_router.jobstore import migrate_jobs_schema
 from agent_router.ledger import window_state
 from agent_router.periods import parse_duration
 from agent_router.store import CounterSample, Observation
@@ -27,8 +28,15 @@ def usd_pool(window):
     return make_pool(window, unit="usd", counter="opencode_stats")
 
 
-def observe(store, window, fraction, at, resets=None, source="manual"):
-    store.add_observation(Observation("p", window.id, fraction, at, resets, source))
+@pytest.fixture
+def store(store):
+    """The gateway's store schema, which records the provider's window length."""
+    migrate_jobs_schema(store)
+    return store
+
+
+def observe(store, window, fraction, at, resets=None, source="manual", length=None):
+    store.add_observation(Observation("p", window.id, fraction, at, resets, source, length))
 
 
 def sample(store, value, at):
@@ -45,14 +53,22 @@ def hours(n):
 def test_fixed_reset_ahead_uses_observation(store):
     w = win()
     reset = NOW + timedelta(days=2)
-    observe(store, w, 0.38, NOW - hours(3), resets=reset, source="claude_statusline")
+    observe(
+        store,
+        w,
+        0.38,
+        NOW - hours(3),
+        resets=reset,
+        source="claude_statusline",
+        length=timedelta(days=7),
+    )
     state = window_state(make_pool(w), w, store, NOW)
     assert state.known is True
     assert state.used == 0.38
     assert state.source == "claude_statusline"
     assert state.observed_at == NOW - hours(3)
     assert state.resets_at == reset
-    assert state.window_start == reset - timedelta(days=7)
+    assert state.length == timedelta(days=7)
     assert state.estimated is False and state.note is None
     assert (state.pool, state.window) == ("p", "week")
 
@@ -68,7 +84,6 @@ def test_fixed_observation_older_than_max_age_is_unknown(store):
     assert state.note == "no data: observation older than max age"
     assert state.observed_at == observed_at
     assert state.resets_at == reset
-    assert state.window_start == reset - timedelta(days=7)
 
 
 def test_fixed_observation_within_default_max_age_is_used(store):
@@ -82,11 +97,11 @@ def test_fixed_observation_within_default_max_age_is_used(store):
     assert state.source == "claude_statusline"
     assert state.observed_at == observed_at
     assert state.resets_at == reset
-    assert state.window_start == reset - timedelta(days=7)
+    assert state.length is None  # neither the reading nor the history names the period
     assert state.estimated is False and state.note is None
 
 
-def test_fixed_reset_passed_gives_zero_and_next_reset(store):
+def test_fixed_reset_passed_gives_zero_and_an_unknown_reset(store):
     w = win()
     reset = NOW - timedelta(days=10)
     observe(store, w, 0.9, NOW - timedelta(days=12), resets=reset)
@@ -94,10 +109,9 @@ def test_fixed_reset_passed_gives_zero_and_next_reset(store):
     assert state.known is True
     assert state.used == 0
     assert state.source == "scheduled_reset"
-    assert state.resets_at == reset + timedelta(days=14)
-    assert state.resets_at > NOW
-    assert state.window_start == reset + timedelta(days=7)
-    assert state.observed_at == state.window_start
+    assert state.observed_at == reset
+    assert state.resets_at is None and state.length is None
+    assert state.note == "no data, set the reset time"
 
 
 def test_moment_of_reset_belongs_to_new_window(store):
@@ -105,41 +119,29 @@ def test_moment_of_reset_belongs_to_new_window(store):
     observe(store, w, 0.9, NOW - hours(1), resets=NOW)
     state = window_state(make_pool(w), w, store, NOW)
     assert state.used == 0 and state.source == "scheduled_reset"
-    assert state.window_start == NOW
-    assert state.resets_at == NOW + timedelta(days=7)
+    assert state.observed_at == NOW
+    assert state.resets_at is None
 
 
-def test_fixed_without_reset_and_anchor(store):
+def test_fixed_without_reset(store):
     w = win()
     observe(store, w, 0.5, NOW - hours(1))
     state = window_state(make_pool(w), w, store, NOW)
     assert state.known is True
     assert state.used == 0.5
-    assert state.resets_at is None and state.window_start is None
+    assert state.resets_at is None and state.length is None
     assert "reset time" in state.note
 
 
-def test_fixed_without_reset_keeps_the_reset_of_an_earlier_observation(store):
+def test_fixed_without_reset_does_not_reuse_an_earlier_one(store):
     w = win()
-    reset = NOW + timedelta(days=3)
-    observe(store, w, 0.54, NOW - timedelta(days=4), resets=reset)
+    observe(store, w, 0.54, NOW - timedelta(days=4), resets=NOW + timedelta(days=3))
     observe(store, w, 0.57, NOW - timedelta(days=2))
     state = window_state(make_pool(w), w, store, NOW)
     assert state.known is True
     assert state.used == 0.57
-    assert state.resets_at == reset
-    assert state.window_start == reset - timedelta(days=7)
-    assert state.note is None
-
-
-def test_earlier_reset_passed_before_the_observation_moves_to_the_next_window(store):
-    w = win()
-    observe(store, w, 0.9, NOW - timedelta(days=10), resets=NOW - timedelta(days=8))
-    observe(store, w, 0.5, NOW - hours(1))
-    state = window_state(make_pool(w), w, store, NOW)
-    assert state.used == 0.5
-    assert state.window_start == NOW - timedelta(days=1)
-    assert state.resets_at == NOW + timedelta(days=6)
+    assert state.resets_at is None
+    assert state.note == "no data, set the reset time"
 
 
 def test_earlier_reset_named_before_its_observation_is_not_kept(store):
@@ -149,42 +151,6 @@ def test_earlier_reset_named_before_its_observation_is_not_kept(store):
     state = window_state(make_pool(w), w, store, NOW)
     assert state.resets_at is None
     assert "reset time" in state.note
-
-
-def test_fixed_anchor_only_gives_bounds(store):
-    anchor = datetime(2026, 11, 9, 9, tzinfo=UTC)
-    w = win(anchor=anchor)
-    observe(store, w, 0.5, NOW - hours(1))
-    state = window_state(make_pool(w), w, store, NOW)
-    assert state.used == 0.5
-    assert state.window_start == anchor
-    assert state.resets_at == anchor + timedelta(days=7)
-    assert state.note is None
-
-
-def test_fixed_anchor_only_reset_passed(store):
-    anchor = datetime(2026, 11, 9, 9, tzinfo=UTC)
-    w = win(anchor=anchor)
-    observe(store, w, 0.5, anchor - hours(1))  # observation from the previous window
-    state = window_state(make_pool(w), w, store, NOW)
-    assert state.used == 0 and state.source == "scheduled_reset"
-    assert (state.window_start, state.resets_at) == (anchor, anchor + timedelta(days=7))
-
-
-def test_fixed_month_window_from_anchor(store):
-    anchor = datetime(2026, 1, 31, tzinfo=UTC)
-    w = win("month", "1mo", anchor=anchor)
-    observe(store, w, 0.2, NOW - hours(1))
-    state = window_state(make_pool(w), w, store, NOW)
-    assert state.window_start == datetime(2026, 10, 31, tzinfo=UTC)
-    assert state.resets_at == datetime(2026, 11, 30, tzinfo=UTC)
-
-
-def test_observation_reset_wins_over_anchor(store):
-    w = win(anchor=datetime(2026, 11, 9, 9, tzinfo=UTC))
-    reset = NOW + hours(5)
-    observe(store, w, 0.5, NOW - hours(1), resets=reset)
-    assert window_state(make_pool(w), w, store, NOW).resets_at == reset
 
 
 def test_reset_named_before_observation_is_ignored(store):
@@ -201,14 +167,6 @@ def test_no_observations(store):
     assert state.known is False
     assert state.used is None and state.source is None and state.observed_at is None
     assert state.note == "no data"
-
-
-def test_no_observations_with_anchor_still_shows_bounds(store):
-    anchor = datetime(2026, 11, 9, 9, tzinfo=UTC)
-    w = win(anchor=anchor)
-    state = window_state(make_pool(w), w, store, NOW)
-    assert state.known is False
-    assert (state.window_start, state.resets_at) == (anchor, anchor + timedelta(days=7))
 
 
 def test_observation_from_future_has_no_negative_age(store):
@@ -283,7 +241,7 @@ def test_usd_after_scheduled_reset_base_is_zero_at_reset(store):
     assert state.estimated is True
 
 
-def test_usd_two_windows_in_a_row_do_not_leak(store):
+def test_usd_spend_counts_from_the_last_known_reset(store):
     w = win("5h", "5h", limit_usd=12.0)
     first_reset = NOW - hours(7)  # one full window has passed since, a second is running
     observe(store, w, 0.5, first_reset - hours(1), resets=first_reset)
@@ -291,8 +249,9 @@ def test_usd_two_windows_in_a_row_do_not_leak(store):
     sample(store, 56.0, first_reset + hours(5))  # $6 was spent in the previous window
     sample(store, 57.2, NOW)
     state = window_state(usd_pool(w), w, store, NOW, TOL)
-    assert state.window_start == first_reset + hours(5)
-    assert state.used == pytest.approx(0.10)
+    # no reading names the second reset, so all spend since the known one counts
+    assert state.observed_at == first_reset
+    assert state.used == pytest.approx(0.60)
 
 
 def test_usd_estimate_capped_at_one(store):
@@ -331,7 +290,7 @@ def test_usd_no_base_sample_after_scheduled_reset(store):
     state = window_state(usd_pool(w), w, store, NOW, TOL)
     # the only sample after the window start is the current one: nothing counted yet
     assert state.known is True and state.used == 0.0
-    assert state.resets_at == reset + timedelta(days=7)
+    assert state.resets_at is None
     assert ledger_module.NOTE_BASE_AFTER_START in state.note
 
 
@@ -389,3 +348,73 @@ def test_ledger_reset_without_any_later_sample_is_no_data(store):
     state = window_state(usd_pool(w), w, store, NOW, TOL)
     assert state.known is False and state.used is None
     assert state.note == ledger_module.NOTE_NO_DATA
+
+
+# --- the provider's reset and period ----------------------------------------------
+
+RENEWED_BEFORE = datetime(2026, 12, 3, 20, 20, tzinfo=UTC)
+RENEWED_SEEN = datetime(2026, 12, 4, 5, 23, tzinfo=UTC)
+OLD_RESET = datetime(2026, 12, 6, tzinfo=UTC)
+NEW_RESET = datetime(2027, 1, 6, tzinfo=UTC)
+
+
+def test_early_renewal_takes_the_new_reset_and_the_month_between_resets(store):
+    w = win("month", "1mo")
+    observe(store, w, 0.7096, RENEWED_BEFORE, resets=OLD_RESET, source="kimi_code_usage")
+    observe(store, w, 0.0, RENEWED_SEEN, resets=NEW_RESET, source="kimi_code_usage")
+    state = window_state(make_pool(w), w, store, RENEWED_SEEN)
+    assert state.used == 0.0
+    assert state.resets_at == NEW_RESET
+    assert state.length == NEW_RESET - OLD_RESET
+
+
+def test_month_without_an_earlier_reset_has_no_length(store):
+    w = win("month", "1mo")
+    observe(store, w, 0.3, RENEWED_SEEN, resets=NEW_RESET, source="kimi_code_usage")
+    state = window_state(make_pool(w), w, store, RENEWED_SEEN)
+    assert state.resets_at == NEW_RESET
+    assert state.length is None
+
+
+def test_manual_resets_do_not_measure_the_period(store):
+    w = win("month", "1mo")
+    observe(store, w, 0.3, RENEWED_BEFORE, resets=OLD_RESET)
+    observe(store, w, 0.0, RENEWED_SEEN, resets=NEW_RESET)
+    state = window_state(make_pool(w), w, store, RENEWED_SEEN)
+    assert state.resets_at == NEW_RESET
+    assert state.length is None
+
+
+def test_read_without_reset_does_not_reuse_an_older_one(store):
+    w = win("month", "1mo")
+    observe(store, w, 0.7096, RENEWED_BEFORE, resets=OLD_RESET, source="kimi_code_usage")
+    observe(store, w, 0.0, RENEWED_SEEN, source="kimi_code_usage")
+    state = window_state(make_pool(w), w, store, RENEWED_SEEN)
+    assert state.known is True and state.used == 0.0
+    assert state.resets_at is None and state.length is None
+    assert state.note == "no data, set the reset time"
+
+
+def test_reading_length_wins_over_the_reset_history(store):
+    w = win("week", "7d")
+    observe(store, w, 0.2, NOW - hours(30), resets=NOW - hours(1), source="codex_usage")
+    reset = NOW + timedelta(days=6)
+    observe(store, w, 0.0, NOW, resets=reset, source="codex_usage", length=timedelta(days=7))
+    assert window_state(make_pool(w), w, store, NOW).length == timedelta(days=7)
+
+
+def test_manual_calibration_takes_the_period_the_provider_named(store):
+    w = win("week", "7d")
+    observe(
+        store,
+        w,
+        0.2,
+        NOW - hours(3),
+        resets=NOW + timedelta(days=3),
+        source="codex_usage",
+        length=timedelta(days=7),
+    )
+    observe(store, w, 0.25, NOW - hours(1), resets=NOW + timedelta(days=3))
+    state = window_state(make_pool(w), w, store, NOW)
+    assert state.source == "manual"
+    assert state.length == timedelta(days=7)

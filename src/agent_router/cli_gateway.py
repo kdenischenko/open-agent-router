@@ -470,9 +470,8 @@ def _status_window_line(window: dict) -> str:
         parts.append(f"expected {_percent(window.get('expected'))}")
         parts.append(f"lag {_percent(window.get('lag'))}")
         parts.append(f"forecast {_percent(window.get('forecast'))}")
-    window_start = window.get("window_start")
-    if window_start:
-        parts.append(f"start: {format_local(window_start)}")
+    if window.get("length_s") is not None:
+        parts.append(f"period: {format_age(window['length_s'])}")
     parts.append(f"reset: {format_local(resets_at) if resets_at else 'unknown'}")
     parts.append(f"source: {window.get('source') or 'no data'}")
     parts.append(f"figure: {window.get('figure_source') or 'unknown'}")

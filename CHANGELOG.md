@@ -10,9 +10,9 @@ All notable changes are documented here. The format follows
 
 - `docs/MCP.md` describes connecting Kimi Code to the `/mcp` HTTP endpoint.
 - Each pace window carries a `forecast`: the used share at the reset if the period's average
-  spend rate holds. `status` returns it with the window's `window_start`, `agent-router status`
-  prints lag, forecast and the period start, an `advice` choice reason ends with the forecast, and
-  the dashboard shows it on the pool card and in the windows table next to the period start.
+  spend rate holds. `status` returns it with the period length `length_s`, `agent-router status`
+  prints lag, forecast and the period, an `advice` choice reason ends with the forecast, and the
+  dashboard shows it on the pool card and in the windows table next to the period.
 - Observations record the period length of the provider's limit: Codex reports it with each
   meter, and the five-hour and weekly limits of the other sources and the Claude Code status
   line are five hours and seven days. The store schema moves to version 12.
@@ -21,8 +21,17 @@ All notable changes are documented here. The format follows
 
 - A reset reported further ahead than one window, as after an early subscription renewal, is
   kept instead of dropped, both from usage sources and in manual calibration.
+- Pace comes from the provider's facts only. A window's reset is the one its latest reading
+  reports, never one reused from an older reading or moved forward by the configured duration;
+  expected usage is the elapsed share of the provider's period that ends at that reset, and a
+  monthly period runs from the previous reset a usage source reported to the current one. After
+  an early renewal (used 71% → 0%, reset Dec 6 → Jan 6) expected usage, lag and forecast are 0
+  instead of an urgency of about 16. A reset that has passed leaves the next one unknown until
+  the next reading, and a window without a known period has no pace.
+- Retention keeps the observations pace needs: the latest period length a usage source
+  reported and the newest reading of the previous period.
 - The calibration preview no longer shows an expected share derived from the calendar: the
-  period start comes from the gateway's history, and the Limits page shows it after saving.
+  period comes from the provider's readings, and the Limits page shows it after saving.
 - Automatic routing no longer takes caller constraints that change its choice. A job or an
   advice request with `exclude_pools` or `prefer_routes` (`--exclude-pool`, `--prefer-route`)
   is rejected with `422 routing_override` in the API, CLI, MCP and dashboard, with or without

@@ -12,7 +12,6 @@ from typer.testing import CliRunner
 
 from agent_router import cli, cli_common, registry
 from agent_router.api import create_app
-from agent_router.clock import format_local
 from agent_router.ledger import window_state
 from agent_router.service import Gateway
 from agent_router.store import Observation
@@ -729,7 +728,7 @@ def _status_window(window_id: str, **changes) -> dict:
         "expected": 0.5,
         "lag": 0.1,
         "forecast": 0.8,
-        "window_start": None,
+        "length_s": None,
         "resets_at": None,
         "source": "fake_usage",
         "figure_source": "auto",
@@ -739,7 +738,6 @@ def _status_window(window_id: str, **changes) -> dict:
         "estimated_prices": False,
         "blocked": False,
         "note": None,
-        "anchored": False,
     }
     values.update(changes)
     return values
@@ -1005,11 +1003,11 @@ def test_successful_read_runs_the_calibration_hooks(
     assert called == ["auto-pool"]
 
 
-def test_status_prints_the_period_start_of_a_window(
+def test_status_prints_the_period_of_a_window(
     runner, cli_home, tokens, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    start = "2026-12-04T05:23:00+00:00"
-    pools = [_status_pool("pool", [_status_window("month", window_start=start)], None)]
+    window = _status_window("month", length_s=31 * 24 * 3600.0)
+    pools = [_status_pool("pool", [window], None)]
     monkeypatch.setattr(
         cli_common, "make_client", lambda base_url, token: SnapshotGateway({"pools": pools})
     )
@@ -1017,4 +1015,4 @@ def test_status_prints_the_period_start_of_a_window(
     result = runner.invoke(cli.app, ["status"])
 
     assert result.exit_code == 0, result.output
-    assert f"; start: {format_local(start)}; reset: unknown;" in result.output
+    assert "; period: 31 d; reset: unknown;" in result.output

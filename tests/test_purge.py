@@ -418,25 +418,48 @@ def test_purge_usage_keeps_only_old_observation_for_pool_window(jobstore, store)
     assert store.last_observation("p", "month") == old
 
 
-def test_purge_usage_preserves_reset_anchor_for_latest_observation(jobstore, store) -> None:
-    window = Window(
+def month_window() -> Window:
+    return Window(
         id="month",
         duration=parse_duration("1mo"),
         kind="fixed",
         role="pace",
-        anchor=datetime(2026, 11, 1, tzinfo=UTC),
+        anchor=None,
         limit_usd=None,
         block_at=1.0,
     )
+
+
+def test_purge_usage_keeps_the_reset_that_measures_the_month(jobstore, store) -> None:
+    window = month_window()
     pool = Pool("p", "Pool", "percent", (window,), 0.0, None, None, None, None)
-    reset = datetime(2026, 11, 23, tzinfo=UTC)
-    store.add_observation(Observation("p", "month", 0.4, NOW - timedelta(days=40), reset, "manual"))
-    store.add_observation(Observation("p", "month", 0.6, NOW - timedelta(days=1), None, "manual"))
+    previous = NOW - timedelta(days=36)
+    current = NOW + timedelta(days=25)
+    for days, reset in ((70, previous - timedelta(days=30)), (45, previous), (40, previous)):
+        store.add_observation(
+            Observation("p", "month", 0.1 * days / 10, NOW - timedelta(days=days), reset, "kimi")
+        )
+    store.add_observation(Observation("p", "month", 0.1, NOW - timedelta(days=1), current, "kimi"))
     before = window_state(pool, window, store, NOW)
-    assert (before.window_start, before.resets_at) == (
-        datetime(2026, 10, 23, tzinfo=UTC),
-        reset,
+    assert (before.resets_at, before.length) == (current, current - previous)
+
+    jobstore.purge_usage(CUTOFF, CUTOFF)
+
+    assert window_state(pool, window, store, NOW) == before
+    # only the newest reading of the previous period stays next to the current one
+    assert len(store.observations("p", "month")) == 2
+
+
+def test_purge_usage_keeps_the_latest_window_length(jobstore, store) -> None:
+    window = month_window()
+    pool = Pool("p", "Pool", "percent", (window,), 0.0, None, None, None, None)
+    reset = NOW + timedelta(days=3)
+    store.add_observation(
+        Observation("p", "month", 0.2, NOW - timedelta(days=40), None, "codex", timedelta(days=30))
     )
+    store.add_observation(Observation("p", "month", 0.3, NOW - timedelta(days=1), reset, "manual"))
+    before = window_state(pool, window, store, NOW)
+    assert before.length == timedelta(days=30)
 
     jobstore.purge_usage(CUTOFF, CUTOFF)
 

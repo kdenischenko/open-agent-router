@@ -34,7 +34,16 @@ def make_pool(id, reserve=0.0, reserve_tier=None):
 def week_state(pool, used, elapsed):
     start = NOW - timedelta(days=7) * elapsed
     return WindowState(
-        pool, "week", True, used, "manual", NOW, start, start + timedelta(days=7), False, None
+        pool,
+        "week",
+        True,
+        used,
+        "manual",
+        NOW,
+        timedelta(days=7),
+        start + timedelta(days=7),
+        False,
+        None,
     )
 
 
@@ -426,7 +435,7 @@ def test_bench_decide(tmp_path):
                     0.2 + 0.1 * index,
                     "manual",
                     NOW,
-                    start if window.kind == "fixed" else None,
+                    length if window.kind == "fixed" else None,
                     start + length if window.kind == "fixed" else None,
                     False,
                     None,

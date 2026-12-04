@@ -164,8 +164,12 @@ first), pacing score, `quality` (higher first), and route id. The score is
 plus a `weight` nudge. Levers resolve route → backend → pool default. Routes with no usage
 data get score 0 and sort after routes with data at equal priority.
 
-Pacing compares expected and actual usage per `pace` window: `expected` is the elapsed share of
-the current window, `used` is the consumed share, `lag = expected - used`. Positive lag means the
+Pacing compares expected and actual usage per `pace` window, from the provider's facts only: the
+used share, the reset and the length `L` of the limit's period that ends at the reset. With
+`elapsed = L - (reset - now)`, `expected = clamp(elapsed / L, 0, 1)` is the elapsed share of the
+period, `used` is the consumed share, `lag = expected - used`. A renewed subscription may reset
+more than one period ahead, so `elapsed` can be negative: nothing is expected yet. Without a
+reset or a known `L` the window has no pace. Positive lag means the
 pool is under-consuming and should be preferred. Lag alone ignores how little time may be left
 before the reset, so the score divides it by the remaining share of the window (with a floor of
 `0.02` to avoid division by zero): `urgency = lag / (1 - expected)
@@ -174,10 +178,20 @@ spend to use up its window. The pool's urgency, like its lag, is the minimum acr
 windows (the window closest to exhaustion dominates), so a pool whose reset is near and whose
 allowance is still unspent outranks a pool with the same lag but weeks of time left. Each pace
 window also carries a `forecast`: the used share at the reset if the period's average spend rate
-holds, `used + used / (now - start) * (reset - now)`, where `start` is the window's period start.
-It is 0 when nothing is used, may exceed 1 (the allowance runs out before the reset), and is null
-without a reset or before any time of the period has passed. `status` returns it with
-`window_start` next to `expected` and `lag`, and an `advice` choice reason ends with it. The same
+holds, `used + used / elapsed * (reset - now)`. It is 0 when nothing is used, may exceed 1 (the
+allowance runs out before the reset), and is null without a pace or when something is used
+before the period has begun (`elapsed <= 0`), since no rate can be measured. `status` returns it
+with the period length `length_s` next to `expected` and `lag`, and an `advice` choice reason
+ends with it.
+
+The period length comes from the provider. A limit with a fixed period carries it with each
+reading: the Codex meters report `windowDurationMins`, and the five-hour and weekly limits of
+the other usage sources and of the Claude Code status line are five hours and seven days by
+definition; a manual calibration takes the length the latest reading of that window named. A
+monthly limit has no fixed period: it runs from the previous reset a usage source reported for
+the window to the current one (for example Dec 6 to Jan 6), and without such a reset in the
+history its length, and so its pace, is unknown. The configured window `duration` never sets
+the pace. The same
 function backs the `advice` API and CLI, so the shown recommendation is exactly what a job with
 the same tier, mode and caller would get. `GET /advice` takes `review_of` as a job id; its
 `preferred` field is always an empty list.
@@ -187,10 +201,10 @@ the same tier, mode and caller would get. `GET /advice` takes `review_of` as a j
 The ledger computes each window's state from observations and spend records:
 
 - **Observations** (`pool`, `window`, `fraction` 0..1, `observed_at`, optional `resets_at`,
-  `source`) come from manual calibration (`calibrate` command / `POST /api/v1/observations`),
+  `source`, optional period `length`) come from manual calibration (`calibrate` command / `POST /api/v1/observations`),
   from the Claude Code status line (a small script posts the `rate_limits` block —
   `five_hour` and `seven_day` percentages with reset times — to
-  `/api/v1/signals/claude-statusline`), or from synthetic scheduled resets of fixed windows.
+  `/api/v1/signals/claude-statusline`), or from usage sources (below).
 - **Counters**: for pools with `counter = "opencode_stats"` the collector periodically runs
   `opencode stats --json --cost --models --all` and stores cumulative USD samples; growth
   between samples is attributed to the window. A counter declares the harnesses it can see in its
@@ -207,12 +221,13 @@ The ledger computes each window's state from observations and spend records:
 
 **Usage sources** (entry point group `agent_router.usage_sources`) are the seam for vendors that
 report a window's used share with a reset time instead of cumulative spend. A source's `read()`
-returns points — a source field name, a fraction 0..1 and an optional `resets_at` — or a reason
+returns points — a source field name, a fraction 0..1, an optional `resets_at` and an optional
+period `length` — or a reason
 code when there is no data. Each pool maps source fields to its window ids with
 `[pools.usage] windows`, and the mapped points become observations with
 `source = spec.observation_source` (e.g. `opencode_go_usage`); the newest observation of a window
 wins, and for `usd` windows journal spend after it is added on top, as above. A rolling window
-gets no reset time, and a fixed window's reset is dropped when it is not in the future, the same
+gets no reset time or length, and a fixed window's reset is dropped when it is not in the future, the same
 rule manual calibration enforces; a reset further ahead than one window is kept as reported, since
 a renewed subscription resets a whole period after the renewal. `[usage].mode = "auto"`
 reads the sources on every `[usage].interval`; `"manual"` keeps calibration-only behavior. A pool
@@ -329,11 +344,14 @@ an observation older than the window's `max_age` is treated as "no data" with th
 when they are known. `max_age` is a span (`75m`, `3h`, `2d`); without one the gateway uses half
 the window duration, capped at 72 h (`5h` → `2h30m`, `7d` → `72h`, `1mo` → `72h`). The rule
 applies to manual calibrations as much as to source reads, and the note surfaces in the snapshot,
-in `advice` route choices and in the decision candidates stored with a job. A scheduled reset is
-different: when its reset time has passed the ledger derives a fresh zero-usage window from it
-and the observation is not discarded merely for being old. A fixed-window observation without
-`resets_at` keeps the latest reset time an earlier observation of that window reported, moved
-forward by whole windows; without one it falls back to the window `anchor`.
+in `advice` route choices and in the decision candidates stored with a job. A fixed window's
+reset is the one its latest observation reports, as is: a reading or a calibration without a
+reset leaves it unknown (`no data, set the reset time`), and a reset from an older observation
+is never reused. When that reset has passed, the window counts as freshly reset — used 0 from
+the reset moment (`source = "scheduled_reset"`), not discarded merely for being old — and its
+next reset stays unknown until the next reading or calibration. Retention (`purge`) keeps the
+observations this needs: the latest one of each window, the latest period length a usage source
+reported, and the newest reading of the period before the current one.
 
 ## Classifier
 

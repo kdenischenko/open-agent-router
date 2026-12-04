@@ -5,12 +5,14 @@ import threading
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from fastapi.testclient import TestClient
 
 from agent_router import __version__
 from agent_router.api import create_app
 from agent_router.config_model import PoolUsage
 from agent_router.events import EventBus
+from agent_router.jobstore import migrate_jobs_schema
 from agent_router.policy import PoolBlock
 from agent_router.service import (
     SnapshotCache,
@@ -62,7 +64,7 @@ WINDOW_FIELDS = {
     "lag",
     "urgency",
     "forecast",
-    "window_start",
+    "length_s",
     "resets_at",
     "source",
     "figure_source",
@@ -72,7 +74,6 @@ WINDOW_FIELDS = {
     "estimated_prices",
     "blocked",
     "note",
-    "anchored",
 }
 
 
@@ -154,16 +155,22 @@ def test_snapshot_usage_has_exact_fields_and_drift_state(config, store, clock):
     assert usage["format_changed"] is True
 
 
-def test_snapshot_window_has_anchored_flag(config, store, clock):
-    pool = config.pools[0]
-    anchored = replace(pool.windows[0], anchor=clock.now())
-    anchored_config = replace(
-        config,
-        pools=(replace(pool, windows=(anchored, *pool.windows[1:])), *config.pools[1:]),
+def test_snapshot_window_has_its_period_and_forecast(config, store, clock):
+    migrate_jobs_schema(store)
+    now = clock.now()
+    reset = now + timedelta(days=3)
+    store.add_observation(
+        Observation("claude-pro", "week", 0.2, now, reset, "claude_statusline", timedelta(days=7))
     )
-    snapshot = build_snapshot(anchored_config, store, clock.now(), UTC)
-    windows = snapshot_json(snapshot, store)["pools"][0]["windows"]
-    assert [window["anchored"] for window in windows] == [True, False]
+    snapshot = build_snapshot(config, store, now, UTC)
+    week = next(
+        window
+        for window in snapshot_json(snapshot, store)["pools"][0]["windows"]
+        if window["id"] == "week"
+    )
+    assert week["length_s"] == 7 * 24 * 3600
+    assert week["expected"] == pytest.approx(4 / 7)
+    assert week["forecast"] == pytest.approx(0.2 + 0.2 / 4 * 3)
 
 
 def test_snapshot_figure_source_and_usage_without_a_source(config, store, clock):
@@ -195,10 +202,19 @@ def test_snapshot_figure_source_is_journal_after_a_scheduled_reset(config, store
 
 
 def test_snapshot_json_values(config, store, clock):
+    migrate_jobs_schema(store)
     now = clock.now()
     reset = now + timedelta(days=3, hours=12)  # half of the weekly window
     store.add_observation(
-        Observation("claude-pro", "week", 0.30, now - timedelta(minutes=5), reset, "manual")
+        Observation(
+            "claude-pro",
+            "week",
+            0.30,
+            now - timedelta(minutes=5),
+            reset,
+            "claude_statusline",
+            timedelta(days=7),
+        )
     )
     store.add_observation(
         Observation("opencode-go", "5h", 0.95, now - timedelta(hours=1), None, "manual")
@@ -214,7 +230,8 @@ def test_snapshot_json_values(config, store, clock):
     assert week["used"] == 0.30 and week["expected"] == 0.5
     assert abs(week["lag"] - 0.2) < 1e-9
     assert week["resets_at"] == reset.isoformat()
-    assert week["source"] == "manual" and week["age_s"] == 300.0
+    assert week["source"] == "claude_statusline" and week["age_s"] == 300.0
+    assert week["length_s"] == 7 * 24 * 3600
     assert week["observed_at"] == (now - timedelta(minutes=5)).isoformat()
     assert pools["claude-pro"]["known"] is True
     assert abs(pools["claude-pro"]["lag"] - 0.2) < 1e-9
@@ -235,6 +252,11 @@ def test_snapshot_json_values(config, store, clock):
 def test_advise_and_decision_json(config, store, clock):
     now = clock.now()
     reset = now + timedelta(days=15)
+    # the month runs from the reset the provider reported before to the calibrated one
+    earlier = Observation(
+        "kimi-code", "month", 0.9, now - timedelta(days=20), now - timedelta(days=15), "kimi"
+    )
+    store.add_observation(earlier)
     store.add_observation(Observation("kimi-code", "month", 0.2, now, reset, "manual"))
     snapshot = build_snapshot(config, store, now, UTC)
     body = decision_json("standard", advise(config, snapshot, "standard", None))

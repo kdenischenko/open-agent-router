@@ -168,16 +168,16 @@ def test_window_ahead_of_expected_pace(web, rig, monkeypatch):
     assert "approval-badge--warn" in status
 
 
-def test_limit_table_shows_forecast_and_period_start(web, rig, monkeypatch):
-    window = window_json(window_start="2026-12-04T05:23:00+00:00")
+def test_limit_table_shows_forecast_and_period(web, rig, monkeypatch):
+    window = window_json(length_s=31 * 24 * 3600.0)
     text = show_limits(web, rig, monkeypatch, [pool_json(window)], "/fragments/limits").text
 
     table = element_block(text, r'<details\b[^>]*class="limit-table"[^>]*>')
     headers = re.findall(r'<th scope="col">([^<]+)</th>', table)
-    assert headers[3:7] == ["Expected", "Behind", "Forecast", "Period start"]
+    assert headers[3:7] == ["Expected", "Behind", "Forecast", "Period"]
     cells = re.findall(r"<td>([^<]*)</td>", table)
     assert "80.0%" in cells
-    assert not any(cell.strip() == "—" for cell in cells[4:6])
+    assert "31 d" in cells
 
 
 @pytest.mark.parametrize("path", PATHS)

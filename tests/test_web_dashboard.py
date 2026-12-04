@@ -418,7 +418,7 @@ def window_json(**changes):
         "expected": 0.5,
         "lag": 0.1,
         "forecast": 0.8,
-        "window_start": None,
+        "length_s": None,
         "resets_at": None,
         "source": "manual",
         "figure_source": "manual",
@@ -427,7 +427,6 @@ def window_json(**changes):
         "estimated": False,
         "blocked": False,
         "note": None,
-        "anchored": False,
     }
     values.update(changes)
     return values
@@ -515,23 +514,6 @@ def test_rolling_window_has_no_reset_hint(client, tokens, app, monkeypatch):
     assert response.status_code == 200
     assert "set the reset time" not in response.text
     assert "—" in response.text  # non-ascii on purpose
-
-
-def test_anchored_fixed_window_has_no_reset_hint(client, tokens, app, monkeypatch):
-    response = show_window(client, tokens, app, monkeypatch, window_json(anchored=True))
-    assert response.status_code == 200
-    assert "set the reset time" not in response.text
-    assert "—" in response.text  # non-ascii on purpose
-
-
-@pytest.mark.parametrize(
-    ("age_s", "shown"),
-    [(42.0, "42 s"), (150.0, "2 min"), (7500.0, "2 h 5 min"), (200000.0, "2 d 7 h")],
-)
-def test_limits_show_the_data_age_in_units(client, tokens, app, monkeypatch, age_s, shown):
-    response = show_window(client, tokens, app, monkeypatch, window_json(age_s=age_s))
-    assert response.status_code == 200
-    assert f"<td>{shown}</td>" in response.text
 
 
 def test_fixed_window_without_reset_asks_for_it(client, tokens, app, monkeypatch):

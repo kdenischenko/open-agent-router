@@ -50,7 +50,7 @@ def status(pool_id: str, lag: float | None, **pool_fields):
                 0.5 - lag,
                 "manual",
                 NOW,
-                start,
+                timedelta(days=7),
                 start + timedelta(days=7),
                 False,
                 None,
