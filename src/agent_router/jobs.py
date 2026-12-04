@@ -175,8 +175,15 @@ class Attempt:
     cost_estimated: bool = False  # cost_usd estimated from price_file, not reported by the harness
 
 
-Outcome = Literal["ok", "limit", "error", "timeout", "cancelled"]
-OUTCOMES: tuple[Outcome, ...] = ("ok", "limit", "error", "timeout", "cancelled")
+Outcome = Literal["ok", "limit", "error", "timeout", "cancelled", "gateway_restarted"]
+OUTCOMES: tuple[Outcome, ...] = (
+    "ok",
+    "limit",
+    "error",
+    "timeout",
+    "cancelled",
+    "gateway_restarted",
+)
 
 
 @dataclass(frozen=True)

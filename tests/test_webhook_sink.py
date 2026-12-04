@@ -14,6 +14,7 @@ import pytest
 
 from agent_router.config import ConfigError, SinkSettings
 from agent_router.events import Event
+from agent_router.jobs import STATUSES
 from agent_router.sinks import open_sink
 from agent_router.sinks_webhook import WebhookSink
 
@@ -271,3 +272,80 @@ def test_delivery_ignores_proxy_settings(
 
     assert len(receiver.requests) == 1
     assert sink.failures == 0
+
+
+# --- every published event type --------------------------------------------------------
+
+_JOB_STATUS_EVENTS = [f"job.{status}" for status in STATUSES]
+_JOB_EVENTS = [
+    *(
+        (kind, {"job": "j_1", "from": None, "route": "a/main", "pool": "pool-a"})
+        for kind in _JOB_STATUS_EVENTS
+    ),
+    ("attempt.exited", {"job": "j_1", "n": 1}),
+    ("job.rated", {"job_id": "j_1", "value": "good", "should_tier": None}),
+    (
+        "classifier.voted",
+        {
+            "job_id": "j_1",
+            "classifier_id": "systemone",
+            "tier": "cheap",
+            "confidence": 0.8,
+            "latency_ms": 120,
+            "error": None,
+        },
+    ),
+]
+_POOL_EVENTS = [
+    ("pool.blocked", {"pool": "pool-a", "until": T0.isoformat()}),
+    ("pool.unblocked", {"pool": "pool-a", "reason": "manual"}),
+    (
+        "spend.recorded",
+        {
+            "pool": "pool-a",
+            "source": "journal",
+            "route": "a/main",
+            "cost_usd": 0.1,
+            "tokens_in": 1,
+            "tokens_out": 1,
+            "estimated": False,
+        },
+    ),
+    ("observation.added", {"pool": "pool-a", "window": "5h", "source": "manual", "fraction": 0.1}),
+    (
+        "observation.updated",
+        {"pool": "pool-a", "window": "5h", "source": "manual", "fraction": 0.1},
+    ),
+    ("counter.sampled", {"pool": "pool-a"}),
+    ("usage.read", {"pool": "pool-a", "source": "codex", "windows": ["5h"]}),
+    ("usage.read_failed", {"pool": "pool-a", "source": "codex", "reason": "timeout"}),
+    ("usage.fields_missing", {"pool": "pool-a", "source": "codex", "fields": ["resets_at"]}),
+]
+
+
+@pytest.mark.parametrize(("kind", "data"), _JOB_EVENTS, ids=[kind for kind, _ in _JOB_EVENTS])
+def test_every_job_event_keeps_the_job_id_and_the_link(
+    receiver: FakeReceiver, kind: str, data: dict[str, Any]
+) -> None:
+    base = "http://127.0.0.1:8765"
+    sink_for(receiver, base_url=base).handle(Event(seq=1, type=kind, at=T0, data=data))
+    sink_for(receiver, fmt="text", base_url=base).handle(Event(seq=2, type=kind, at=T0, data=data))
+
+    as_json, as_text = receiver.requests
+    assert json.loads(as_json["body"])["url"] == f"{base}/jobs/j_1"
+    text = as_text["body"].decode("utf-8")
+    assert text.startswith("job j_1 ")
+    assert f"{base}/jobs/j_1" in text
+
+
+@pytest.mark.parametrize(("kind", "data"), _POOL_EVENTS, ids=[kind for kind, _ in _POOL_EVENTS])
+def test_every_pool_event_names_the_pool(
+    receiver: FakeReceiver, kind: str, data: dict[str, Any]
+) -> None:
+    sink_for(receiver, fmt="text", base_url="http://127.0.0.1:8765").handle(
+        Event(seq=1, type=kind, at=T0, data=data)
+    )
+
+    text = receiver.requests[0]["body"].decode("utf-8")
+    assert text.startswith("pool pool-a ")
+    assert "/jobs/" not in text

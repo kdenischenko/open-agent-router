@@ -75,7 +75,8 @@ Flow per dispatcher tick:
    (`HEAD` + working tree) is taken, and the runner is submitted to the thread pool.
 
 Attempts and fallback: an attempt ends with outcome `ok`, `limit`, `error`, `timeout`, or
-`cancelled`. On `limit` the pool is blocked (see below) and, unless the attempt changed files or
+`cancelled`; restart recovery sets `gateway_restarted` on an attempt interrupted by a gateway
+restart. On `limit` the pool is blocked (see below) and, unless the attempt changed files or
 left a process behind, the pool is added to the job's `excluded_pools` and the job is requeued —
 the next attempt goes to another route. On `error` (an executor failure) the same happens by
 route: unless the attempt changed files or left a process behind, the route is added to the job's
@@ -521,6 +522,12 @@ not start without it. Delivery bypasses proxies from the environment. A failed d
 `timeout_s`; an event that still cannot be delivered is counted on the sink and dropped without
 raising, so a dead endpoint never blocks the bus.
 
+The published event types: `job.<status>` for each job status, `attempt.exited`, `job.rated`,
+`classifier.voted`, `pool.blocked`, `pool.unblocked`, `spend.recorded`, `observation.added`,
+`observation.updated`, `counter.sampled`, `usage.read`, `usage.read_failed` and
+`usage.fields_missing`. Job events carry the job id in `job`; `job.rated` and
+`classifier.voted` carry it in both `job` and `job_id`, and the webhook sink reads either.
+
 HTTP API under `/api/v1` (token in `Authorization: Bearer`; the admin token satisfies client
 routes; only `127.0.0.1`/`localhost` Host headers are accepted):
 
@@ -550,6 +557,9 @@ rejects `exclude_pools` or `prefer_routes` with `routing_override`, alongside `b
 naming an unknown job with `bad_review_of`. `GET /advice` rejects the same two parameters with
 `routing_override` and reports other invalid query values — an unknown tier, mode or reviewed
 job — as `bad_request`.
+
+Not-found answers use two codes: `job_not_found` for a `404` from `POST /jobs/{id}/rating`,
+and `not_found` for a `404` from the other job and pool endpoints and for unknown routes.
 
 `POST /jobs` takes an optional `request_id`: 1–128 characters of `[A-Za-z0-9._:-]`; any other
 value is rejected `422 bad_request_id`. The pair (caller or empty string, `request_id`) is the
