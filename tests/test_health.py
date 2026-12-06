@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 from agent_router.config_model import HealthSettings
 from agent_router.health import (
@@ -10,12 +11,43 @@ from agent_router.health import (
     HealthStatus,
     HealthTracker,
     check_classifier,
+    check_queue,
+    check_sinks,
+    check_usage,
     collect,
     overall,
 )
-from agent_router.jobs import VoteRow
+from agent_router.jobs import Job, JobRequest, VoteRow
+from agent_router.sinks import SinkState
 
 NOW = datetime(2026, 12, 6, 12, 0, tzinfo=UTC)
+
+
+def queued_job(job_id: str, *, minutes_ago: float) -> Job:
+    return Job(
+        id=job_id,
+        request=JobRequest(prompt="x", cwd=Path("."), mode="read"),
+        status="queued",
+        tier="standard",
+        tier_source="classifier",
+        repo_root=None,
+        created_at=NOW - timedelta(minutes=minutes_ago),
+    )
+
+
+class FakeJobs:
+    """The two job store calls collect() makes: votes and queued jobs."""
+
+    def __init__(self, queued: list[Job]) -> None:
+        self.queued_jobs = queued
+        self.statuses_asked: list[str] = []
+
+    def votes_since(self, since: datetime, offline: bool | None = None) -> list[VoteRow]:
+        return []
+
+    def queued(self, limit: int, after: str | None = None) -> list[Job]:
+        self.statuses_asked.append("queued")
+        return self.queued_jobs[:limit]
 
 
 def vote(
@@ -168,6 +200,9 @@ class FakeVotes:
     def votes_since(self, since: datetime, offline: bool | None = None) -> list[VoteRow]:
         return [row for row in self.rows if row.at >= since]
 
+    def queued(self, limit: int) -> list[Job]:
+        raise NotImplementedError
+
 
 def test_collect_applies_the_settings() -> None:
     rows = [vote(m, "timeout") for m in (60, 50, 40, 30)] + [vote(20)]
@@ -256,3 +291,209 @@ def test_tracker_events_pass_the_event_bus_data_rules() -> None:
     [event] = HealthTracker().update([check("classifier:lfm3", "fail")])
 
     assert bus.publish("health.changed", event).data["check"] == "classifier:lfm3"
+
+
+def usage_info(**overrides) -> dict:
+    info = {
+        "source": "kimi-code",
+        "mode": "auto",
+        "last_attempt_at": (NOW - timedelta(minutes=1)).isoformat(),
+        "last_success_at": (NOW - timedelta(minutes=1)).isoformat(),
+        "last_error": None,
+        "warning": None,
+        "missing_fields": [],
+        "format_changed": False,
+    }
+    info.update(overrides)
+    return info
+
+
+STALE_AFTER = timedelta(minutes=30)
+
+
+def test_usage_fresh_read_is_ok() -> None:
+    [check] = check_usage({"kimi": usage_info()}, NOW, stale_after=STALE_AFTER)
+
+    assert check.id == "usage:kimi"
+    assert check.status == "ok"
+    assert check.last_ok == NOW - timedelta(minutes=1)
+    assert check.details["source"] == "kimi-code"
+
+
+def test_usage_manual_pool_is_skipped() -> None:
+    assert check_usage({"kimi": usage_info(mode="manual")}, NOW, stale_after=STALE_AFTER) == []
+
+
+def test_usage_failing_reads_past_the_limit_fail_with_source_and_error() -> None:
+    last_ok = NOW - timedelta(hours=3)
+    info = usage_info(last_success_at=last_ok.isoformat(), last_error="timeout")
+
+    [check] = check_usage({"kimi": info}, NOW, stale_after=STALE_AFTER)
+
+    assert check.status == "fail"
+    assert check.reason == "usage source kimi-code: last read failed: timeout; no success for 3 h"
+    assert check.since == last_ok
+    assert check.last_ok == last_ok
+
+
+def test_usage_never_read_successfully_after_an_attempt_fails() -> None:
+    info = usage_info(last_success_at=None, last_error="no_api_key")
+
+    [check] = check_usage({"kimi": info}, NOW, stale_after=STALE_AFTER)
+
+    assert check.status == "fail"
+    assert check.reason == "usage source kimi-code: last read failed: no_api_key; no success yet"
+    assert check.last_ok is None
+
+
+def test_usage_not_attempted_yet_is_ok() -> None:
+    info = usage_info(last_success_at=None, last_attempt_at=None)
+
+    [check] = check_usage({"kimi": info}, NOW, stale_after=STALE_AFTER)
+
+    assert check.status == "ok"
+
+
+def test_usage_recent_failure_with_fresh_data_warns() -> None:
+    info = usage_info(last_error="timeout")
+
+    [check] = check_usage({"kimi": info}, NOW, stale_after=STALE_AFTER)
+
+    assert check.status == "warn"
+    assert check.reason == "usage source kimi-code: last read failed: timeout"
+
+
+def test_usage_stale_without_error_fails() -> None:
+    last_ok = NOW - timedelta(hours=2)
+
+    [check] = check_usage(
+        {"kimi": usage_info(last_success_at=last_ok.isoformat())}, NOW, stale_after=STALE_AFTER
+    )
+
+    assert check.status == "fail"
+    assert check.reason == "usage source kimi-code: no successful read for 2 h"
+
+
+def test_usage_format_change_and_missing_fields_warn() -> None:
+    info = usage_info(format_changed=True, missing_fields=["weekly"])
+
+    [check] = check_usage({"kimi": info}, NOW, stale_after=STALE_AFTER)
+
+    assert check.status == "warn"
+    assert check.reason == (
+        "usage source kimi-code: response format may have changed; missing fields: weekly"
+    )
+
+
+def test_usage_checks_are_sorted_by_pool() -> None:
+    checks = check_usage({"b": usage_info(), "a": usage_info()}, NOW, stale_after=STALE_AFTER)
+
+    assert [check.id for check in checks] == ["usage:a", "usage:b"]
+
+
+def sink_state(**overrides) -> SinkState:
+    values = {
+        "delivered": 10,
+        "errors": 0,
+        "consecutive_errors": 0,
+        "last_error": None,
+        "last_error_at": None,
+        "last_ok_at": NOW - timedelta(minutes=5),
+    }
+    values.update(overrides)
+    return SinkState(**values)
+
+
+def test_sink_without_errors_is_ok() -> None:
+    [check] = check_sinks({"sink:webhook:0": sink_state()})
+
+    assert check.id == "sink:webhook:0"
+    assert check.status == "ok"
+    assert check.last_ok == NOW - timedelta(minutes=5)
+
+
+def test_sink_with_a_recent_error_warns_and_keeps_the_error() -> None:
+    state = sink_state(
+        errors=1,
+        consecutive_errors=1,
+        last_error="delivery_failed",
+        last_error_at=NOW - timedelta(minutes=1),
+    )
+
+    [check] = check_sinks({"sink:webhook:0": state})
+
+    assert check.status == "warn"
+    assert check.reason == "last delivery failed: delivery_failed"
+    assert check.since == NOW - timedelta(minutes=1)
+
+
+def test_sink_that_keeps_failing_is_fail() -> None:
+    state = sink_state(
+        errors=4,
+        consecutive_errors=3,
+        last_error="OSError",
+        last_error_at=NOW - timedelta(minutes=1),
+        last_ok_at=None,
+    )
+
+    [check] = check_sinks({"sink:jsonl:1": state})
+
+    assert check.status == "fail"
+    assert check.reason == "3 deliveries in a row failed, none succeeded yet: OSError"
+    assert check.last_ok is None
+    assert check.details["errors"] == 4
+
+
+def test_collect_includes_usage_and_sinks_when_given() -> None:
+    checks = collect(
+        None,
+        NOW,
+        usage={"kimi": usage_info()},
+        sinks={"sink:webhook:0": sink_state()},
+    )
+
+    assert [check.id for check in checks] == ["usage:kimi", "sink:webhook:0"]
+
+
+def test_queue_is_ok_when_nothing_waits() -> None:
+    check = check_queue(None, NOW)
+
+    assert check.id == "queue"
+    assert check.status == "ok"
+    assert check.reason == "no queued jobs"
+
+
+def test_queue_with_a_young_job_is_ok() -> None:
+    job = queued_job("j_1", minutes_ago=5)
+
+    check = check_queue(job, NOW)
+
+    assert check.status == "ok"
+    assert check.reason == "oldest queued job j_1 waited 5 min"
+
+
+def test_queue_warns_when_the_oldest_job_waited_too_long() -> None:
+    job = queued_job("j_old", minutes_ago=45)
+
+    check = check_queue(job, NOW)
+
+    assert check.status == "warn"
+    assert check.reason == "oldest queued job j_old waited 45 min"
+    assert check.since == NOW - timedelta(minutes=45)
+    assert check.details == {"job": "j_old", "age_s": 2700.0, "warn_after_s": 1800.0}
+
+
+def test_queue_threshold_is_configurable() -> None:
+    job = queued_job("j_1", minutes_ago=5)
+
+    assert check_queue(job, NOW, warn_after=timedelta(minutes=3)).status == "warn"
+
+
+def test_collect_queue_uses_the_oldest_queued_job_and_ignores_approval_waits() -> None:
+    store = FakeJobs([queued_job("j_old", minutes_ago=40)])
+
+    [check] = collect(store, NOW)
+
+    assert check.id == "queue"
+    assert check.status == "warn"
+    assert store.statuses_asked == ["queued"]

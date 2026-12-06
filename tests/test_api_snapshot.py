@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from agent_router import __version__
 from agent_router.api import create_app
 from agent_router.config_model import PoolUsage
-from agent_router.events import EventBus
+from agent_router.events import Event, EventBus
 from agent_router.jobstore import migrate_jobs_schema
 from agent_router.policy import PoolBlock
 from agent_router.service import (
@@ -481,3 +481,18 @@ def test_background_false_attaches_no_sinks(store, clock, tokens, home):
         stats = client.get("/api/v1/events/stats", headers=bearer(tokens.client)).json()
     assert stats["subscribers"] == {}
     assert not (home / "events.jsonl").exists()
+
+
+def test_health_endpoint_lists_failing_sinks(app, client, tokens) -> None:
+    handler = app.state.gateway.sink_monitor.wrap("sink:webhook:0", lambda event: "failed")
+    for seq in range(3):
+        handler(
+            Event(seq=seq, type="job.completed", at=datetime(2026, 11, 13, tzinfo=UTC), data={})
+        )
+
+    body = client.get("/api/v1/health", headers=bearer(tokens.client)).json()
+
+    check = next(item for item in body["checks"] if item["id"] == "sink:webhook:0")
+    assert check["status"] == "fail"
+    assert check["reason"] == "3 deliveries in a row failed, none succeeded yet: delivery_failed"
+    assert body["status"] == "fail"

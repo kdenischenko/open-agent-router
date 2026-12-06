@@ -221,10 +221,11 @@ def test_failed_delivery_is_counted_and_never_raises(receiver: FakeReceiver) -> 
     receiver.statuses = [500, 500]
     sink = sink_for(receiver, retries=1)
 
-    sink.handle(event())
+    outcome = sink.handle(event())
 
     assert len(receiver.requests) == 2
     assert sink.failures == 1
+    assert outcome == "failed"
 
 
 def test_unreachable_receiver_is_counted_and_never_raises() -> None:
@@ -380,3 +381,10 @@ def test_health_changed_json_posts_the_payload_without_a_link(receiver: FakeRece
     record = json.loads(receiver.requests[0]["body"])
     assert record["data"] == data
     assert "url" not in record
+
+
+def test_outcome_tells_delivered_from_skipped(receiver: FakeReceiver) -> None:
+    sink = sink_for(receiver, events=frozenset({"job.running"}))
+
+    assert sink.handle(event("job.running")) == "delivered"
+    assert sink.handle(event("pool.blocked")) == "skipped"

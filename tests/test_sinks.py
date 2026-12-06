@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import threading
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +19,7 @@ from agent_router.config import (
     TaskSettings,
 )
 from agent_router.events import Event, EventBus
-from agent_router.sinks import JsonlSink, attach_sinks, open_sink
+from agent_router.sinks import JsonlSink, SinkMonitor, attach_sinks, open_sink
 
 T0 = datetime(2026, 11, 12, 10, tzinfo=UTC)
 
@@ -558,3 +558,66 @@ def test_jsonl_close_waits_for_concurrent_handle(tmp_path: Path) -> None:
     with pytest.raises(RuntimeError, match="jsonl sink closed"):
         sink.handle(event(2))
     sink.close()
+
+
+# --- delivery monitor --------------------------------------------------------------------
+
+
+class ScriptedSink:
+    """Returns the scripted outcomes in order; an exception in the script is raised."""
+
+    def __init__(self, *script: object) -> None:
+        self.script = list(script)
+
+    def handle(self, event: Event) -> Any:
+        outcome = self.script.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    def close(self) -> None:
+        pass
+
+
+def test_monitor_records_errors_successes_and_ignores_skipped() -> None:
+    clock = FakeClock(T0)
+    monitor = SinkMonitor(clock)
+    sink = ScriptedSink(None, "skipped", "failed", OSError("disk"), "delivered")
+    handler = monitor.wrap("sink:x:0", sink.handle)
+
+    handler(event(1))
+    clock.advance(timedelta(minutes=1))
+    handler(event(2))  # skipped: not for this sink, changes nothing
+    clock.advance(timedelta(minutes=1))
+    handler(event(3))
+    with pytest.raises(OSError):
+        handler(event(4))  # the bus still sees the exception
+    state = monitor.states()["sink:x:0"]
+    assert state.consecutive_errors == 2
+    assert state.errors == 2
+    assert state.last_error == "OSError"
+    assert state.last_error_at == T0 + timedelta(minutes=2)
+    assert state.last_ok_at == T0
+
+    clock.advance(timedelta(minutes=1))
+    handler(event(5))
+    state = monitor.states()["sink:x:0"]
+    assert state.consecutive_errors == 0
+    assert state.last_ok_at == T0 + timedelta(minutes=3)
+    assert state.delivered == 2
+
+
+def test_attach_sinks_feeds_the_monitor(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sink = ScriptedSink("failed")
+    monkeypatch.setattr(plugins, "load_plugin", lambda group, name: lambda options, home: sink)
+    clock = FakeClock(T0)
+    monitor = SinkMonitor(clock)
+    bus = EventBus(clock)
+    attach_sinks(bus, make_config(SinkSettings(type="custom", options={})), tmp_path, monitor)
+    try:
+        bus.publish("observation.added", {})
+        assert bus.close(timeout=5) == []
+    finally:
+        bus.close()
+
+    assert monitor.states()["sink:custom:0"].last_error == "delivery_failed"

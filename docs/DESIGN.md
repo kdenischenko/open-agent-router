@@ -539,8 +539,8 @@ HTTP API under `/api/v1` (token in `Authorization: Bearer`; the admin token sati
 routes; only `127.0.0.1`/`localhost` Host headers are accepted):
 
 - Client: `GET /snapshot`, `POST /signals/claude-statusline`, `GET /advice`, `GET /events/stats`,
-  `GET /health` (see below), job operations — `POST /jobs`, `GET /jobs`, `GET /jobs/{id}`, `GET /jobs/{id}/wait`
-  (long-poll, capped), `GET /jobs/{id}/progress` (live attempt state), `POST /jobs/{id}/cancel`,
+  `GET /health` (see below), job operations — `POST /jobs`, `GET /jobs`, `GET /jobs/{id}`,
+  `GET /jobs/{id}/wait` (long-poll, capped), `GET /jobs/{id}/progress` (live attempt state), `POST /jobs/{id}/cancel`,
   `POST /jobs/{id}/rating`.
 - Admin: `POST /observations` (calibration), `POST /jobs/{id}/approve`, `POST /jobs/{id}/deny`,
   `POST /pools/{id}/unblock`.
@@ -551,11 +551,23 @@ Health checks are computed on request from data the gateway already records. `GE
 returns the worst status (`ok`, `warn` or `fail`) and the checks; each has an `id`, a `status`,
 a `reason` a person can act on, `since` (the first failure in the window when not ok),
 `last_ok` (the last success within 7 days) and `details`. The classifier check
-(`classifier:<id>`, one per classifier with live votes) looks at the last `[health].window_h` hours (24): it fails
-when every vote failed, warns when at least `warn_rate` (20%) failed and stays ok with fewer than
-`min_votes` (5) votes; `details`
-counts the errors by kind (`timeout`, `unavailable`, `http_<code>`, `bad_answer`,
-`no_api_key`). The MCP `status` tool adds the checks that are not ok to the snapshot.
+(`classifier:<id>`, one per classifier with live votes) looks at the last `[health].window_h`
+hours (24): it fails when every vote failed, warns when at least `warn_rate` (20%) failed and
+stays ok with fewer than `min_votes` (5) votes; `details` counts the errors by kind (`timeout`, `unavailable`, `http_<code>`, `bad_answer`,
+`no_api_key`). Other checks:
+
+- `usage:<pool>` — one per pool whose usage source is read automatically. It fails when the last
+  read failed and nothing succeeded for two read intervals (or ever), or when no read succeeded
+  for that long without an error; it warns on a failed last read with fresh data, a response
+  format that may have changed, or fields the source stopped reporting. The reason names the
+  source and the last error.
+- `sink:<type>:<index>` — one per configured event sink, from the deliveries the gateway
+  recorded: a failed latest delivery warns, three in a row fail. `details` carry the counts and the
+  last error (an exception type or `delivery_failed`, never a message).
+- `queue` — warns when the oldest job in `queued` was created more than 30 minutes ago; the reason
+  names the job and its wait. Jobs awaiting approval are not counted.
+
+The MCP `status` tool adds the checks that are not ok to the snapshot.
 
 Request bodies are limited before parsing, since the token is checked only after the body is read:
 under `/api/` the limit is room for the longest accepted prompt (`tasks.max_prompt_chars` × 12 bytes,

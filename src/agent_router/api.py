@@ -7,7 +7,7 @@ import contextlib
 import hashlib
 import threading
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
-from datetime import UTC, datetime, tzinfo
+from datetime import UTC, datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -54,7 +54,7 @@ from agent_router.ledger import window_state
 from agent_router.periods import parse_span
 from agent_router.registry import Counter, load_counter
 from agent_router.service import Gateway, decision_json, worker_loop
-from agent_router.sinks import EventSink, attach_sinks
+from agent_router.sinks import EventSink, SinkMonitor, attach_sinks
 from agent_router.store import Observation, Store
 from agent_router.usage_reader import UnknownPoolError, UsageReader
 
@@ -594,6 +594,24 @@ class Background:
         self._threads.clear()
 
 
+def collect_health(gateway: Gateway) -> list[health.HealthCheck]:
+    """Health checks from the inputs the gateway has now."""
+    usage = {
+        pool["id"]: pool["usage"]
+        for pool in gateway.snapshot_view()["pools"]
+        if pool.get("usage") is not None
+    }
+    return health.collect(
+        gateway.jobs,
+        gateway.clock.now(),
+        gateway.config.health,
+        usage=usage,
+        # auto mode promises reads on the interval; two missed intervals are stale
+        usage_stale_after=timedelta(seconds=2 * gateway.config.usage.interval_s),
+        sinks=None if gateway.sink_monitor is None else gateway.sink_monitor.states(),
+    )
+
+
 def api_router(gateway: Gateway) -> APIRouter:
     router = APIRouter(prefix="/api/v1")
     client = Depends(require(gateway, "client"))
@@ -657,9 +675,7 @@ def api_router(gateway: Gateway) -> APIRouter:
 
     @router.get("/health")
     def get_health(role: Role = client) -> dict[str, Any]:
-        return health.health_json(
-            health.collect(gateway.jobs, gateway.clock.now(), gateway.config.health)
-        )
+        return health.health_json(collect_health(gateway))
 
     @router.get("/events/stats")
     def get_event_stats(role: Role = client) -> dict[str, Any]:
@@ -819,6 +835,8 @@ def create_app(
     gateway.after_calibration.append(hook)
     usage_reader = UsageReader(config, gateway, clock, bus)
     gateway.usage_reader = usage_reader
+    sink_monitor = SinkMonitor(clock)
+    gateway.sink_monitor = sink_monitor
     if dispatcher is not None:
         bus.subscribe("waiters", gateway.waiters.notify)
 
@@ -843,7 +861,7 @@ def create_app(
         tracker = health.HealthTracker()
         while True:
             with contextlib.suppress(Exception):
-                checks = health.collect(gateway.jobs, clock.now(), config.health)
+                checks = collect_health(gateway)
                 for event in tracker.update(checks):
                     bus.publish("health.changed", event)
             if stop.wait(config.health.interval_s):
@@ -858,7 +876,7 @@ def create_app(
         gateway.waiters.bind(asyncio.get_running_loop())
         try:  # startup also happens inside: resources are released if boot fails
             if background:
-                sinks.extend(attach_sinks(bus, config, gateway.home))
+                sinks.extend(attach_sinks(bus, config, gateway.home, sink_monitor))
                 threads.start("counter-sampler", loop)
                 threads.start("health-monitor", health_loop)
                 if usage_reader.has_sources:
@@ -927,7 +945,7 @@ def create_app(
     def healthz() -> dict[str, Any]:
         # "status" says the process answers; failing checks are counted, not described,
         # because this endpoint needs no token
-        checks = health.collect(gateway.jobs, gateway.clock.now(), gateway.config.health)
+        checks = collect_health(gateway)
         failing = sum(1 for check in checks if check.status == "fail")
         return {"status": "ok", "version": __version__, "checks_failing": failing}
 

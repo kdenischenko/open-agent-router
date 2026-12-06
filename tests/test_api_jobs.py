@@ -1836,7 +1836,7 @@ def test_health_reports_a_classifier_whose_votes_all_fail(api, rig) -> None:
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["status"] == "fail"
-    [check] = body["checks"]
+    [check] = [item for item in body["checks"] if item["id"].startswith("classifier:")]
     assert check["id"] == "classifier:lfm3"
     assert check["status"] == "fail"
     assert check["reason"] == "all 5 votes failed in the last 24 h: timeout 5"
@@ -1848,7 +1848,9 @@ def test_health_reports_a_classifier_whose_votes_all_fail(api, rig) -> None:
 def test_health_is_ok_without_votes(api, rig) -> None:
     response = api.get("/api/v1/health", headers=cl(rig))
 
-    assert response.json() == {"status": "ok", "checks": []}
+    body = response.json()
+    assert body["status"] == "ok"
+    assert [check["id"] for check in body["checks"]] == ["queue"]
 
 
 def test_health_requires_a_token(api, rig) -> None:

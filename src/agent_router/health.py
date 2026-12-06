@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
+from agent_router.clock import format_age
 from agent_router.config_model import HealthSettings
-from agent_router.jobs import VoteRow
+from agent_router.jobs import Job, VoteRow
 from agent_router.jobstore import JobStore
+
+if TYPE_CHECKING:
+    from agent_router.sinks import SinkState
 
 HealthStatus = Literal["ok", "warn", "fail"]
 _SEVERITY: dict[HealthStatus, int] = {"ok": 0, "warn": 1, "fail": 2}
@@ -95,6 +99,135 @@ def check_classifier(
     return checks
 
 
+def check_usage(
+    usage: Mapping[str, Mapping[str, Any]],
+    now: datetime,
+    *,
+    stale_after: timedelta,
+) -> list[HealthCheck]:
+    """One check per pool read automatically, from the usage fields of the snapshot.
+
+    Fails when reads keep failing or the last success is older than ``stale_after``; warns on a
+    failed last read with fresh data, a changed response format or fields the source dropped.
+    """
+    checks = []
+    for pool_id in sorted(usage):
+        info = usage[pool_id]
+        if info.get("mode") != "auto":
+            continue
+        source = str(info.get("source"))
+        last_ok = _moment(info.get("last_success_at"))
+        error = info.get("last_error")
+        missing = list(info.get("missing_fields") or [])
+        format_changed = bool(info.get("format_changed"))
+        age = None if last_ok is None else now - last_ok
+        label = f"usage source {source}"
+        overdue = (
+            info.get("last_attempt_at") is not None if age is None else age > stale_after
+        )  # no attempt yet is not a failure: the first read has not run
+
+        problems = []
+        if error is not None:
+            problems.append(f"last read failed: {error}")
+        if format_changed:
+            problems.append("response format may have changed")
+        if missing:
+            problems.append(f"missing fields: {', '.join(missing)}")
+        status: HealthStatus = "ok"
+        if overdue:
+            status = "fail"
+            if age is None:
+                lack = "no success yet"
+            else:
+                lack = f"no success for {format_age(age.total_seconds())}"
+            if error is None:
+                parts = [lack.replace("success", "successful read", 1), *problems]
+                reason = f"{label}: {'; '.join(parts)}"
+            else:
+                reason = f"{label}: {'; '.join(problems)}; {lack}"
+        elif problems:
+            status = "warn"
+            reason = f"{label}: {'; '.join(problems)}"
+        else:
+            reason = f"{label} read on schedule"
+        checks.append(
+            HealthCheck(
+                id=f"usage:{pool_id}",
+                status=status,
+                reason=reason,
+                since=last_ok if status == "fail" else None,
+                last_ok=last_ok,
+                details={
+                    "source": source,
+                    "last_error": error,
+                    "missing_fields": missing,
+                    "format_changed": format_changed,
+                },
+            )
+        )
+    return checks
+
+
+def check_sinks(sinks: Mapping[str, SinkState], *, fail_after: int = 3) -> list[HealthCheck]:
+    """One check per event sink: an error in the latest delivery warns, a streak of them fails."""
+    checks = []
+    for name in sorted(sinks):
+        state = sinks[name]
+        streak = state.consecutive_errors
+        if streak == 0:
+            status: HealthStatus = "ok"
+            reason = f"{state.delivered} events delivered, none failed in a row"
+        elif streak < fail_after:
+            status = "warn"
+            reason = f"last delivery failed: {state.last_error}"
+        else:
+            status = "fail"
+            tail = "none succeeded yet" if state.last_ok_at is None else "since the last success"
+            reason = f"{streak} deliveries in a row failed, {tail}: {state.last_error}"
+        checks.append(
+            HealthCheck(
+                id=name,
+                status=status,
+                reason=reason,
+                since=state.last_error_at if status != "ok" else None,
+                last_ok=state.last_ok_at,
+                details={
+                    "delivered": state.delivered,
+                    "errors": state.errors,
+                    "consecutive_errors": streak,
+                    "last_error": state.last_error,
+                },
+            )
+        )
+    return checks
+
+
+def check_queue(
+    oldest: Job | None, now: datetime, *, warn_after: timedelta = timedelta(minutes=30)
+) -> HealthCheck:
+    """Warn when the oldest job in ``queued`` has waited longer than ``warn_after``.
+
+    Jobs waiting for approval are not in ``queued``: that wait is a human decision.
+    """
+    if oldest is None:
+        return HealthCheck("queue", "ok", "no queued jobs", None, None)
+    waited = now - oldest.created_at
+    reason = f"oldest queued job {oldest.id} waited {format_age(waited.total_seconds())}"
+    late = waited > warn_after
+    return HealthCheck(
+        id="queue",
+        status="warn" if late else "ok",
+        reason=reason,
+        since=oldest.created_at if late else None,
+        last_ok=None,
+        details={
+            "job": oldest.id,
+            "age_s": waited.total_seconds(),
+            "warn_after_s": warn_after.total_seconds(),
+        },
+    )
+
+
 def overall(checks: Iterable[HealthCheck]) -> HealthStatus:
     """Return the worst status among the checks, "ok" when there are none."""
     result: HealthStatus = "ok"
@@ -105,23 +238,43 @@ def overall(checks: Iterable[HealthCheck]) -> HealthStatus:
 
 
 def collect(
-    jobs: JobStore | None, now: datetime, settings: HealthSettings | None = None
+    jobs: JobStore | None,
+    now: datetime,
+    settings: HealthSettings | None = None,
+    *,
+    usage: Mapping[str, Mapping[str, Any]] | None = None,
+    usage_stale_after: timedelta = timedelta(hours=1),
+    sinks: Mapping[str, SinkState] | None = None,
+    queue_warn_after: timedelta = timedelta(minutes=30),
 ) -> list[HealthCheck]:
-    """All checks the gateway can compute now; a gateway without tasks has none."""
+    """All checks the gateway can compute now; inputs that are not given add no checks."""
     settings = settings or HealthSettings()
-    if jobs is None:
-        return []
-    try:
-        rows = jobs.votes_since(now - LAST_OK_LOOKBACK, offline=False)
-    except NotImplementedError:  # a third-party job store may not keep votes
-        return []
-    return check_classifier(
-        rows,
-        now,
-        window=timedelta(hours=settings.window_h),
-        min_votes=settings.min_votes,
-        warn_rate=settings.warn_rate,
-    )
+    checks: list[HealthCheck] = []
+    if jobs is not None:
+        try:
+            rows = jobs.votes_since(now - LAST_OK_LOOKBACK, offline=False)
+        except NotImplementedError:  # a third-party job store may not keep votes
+            rows = []
+        checks.extend(
+            check_classifier(
+                rows,
+                now,
+                window=timedelta(hours=settings.window_h),
+                min_votes=settings.min_votes,
+                warn_rate=settings.warn_rate,
+            )
+        )
+        try:
+            oldest = next(iter(jobs.queued(1)), None)
+        except NotImplementedError:
+            pass
+        else:
+            checks.append(check_queue(oldest, now, warn_after=queue_warn_after))
+    if usage:
+        checks.extend(check_usage(usage, now, stale_after=usage_stale_after))
+    if sinks:
+        checks.extend(check_sinks(sinks))
+    return checks
 
 
 class HealthTracker:
@@ -174,6 +327,12 @@ def check_json(check: HealthCheck) -> dict[str, Any]:
 
 def health_json(checks: list[HealthCheck]) -> dict[str, Any]:
     return {"status": overall(checks), "checks": [check_json(check) for check in checks]}
+
+
+def _moment(value: Any) -> datetime | None:
+    if value is None:
+        return None
+    return value if isinstance(value, datetime) else datetime.fromisoformat(value)
 
 
 def _error_kinds(failed: list[VoteRow]) -> dict[str, int]:
