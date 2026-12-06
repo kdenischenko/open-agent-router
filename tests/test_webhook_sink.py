@@ -349,3 +349,34 @@ def test_every_pool_event_names_the_pool(
     text = receiver.requests[0]["body"].decode("utf-8")
     assert text.startswith("pool pool-a ")
     assert "/jobs/" not in text
+
+
+def test_health_changed_text_names_the_check_and_both_statuses(receiver: FakeReceiver) -> None:
+    data = {
+        "check": "classifier:lfm3",
+        "status": "fail",
+        "previous": "ok",
+        "reason": "all 5 votes failed in the last 24 h: timeout 5",
+        "since": None,
+        "last_ok": None,
+    }
+    sink_for(receiver, fmt="text", base_url="http://127.0.0.1:8765").handle(
+        Event(seq=1, type="health.changed", at=T0, data=data)
+    )
+
+    (request,) = receiver.requests
+    assert request["body"].decode("utf-8") == (
+        "health classifier:lfm3 fail (was ok) - all 5 votes failed in the last 24 h: timeout 5"
+    )
+    assert request["headers"]["Title"] == "agent-router: health.changed"
+
+
+def test_health_changed_json_posts_the_payload_without_a_link(receiver: FakeReceiver) -> None:
+    data = {"check": "classifier:lfm3", "status": "ok", "previous": "fail", "reason": "r"}
+    sink_for(receiver, base_url="http://127.0.0.1:8765").handle(
+        Event(seq=1, type="health.changed", at=T0, data=data)
+    )
+
+    record = json.loads(receiver.requests[0]["body"])
+    assert record["data"] == data
+    assert "url" not in record

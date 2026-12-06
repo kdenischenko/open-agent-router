@@ -1863,3 +1863,37 @@ def test_healthz_counts_failing_checks(api, rig) -> None:
 
     assert body["status"] == "ok"
     assert body["checks_failing"] == 1
+
+
+def test_health_endpoints_use_the_health_settings(api, rig) -> None:
+    from agent_router.config_model import HealthSettings
+
+    add_votes(rig, api, "timeout", 5)
+    gateway = rig.app.state.gateway
+    gateway.config = replace(gateway.config, health=HealthSettings(min_votes=6))
+
+    assert api.get("/api/v1/health", headers=cl(rig)).json()["status"] == "ok"
+    assert api.get("/healthz").json()["checks_failing"] == 0
+
+
+@requires_git
+def test_background_publishes_health_changed_for_a_failing_check(make_rig) -> None:
+    from agent_router.jobs import Vote
+
+    rig = make_rig(background=True)
+    job = rig.dispatcher.submit(rig_request(rig))
+    now = rig.dispatcher.clock.now()
+    for _ in range(5):
+        rig.jobs.add_vote(job.id, Vote("lfm3", "lfm3-model", None, None, 9, "timeout"), now)
+    events = []
+    rig.bus.subscribe("health-test", events.append)
+
+    with TestClient(rig.app, base_url=BASE_URL):
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and not any(e.type == "health.changed" for e in events):
+            time.sleep(0.05)
+
+    changed = [event for event in events if event.type == "health.changed"]
+    assert len(changed) == 1
+    assert changed[0].data["check"] == "classifier:lfm3"
+    assert (changed[0].data["status"], changed[0].data["previous"]) == ("fail", "ok")

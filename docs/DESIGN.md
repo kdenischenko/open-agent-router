@@ -525,8 +525,15 @@ raising, so a dead endpoint never blocks the bus.
 The published event types: `job.<status>` for each job status, `attempt.exited`, `job.rated`,
 `classifier.voted`, `pool.blocked`, `pool.unblocked`, `spend.recorded`, `observation.added`,
 `observation.updated`, `counter.sampled`, `usage.read`, `usage.read_failed` and
-`usage.fields_missing`. Job events carry the job id in `job`; `job.rated` and
+`usage.fields_missing`, `health.changed`. Job events carry the job id in `job`; `job.rated` and
 `classifier.voted` carry it in both `job` and `job_id`, and the webhook sink reads either.
+
+`health.changed` is published by a background thread that evaluates the health checks every
+`[health].interval_s` and reports each check whose status differs from the last one it published:
+`check` (the check id), `status`, `previous`, `reason`, `since` and `last_ok` (ISO times or null).
+The first evaluation after start publishes only checks that are not ok, so a healthy start is
+silent; a check that disappears is not reported. The webhook text format renders it as one line
+that names the check, the new and the previous status and the reason.
 
 HTTP API under `/api/v1` (token in `Authorization: Bearer`; the admin token satisfies client
 routes; only `127.0.0.1`/`localhost` Host headers are accepted):
@@ -544,8 +551,9 @@ Health checks are computed on request from data the gateway already records. `GE
 returns the worst status (`ok`, `warn` or `fail`) and the checks; each has an `id`, a `status`,
 a `reason` a person can act on, `since` (the first failure in the window when not ok),
 `last_ok` (the last success within 7 days) and `details`. The classifier check
-(`classifier:<id>`, one per classifier with live votes) looks at the last 24 h: it fails when
-every vote failed, warns when at least 20% failed and stays ok with fewer than 5 votes; `details`
+(`classifier:<id>`, one per classifier with live votes) looks at the last `[health].window_h` hours (24): it fails
+when every vote failed, warns when at least `warn_rate` (20%) failed and stays ok with fewer than
+`min_votes` (5) votes; `details`
 counts the errors by kind (`timeout`, `unavailable`, `http_<code>`, `bad_answer`,
 `no_api_key`). The MCP `status` tool adds the checks that are not ok to the snapshot.
 

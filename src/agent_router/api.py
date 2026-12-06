@@ -657,7 +657,9 @@ def api_router(gateway: Gateway) -> APIRouter:
 
     @router.get("/health")
     def get_health(role: Role = client) -> dict[str, Any]:
-        return health.health_json(health.collect(gateway.jobs, gateway.clock.now()))
+        return health.health_json(
+            health.collect(gateway.jobs, gateway.clock.now(), gateway.config.health)
+        )
 
     @router.get("/events/stats")
     def get_event_stats(role: Role = client) -> dict[str, Any]:
@@ -837,6 +839,16 @@ def create_app(
             if stop.wait(tick):
                 return
 
+    def health_loop(stop: threading.Event) -> None:
+        tracker = health.HealthTracker()
+        while True:
+            with contextlib.suppress(Exception):
+                checks = health.collect(gateway.jobs, clock.now(), config.health)
+                for event in tracker.update(checks):
+                    bus.publish("health.changed", event)
+            if stop.wait(config.health.interval_s):
+                return
+
     threads = Background()
     sinks: list[EventSink] = []
     mcp_sessions = None
@@ -848,6 +860,7 @@ def create_app(
             if background:
                 sinks.extend(attach_sinks(bus, config, gateway.home))
                 threads.start("counter-sampler", loop)
+                threads.start("health-monitor", health_loop)
                 if usage_reader.has_sources:
                     threads.start("usage-reader", usage_loop)
                 if dispatcher is not None:
@@ -914,7 +927,7 @@ def create_app(
     def healthz() -> dict[str, Any]:
         # "status" says the process answers; failing checks are counted, not described,
         # because this endpoint needs no token
-        checks = health.collect(gateway.jobs, gateway.clock.now())
+        checks = health.collect(gateway.jobs, gateway.clock.now(), gateway.config.health)
         failing = sum(1 for check in checks if check.status == "fail")
         return {"status": "ok", "version": __version__, "checks_failing": failing}
 

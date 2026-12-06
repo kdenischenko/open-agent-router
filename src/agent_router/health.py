@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
+from agent_router.config_model import HealthSettings
 from agent_router.jobs import VoteRow
 from agent_router.jobstore import JobStore
 
@@ -103,15 +104,61 @@ def overall(checks: Iterable[HealthCheck]) -> HealthStatus:
     return result
 
 
-def collect(jobs: JobStore | None, now: datetime) -> list[HealthCheck]:
+def collect(
+    jobs: JobStore | None, now: datetime, settings: HealthSettings | None = None
+) -> list[HealthCheck]:
     """All checks the gateway can compute now; a gateway without tasks has none."""
+    settings = settings or HealthSettings()
     if jobs is None:
         return []
     try:
         rows = jobs.votes_since(now - LAST_OK_LOOKBACK, offline=False)
     except NotImplementedError:  # a third-party job store may not keep votes
         return []
-    return check_classifier(rows, now)
+    return check_classifier(
+        rows,
+        now,
+        window=timedelta(hours=settings.window_h),
+        min_votes=settings.min_votes,
+        warn_rate=settings.warn_rate,
+    )
+
+
+class HealthTracker:
+    """Turns successive check results into change events, without threads or a clock.
+
+    A check never seen before counts as ok: it is reported only when it is not ok, so the first
+    update announces just the problems. Afterwards every check whose status differs from the
+    last one seen is reported. A check that disappears is not reported and
+    keeps its last status, so it is not announced again when it returns unchanged.
+    """
+
+    def __init__(self) -> None:
+        self._last: dict[str, HealthStatus] = {}
+
+    def update(self, checks: Iterable[HealthCheck]) -> list[dict[str, Any]]:
+        events = []
+        for check in checks:
+            previous = self._last.get(check.id)
+            self._last[check.id] = check.status
+            if previous is None:
+                # a check never seen before was fine as far as anyone knows
+                if check.status == "ok":
+                    continue
+                previous = "ok"
+            elif previous == check.status:
+                continue
+            events.append(
+                {
+                    "check": check.id,
+                    "status": check.status,
+                    "previous": previous,
+                    "reason": check.reason,
+                    "since": None if check.since is None else check.since.isoformat(),
+                    "last_ok": None if check.last_ok is None else check.last_ok.isoformat(),
+                }
+            )
+        return events
 
 
 def check_json(check: HealthCheck) -> dict[str, Any]:

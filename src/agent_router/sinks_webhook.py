@@ -102,7 +102,15 @@ class WebhookSink:
         route = _one_line(data.get("route"))
         pool = _one_line(data.get("pool"))
         error_code = _one_line(data.get("error_code"))
-        if job is not None:
+        if event.type == "health.changed" and data.get("check") is not None:
+            parts = [
+                f"health {_one_line(data['check'])} {_one_line(data.get('status'))}"
+                f" (was {_one_line(data.get('previous'))})"
+            ]
+            reason = _one_line(data.get("reason"))
+            if reason is not None:
+                parts.append(f"- {reason}")
+        elif job is not None:
             parts = [f"job {job} {action}"]
         elif pool is not None:
             parts = [f"pool {pool} {action}"]
