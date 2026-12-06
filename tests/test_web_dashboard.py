@@ -606,6 +606,20 @@ def test_limits_script_refreshes_only_successful_fragment(client):
     assert script.index("response.status !== 200") < script.index("innerHTML")
 
 
+def test_refresh_script_reports_failures_and_session_expiry(client):
+    script = client.get("/static/app.js").text
+    refresh = script[script.index("async function refresh") : script.index("setInterval(")]
+
+    assert "refresh-status" in refresh
+    assert "Updates paused" in refresh
+    assert "Retry" in refresh
+    assert "refresh(path, id)" in refresh
+    assert "Signed out" in refresh
+    assert "href = '/login'" in refresh
+    assert "response.redirected" in refresh
+    assert "new URL(response.url).pathname === '/login'" in refresh
+
+
 def test_calibration_reset_date_and_time_use_the_dashboard_time_zone(
     config, store, clock, tokens, home
 ):

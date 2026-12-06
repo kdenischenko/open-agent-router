@@ -193,7 +193,9 @@ in [docs/CLASSIFIER.md](https://github.com/kdenischenko/open-agent-router/blob/m
 
 The gateway also serves a dashboard at `http://127.0.0.1:<port>/` (the port is
 `server.port`, default 8787). Log in with the admin token: paste the contents of the
-`admin.token` file whose path `init` prints.
+`admin.token` file whose path `init` prints. Automatic refreshes keep the last content after a
+failed request and show **Updates paused** with **Retry**; an expired session shows **Signed out**
+with a login link instead.
 
 - **Limits** — jobs waiting for your approval come first, with Approve and Deny. Below them
   is one card per pool: usage, expected pace, forecast at reset, reset countdown, data age and figure source for
@@ -215,7 +217,8 @@ The gateway also serves a dashboard at `http://127.0.0.1:<port>/` (the port is
   new job's page; a route with `confirm = true` still waits for approval before the job runs.
 - **Job page** — refreshes itself while the job runs; shows attempt, token, cost and duration
   totals, a per-attempt timeline, the error, and the prompt, final text and per-attempt output
-  in expandable blocks with copy buttons; lets you rate a finished job.
+  in expandable blocks with copy buttons; lets you rate a finished job. An unknown job id returns
+  a 404 page with a **Back to jobs** link.
 - **Calibrate** — record what your subscription page shows. Errors are shown per field and,
   with scripts on, the form previews the pace and the local reset time; after saving, the
   updated pool card is highlighted.

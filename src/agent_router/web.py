@@ -728,7 +728,19 @@ def web_router(deps: Gateway) -> APIRouter:
             return jobs_page(request, sid, None)
         job = deps.dispatcher.jobs.get(job_id)
         if job is None:
-            return PlainTextResponse("job not found", status_code=404)
+            return render_page(
+                request,
+                "message.html",
+                {
+                    "title": "Job not found",
+                    "message": f"job not found: {job_id}",
+                    "link_href": "/jobs",
+                    "link_text": "Back to jobs",
+                },
+                sid=sid,
+                nav="jobs",
+                status_code=404,
+            )
         context = job_context(request, job, deps.dispatcher.jobs.attempts(job_id))
         return render_page(request, "job.html", context, sid=sid, nav="jobs")
 

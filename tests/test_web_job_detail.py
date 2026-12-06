@@ -60,6 +60,43 @@ def add_attempt(rig: WebRig, job, n: int, **fields) -> None:
     )
 
 
+# --- missing job ------------------------------------------------------------------------------
+
+
+def test_missing_job_renders_page_with_jobs_nav_and_back_link(web) -> None:
+    response = web.get("/jobs/j_does_not_exist")
+
+    assert response.status_code == 404
+    assert response.headers["content-type"].startswith("text/html")
+    assert "<h1>Job not found</h1>" in response.text
+    assert "j_does_not_exist" in response.text
+    assert '<nav aria-label="Main navigation">' in response.text
+    assert re.search(
+        r'<a href="/jobs" class="nav-link" aria-current="page">Jobs</a>', response.text
+    )
+    assert '<p><a href="/jobs">Back to jobs</a></p>' in response.text
+
+
+def test_missing_job_fragment_stays_plain_text(web) -> None:
+    response = web.get("/fragments/jobs/j_does_not_exist")
+
+    assert response.status_code == 404
+    assert response.headers["content-type"].startswith("text/plain")
+    assert response.text == "job not found"
+
+
+def test_missing_job_api_error_is_unchanged(web, rig) -> None:
+    response = web.get(
+        "/api/v1/jobs/j_does_not_exist",
+        headers={"Authorization": f"Bearer {rig.tokens.client}"},
+    )
+
+    assert response.status_code == 404
+    assert response.json() == {
+        "error": {"code": "not_found", "message": "job not found: j_does_not_exist"}
+    }
+
+
 # --- header and status badge -----------------------------------------------------------------
 
 

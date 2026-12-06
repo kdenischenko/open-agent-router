@@ -1,15 +1,28 @@
 async function refresh(path, id) {
+  const current = document.getElementById(id);
   try {
     const response = await fetch(path, {credentials: 'same-origin'});
-    if (response.status !== 200) return;
+    // an expired session redirects here; fetch follows the 303 and returns the login page
+    if (response.redirected && new URL(response.url).pathname === '/login') {
+      showRefreshStatus(current, path, id, true);
+      return;
+    }
+    if (response.status !== 200) {
+      showRefreshStatus(current, path, id, false);
+      return;
+    }
     const html = await response.text();
     const parsed = new DOMParser().parseFromString(html, 'text/html');
     const fresh = parsed.getElementById(id);
-    const current = document.getElementById(id);
+    if (!fresh) {
+      showRefreshStatus(current, path, id, false);
+      return;
+    }
+    clearRefreshStatus(current);
     // a swap must not pull focus or a disclosure state from under the visitor: skip the
     // refresh while focus is inside or a confirmation dialog is open, since closing the dialog
     // returns focus to the link that opened it; disclosures keep the state the visitor left
-    if (fresh && current && !current.contains(document.activeElement)
+    if (current && !current.contains(document.activeElement)
         && !document.querySelector('dialog[open]')) {
       const open = Array.from(current.querySelectorAll('details')).map((item) => item.open);
       current.innerHTML = fresh.innerHTML;
@@ -29,8 +42,41 @@ async function refresh(path, id) {
       }
     }
   } catch (_error) {
-    return;
+    showRefreshStatus(current, path, id, false);
   }
+}
+
+function clearRefreshStatus(current) {
+  const status = current?.previousElementSibling;
+  if (status?.classList.contains('refresh-status')) status.remove();
+}
+
+function showRefreshStatus(current, path, id, signedOut) {
+  if (!current) return;
+  let status = current.previousElementSibling;
+  if (!status?.classList.contains('refresh-status')) {
+    status = document.createElement('div');
+    status.className = 'refresh-status';
+    status.setAttribute('role', 'status');
+    current.before(status);
+  }
+  const state = signedOut ? 'signed-out' : 'paused';
+  if (status.dataset.refreshState === state) return;
+  status.dataset.refreshState = state;
+  const message = document.createElement('span');
+  message.textContent = signedOut ? 'Signed out' : 'Updates paused';
+  let action;
+  if (signedOut) {
+    action = document.createElement('a');
+    action.href = '/login';
+    action.textContent = 'Log in';
+  } else {
+    action = document.createElement('button');
+    action.type = 'button';
+    action.textContent = 'Retry';
+    action.addEventListener('click', () => refresh(path, id));
+  }
+  status.replaceChildren(message, action);
 }
 
 setInterval(() => refresh('/fragments/limits' + location.search, 'limits'), 30000);

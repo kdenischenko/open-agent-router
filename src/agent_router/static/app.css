@@ -493,6 +493,21 @@ dd {
   color: var(--color-info);
 }
 
+.refresh-status {
+  align-items: center;
+  background: var(--color-warn-bg);
+  border: 1px solid var(--color-warn);
+  border-radius: var(--radius-1);
+  color: var(--color-warn);
+  display: flex;
+  flex-wrap: wrap;
+  font-size: var(--text-sm);
+  gap: var(--space-2);
+  justify-content: space-between;
+  margin-bottom: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+}
+
 /* Feedback & muted text */
 
 .error,
