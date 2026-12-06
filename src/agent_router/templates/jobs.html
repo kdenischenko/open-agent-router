@@ -29,12 +29,12 @@
     <input type="text" name="project" maxlength="200" value="{{ filters.project or '' }}">
   </label>
   <label>Search
-    <input type="search" name="q" value="{{ filters.q or '' }}" placeholder="job id or prompt text">
+    <input type="search" name="q" value="{{ filters.q or '' }}" placeholder="full job id or prompt fragment">
   </label>
   <label>Sort
     <select name="sort">
       {% for sort in sorts %}
-      <option value="{{ sort }}"{% if (filters.sort or sorts[0]) == sort %} selected{% endif %}>{{ sort }}</option>
+      <option value="{{ sort }}"{% if (filters.sort or sorts[0]) == sort %} selected{% endif %}>{{ sort_labels[sort] }}</option>
       {% endfor %}
     </select>
   </label>

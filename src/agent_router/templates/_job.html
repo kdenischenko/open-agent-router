@@ -1,5 +1,5 @@
 <div id="job" data-job-id="{{ job.id }}" data-terminal="{{ 'true' if terminal else 'false' }}">
-<p><a href="/jobs">All jobs</a></p>
+<p><a href="{{ back_href }}">Back to jobs</a></p>
 <header class="job-header">
   <h2><code>{{ job.id }}</code> <span class="status-badge status-badge--{{ status_kind.get(job.status, 'muted') }}">{{ job.status }}</span></h2>
   <ul class="job-meta">

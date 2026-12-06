@@ -29,7 +29,7 @@ def web(rig) -> TestClient:
 
 def listed(text: str) -> list[str]:
     """Job ids in list order."""
-    return re.findall(r'<li class="job-row"[^>]*>\s*<a href="/jobs/([^"]+)"', text)
+    return re.findall(r'<li class="job-row"[^>]*>\s*<a href="/jobs/([^"?]+)(?:\?[^"]*)?"', text)
 
 
 def finish(rig: WebRig, job, seconds: int, status: str = "completed"):
@@ -175,6 +175,37 @@ def test_paging_keeps_filters_in_links(web, rig, monkeypatch) -> None:
     assert "Jobs 5–5 of 5" in last
 
 
+def test_row_links_keep_validated_filters_and_page(web, rig, monkeypatch) -> None:
+    monkeypatch.setattr(web_module, "JOBS_PAGE_SIZE", 1)
+    jobs = [
+        rig.add_job(
+            "queued",
+            caller="claude-code",
+            prompt="needle in the prompt",
+            repo_root=PureWindowsPath(r"C:\repos\Atlas"),
+        )
+        for _ in range(2)
+    ]
+    filters = {
+        "status": "queued",
+        "route": "kimi-cli/kimi-for-coding",
+        "caller": "claude-code",
+        "project": "Atlas",
+        "q": "needle",
+        "sort": "oldest",
+    }
+
+    first = web.get("/jobs", params=filters).text
+    second = web.get("/jobs", params=filters | {"page": "2"}).text
+
+    query = (
+        "status=queued&amp;route=kimi-cli%2Fkimi-for-coding&amp;caller=claude-code"
+        "&amp;project=Atlas&amp;q=needle&amp;sort=oldest"
+    )
+    assert f'<a href="/jobs/{jobs[0].id}?{query}" class="job-row__title">' in first
+    assert f'<a href="/jobs/{jobs[1].id}?{query}&amp;page=2" class="job-row__title">' in second
+
+
 @pytest.mark.parametrize(
     "query",
     [
@@ -215,8 +246,29 @@ def test_filter_form_keeps_current_values(web, rig) -> None:
 
     assert '<form method="get" action="/jobs"' in text
     assert '<option value="failed" selected>failed</option>' in text
-    assert '<option value="oldest" selected>oldest</option>' in text
+    assert '<option value="oldest" selected>Oldest first</option>' in text
     assert 'value="a&#34;b"' in text or 'value="a&quot;b"' in text
+
+
+def test_sort_option_labels_keep_submitted_values(web, rig) -> None:
+    rig.add_job("queued")
+
+    text = web.get("/jobs").text
+
+    for value, label in [
+        ("newest", "Newest first"),
+        ("oldest", "Oldest first"),
+        ("duration", "Longest completed"),
+    ]:
+        assert re.search(rf'<option value="{value}"[^>]*>{label}</option>', text)
+
+
+def test_search_hint_describes_full_id_and_prompt_fragment(web, rig) -> None:
+    rig.add_job("queued")
+
+    text = web.get("/jobs").text
+
+    assert 'placeholder="full job id or prompt fragment"' in text
 
 
 def test_fragment_honours_the_query_string(web, rig) -> None:

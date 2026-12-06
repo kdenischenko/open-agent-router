@@ -205,10 +205,10 @@ The gateway also serves a dashboard at `http://127.0.0.1:<port>/` (the port is
   mode: job and attempt outcomes, ratings, duration/token/cost medians and ranking.
 - **Jobs** — each row links to the job by project, any Claude worktree name and a one-line prompt
   preview. The status sits beside the link and the job ID appears in the metadata below it.
-  Filter by status, route, caller or project, search by job id or prompt text, and sort by
-  creation time or duration.
-  The list shows 50 jobs per page. The filters live in the address, so a filtered view can be
-  bookmarked.
+  Filter by status, route, caller or project, search by full job id or a prompt fragment, and sort
+  by newest or oldest creation time or longest completed duration. The list shows 50 jobs per page.
+  The filters live in the address, so a filtered view can be bookmarked; opening a job and following
+  **Back to jobs** keeps the validated filters and page.
 - **New job** — a form linked from the Jobs page: working directory, `read`/`write` mode, an optional
   tier (empty lets the gateway decide), the prompt and an optional timeout. It works without JavaScript,
   shows validation errors beside the fields while keeping your values, and on success redirects to the

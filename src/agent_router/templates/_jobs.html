@@ -21,7 +21,7 @@
     <li class="job-row" data-status="{{ job.status }}">
       {% set project, worktree = job_project(job.repo_root|string if job.repo_root else none, job.request.cwd|string) %}
       {% set preview = job.request.prompt|prompt_preview %}
-      <a href="/jobs/{{ job.id }}" class="job-row__title">
+      <a href="/jobs/{{ job.id }}{% if listing.back_query %}?{{ listing.back_query }}{% endif %}" class="job-row__title">
         <span class="job-row__project" title="{{ job.request.cwd }}">{{ project }}{% if worktree %}<span class="job-row__worktree"> · {{ worktree }}</span>{% endif %}</span>{% if preview %} {{ preview }}{% endif %}
       </a>
       <span class="status-badge status-badge--{{ status_kind.get(job.status, 'muted') }}">{{ job.status }}</span>

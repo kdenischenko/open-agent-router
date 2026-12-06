@@ -99,7 +99,7 @@ function setupJobRefresh() {
   const job = document.getElementById('job');
   if (!job || job.dataset.terminal === 'true') return;
   const poll = async () => {
-    await refresh('/fragments/jobs/' + job.dataset.jobId, 'job');
+    await refresh('/fragments/jobs/' + job.dataset.jobId + location.search, 'job');
     if (job.dataset.terminal !== 'true') setTimeout(poll, 5000);
   };
   setTimeout(poll, 5000);

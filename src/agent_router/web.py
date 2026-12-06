@@ -33,6 +33,11 @@ TEMPLATES.env.filters["age"] = format_age
 
 JOBS_PAGE_SIZE = 50
 JOB_SORTS = ("newest", "oldest", "duration")
+JOB_SORT_LABELS = {
+    "newest": "Newest first",
+    "oldest": "Oldest first",
+    "duration": "Longest completed",
+}
 JOB_FILTER_MAX_CHARS = 200
 # the badge colour of each job status; the status name itself is always shown as text
 STATUS_KIND = {
@@ -264,6 +269,14 @@ def web_router(deps: Gateway) -> APIRouter:
         # a length check first: int() refuses strings of thousands of digits
         return int(raw) if raw.isdecimal() and len(raw) <= 6 and int(raw) > 0 else 1
 
+    def job_list_query(filters: dict[str, str], page: int) -> str:
+        params = {**filters, "page": str(page)} if page > 1 else filters
+        return urlencode(params)
+
+    def job_list_href(filters: dict[str, str], page: int) -> str:
+        query = job_list_query(filters, page)
+        return "/jobs" + ("?" + query if query else "")
+
     def job_list(request: Request) -> dict | None:
         if deps.dispatcher is None:
             return None
@@ -288,8 +301,7 @@ def web_router(deps: Gateway) -> APIRouter:
             found = sorted(found, key=lambda job: job.status != "awaiting_approval")
 
         def page_href(number: int) -> str:
-            query = {**filters, "page": str(number)} if number > 1 else filters
-            return "/jobs" + ("?" + urlencode(query) if query else "")
+            return job_list_href(filters, number)
 
         return {
             "jobs": found,
@@ -300,6 +312,7 @@ def web_router(deps: Gateway) -> APIRouter:
             "last": (page - 1) * JOBS_PAGE_SIZE + len(found),
             "prev_href": page_href(page - 1) if page > 1 else None,
             "next_href": page_href(page + 1) if page < pages else None,
+            "back_query": job_list_query(filters, page),
             "filters": filters,
         }
 
@@ -329,6 +342,7 @@ def web_router(deps: Gateway) -> APIRouter:
             "routes": [item.id for item in deps.config.routes],
             "callers": sorted(deps.config.callers),
             "sorts": JOB_SORTS,
+            "sort_labels": JOB_SORT_LABELS,
             "status_kind": STATUS_KIND,
             "local": local,
         }
@@ -682,7 +696,7 @@ def web_router(deps: Gateway) -> APIRouter:
             return login_redirect()
         return jobs_page(request, sid, job_list(request), fragment=True)
 
-    def job_context(job: Job, attempts: list[Attempt]) -> dict:
+    def job_context(request: Request, job: Job, attempts: list[Attempt]) -> dict:
         prompt_chars = job.prompt_chars if job.prompt_chars is not None else len(job.request.prompt)
         live = None
         if job.status == "running":
@@ -691,6 +705,7 @@ def web_router(deps: Gateway) -> APIRouter:
         return {
             "title": f"Job {job.id}",
             "job": job,
+            "back_href": job_list_href(job_filters(request), job_page_number(request)),
             "prompt": job.request.prompt[:2000],
             "prompt_truncated": prompt_chars > 2000,
             "prompt_chars": prompt_chars,
@@ -714,7 +729,7 @@ def web_router(deps: Gateway) -> APIRouter:
         job = deps.dispatcher.jobs.get(job_id)
         if job is None:
             return PlainTextResponse("job not found", status_code=404)
-        context = job_context(job, deps.dispatcher.jobs.attempts(job_id))
+        context = job_context(request, job, deps.dispatcher.jobs.attempts(job_id))
         return render_page(request, "job.html", context, sid=sid, nav="jobs")
 
     @router.get("/fragments/jobs/{job_id}")
@@ -727,7 +742,7 @@ def web_router(deps: Gateway) -> APIRouter:
         job = deps.dispatcher.jobs.get(job_id)
         if job is None:
             return PlainTextResponse("job not found", status_code=404)
-        context = job_context(job, deps.dispatcher.jobs.attempts(job_id))
+        context = job_context(request, job, deps.dispatcher.jobs.attempts(job_id))
         return render_page(request, "_job.html", context, sid=sid)
 
     CONFIRM_ACTIONS = {
