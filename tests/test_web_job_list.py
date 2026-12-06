@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import re
 from dataclasses import replace
-from datetime import timedelta
+from datetime import UTC, timedelta
+from html import unescape
 from pathlib import PureWindowsPath
 
 import pytest
 from fastapi.testclient import TestClient
 
 from agent_router import web as web_module
+from agent_router.clock import format_local
 from test_web_dashboard import login
 from test_web_jobs import WebRig
 
@@ -29,7 +31,7 @@ def web(rig) -> TestClient:
 
 def listed(text: str) -> list[str]:
     """Job ids in list order."""
-    return re.findall(r'<li class="job-row"[^>]*>\s*<a href="/jobs/([^"?]+)(?:\?[^"]*)?"', text)
+    return re.findall(r'<a href="/jobs/([^"?]+)(?:\?[^"]*)?" class="job-row__title">', text)
 
 
 def finish(rig: WebRig, job, seconds: int, status: str = "completed"):
@@ -77,9 +79,9 @@ def test_project_marker_has_full_cwd_and_filter_groups_worktrees(web, rig, monke
 
     assert listed(first) == [worktree.id]
     assert (
-        f'<span class="job-row__project" title="{cwd}">Atlas'
-        '<span class="job-row__worktree"> · fix</span></span>'
-    ) in first
+        f'<a class="job-row__project" href="/jobs?project=Atlas" title="{cwd}">Atlas</a>' in first
+    )
+    assert '<span class="job-row__worktree">· fix</span>' in first
     assert 'name="project" maxlength="200" value="aTLAS"' in first
     assert 'href="/jobs?project=aTLAS&amp;page=2" rel="next"' in first
     assert "Jobs 1–1 of 2" in first
@@ -114,24 +116,27 @@ def test_prompt_preview(prompt, expected) -> None:
 
 
 @pytest.mark.parametrize(
-    ("prompt", "title_end"),
-    [(" \tReview\n <parser> ", "</span> Review &lt;parser&gt;"), ("", "</span>")],
+    ("prompt", "preview"),
+    [(" \tReview\n <parser> ", "Review &lt;parser&gt;"), ("", ""), (" \t\n", "")],
 )
-def test_row_links_project_and_preview_and_names_actions(web, rig, prompt, title_end) -> None:
+def test_row_links_project_and_preview_and_names_actions(web, rig, prompt, preview) -> None:
     job = rig.add_job(
-        "awaiting_approval", prompt=prompt, repo_root=PureWindowsPath(r"C:\repos\Atlas")
+        "awaiting_approval", prompt=prompt, repo_root=PureWindowsPath(r"C:\repos\Atlas Tools")
     )
+    rig.add_job(repo_root=PureWindowsPath(r"C:\repos\Other"))
 
     text = web.get("/fragments/jobs").text
 
     assert 'class="job-row" data-status="awaiting_approval"' in text
-    title = re.search(rf'<a href="/jobs/{job.id}"[^>]*>(.*?)</a>', text, re.S)
-    assert title is not None
-    assert title[1].strip().endswith(title_end)
-    assert re.search(r'<span class="job-row__project"[^>]*>Atlas</span>', title[1])
-    assert re.search(rf'<span class="job-row__meta">\s*<code>{job.id}</code>', text)
+    chip = re.search(r'<a class="job-row__project" href="([^"]+)"[^>]*>Atlas Tools</a>', text)
+    assert chip is not None
+    assert chip[1] == "/jobs?project=Atlas+Tools"
+    title = f'<a href="/jobs/{job.id}" class="job-row__title">{preview or job.id}</a>'
+    assert text.index(title) >= chip.end()
+    assert listed(web.get(chip[1]).text) == [job.id]
+    assert f"<dd><code>{job.id}</code></dd>" in text
     for action in ("Approve", "Deny", "Cancel"):
-        assert f'aria-label="{action} job {job.id} in Atlas"' in text
+        assert f'aria-label="{action} job {job.id} in Atlas Tools"' in text
 
 
 def test_search_treats_like_wildcards_literally(web, rig) -> None:
@@ -282,16 +287,41 @@ def test_fragment_honours_the_query_string(web, rig) -> None:
     assert '<form method="get"' not in text
 
 
-def test_rows_show_status_badge_text_and_caller(web, rig) -> None:
-    rig.add_job("queued", caller="claude-code")
+def test_rows_show_status_badge_text_and_finished_duration(web, rig) -> None:
+    rig.add_job("queued")
     finish(rig, rig.add_job("running"), 5, "failed")
 
     text = web.get("/jobs").text
 
     assert '<span class="status-badge status-badge--danger">failed</span>' in text
     assert '<span class="status-badge status-badge--info">queued</span>' in text
-    assert "Caller: claude-code" in text
-    assert "Took: 5 s" in text
+    assert re.findall(
+        r'<span class="job-row__duration"><span class="visually-hidden">Took: </span>(.*?)</span>',
+        text,
+    ) == ["5 s"]
+
+
+def test_row_shows_labeled_facts_and_full_routing_reason(web, rig) -> None:
+    reason = 'ahead of pace by 3 pp; pool "primary" first by preference & capacity'
+    job = rig.add_job("queued", caller="claude-code", reason=reason)
+
+    text = web.get("/jobs").text
+
+    facts = re.search(r'<dl class="job-row__facts">(.*?)</dl>', text, re.S)
+    assert facts is not None
+    created = format_local(job.created_at, tz=UTC)
+    assert re.findall(r"<div[^>]*><dt[^>]*>(.*?)</dt><dd>(.*?)</dd></div>", facts[1]) == [
+        ("Route", "<code>kimi-cli/kimi-for-coding</code>"),
+        ("Caller", "claude-code"),
+        (
+            "Created",
+            f'<time datetime="{job.created_at.isoformat()}">{created}</time>',
+        ),
+        ("Job ID", f"<code>{job.id}</code>"),
+    ]
+    tooltip = re.search(r'<span class="job-row__reason" title="([^"]*)">', text)
+    assert tooltip is not None
+    assert unescape(tooltip[1]) == reason
 
 
 def test_every_status_has_a_badge_kind() -> None:
