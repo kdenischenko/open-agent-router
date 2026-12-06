@@ -8,6 +8,9 @@ All notable changes are documented here. The format follows
 
 ### Added
 
+- `server.auto_update` (default `false`): before it starts, `serve` installs the latest PyPI
+  release over a `uv tool install` and starts again on it. `agent-router self-update` does the
+  same once.
 - `docs/MCP.md` describes connecting Kimi Code to the `/mcp` HTTP endpoint.
 - Each pace window carries a `forecast`: the used share at the reset if the period's average
   spend rate holds. `status` returns it with the period length `length_s`, `agent-router status`

@@ -720,7 +720,14 @@ _ROOT_KEYS = frozenset(
     }
 )
 _SERVER_KEYS = frozenset(
-    {"port", "counter_interval_s", "snapshot_ttl_s", "panel_session_days", "mcp_http"}
+    {
+        "port",
+        "counter_interval_s",
+        "snapshot_ttl_s",
+        "panel_session_days",
+        "mcp_http",
+        "auto_update",
+    }
 )
 
 _USAGE_KEYS = frozenset({"mode", "interval"})
@@ -784,6 +791,7 @@ def load_config(path: Path) -> Config:
         server.get("panel_session_days", 30), "server.panel_session_days", errors, 30
     )
     mcp_http = _boolean(server.get("mcp_http", True), "server.mcp_http", errors, True)
+    auto_update = _boolean(server.get("auto_update", False), "server.auto_update", errors, False)
     if not 1 <= port <= 65535:
         errors.append("server.port: must be in the range 1..65535")
     if counter_interval_s < 1:
@@ -811,6 +819,7 @@ def load_config(path: Path) -> Config:
         upstreams=upstreams,
         panel_session_days=panel_session_days,
         mcp_http=mcp_http,
+        auto_update=auto_update,
         usage=usage,
     )
     from agent_router import registry

@@ -74,6 +74,18 @@ version refuses a database written by a newer one, before changing anything in i
 `serve` and the other commands that open the store exit with `database schema is
 version N, this build supports up to M`, and `export` fails with the same message.
 
+**Update automatically from PyPI.** With `server.auto_update = true` in `config.toml` (default
+`false`), `serve` asks PyPI for the latest release before it starts. If a newer release exists,
+it runs `uv tool install open-agent-router==<version>` and starts `serve` again with the same
+arguments on the new version. On Windows `agent-router.exe` is locked while it runs, so a
+detached PowerShell waits for the gateway to exit, installs and starts it again; its output goes
+to the same `serve.log`, and the gateway listens again a few seconds later. A failed check (no
+network, `uv` not on PATH, an install that is not a uv tool or a development build) prints
+`auto-update skipped: <reason>` and the gateway starts on the installed version; a failed install
+starts it on the installed version too. The update replaces an install from a local directory
+with the PyPI release. `agent-router self-update` does the same once without starting the
+gateway; on Windows stop the gateway first, or the running process keeps the file locked.
+
 ## 3. Create the config and tokens
 
 ```powershell
