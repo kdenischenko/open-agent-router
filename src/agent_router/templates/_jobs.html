@@ -20,6 +20,8 @@
     {% for job in jobs %}
     <li class="job-row" data-status="{{ job.status }}">
       <a href="/jobs/{{ job.id }}"><code>{{ job.id }}</code></a>
+      {% set project, worktree = job_project(job.repo_root|string if job.repo_root else none, job.request.cwd|string) %}
+      <span class="job-row__project" title="{{ job.request.cwd }}">{{ project }}{% if worktree %}<span class="job-row__worktree"> · {{ worktree }}</span>{% endif %}</span>
       <span class="status-badge status-badge--{{ status_kind.get(job.status, 'muted') }}">{{ job.status }}</span>
       <span class="job-row__meta">
         <span>Route: {{ job.approval_route or job.route or 'not chosen yet' }}</span>

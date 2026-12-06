@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from datetime import timedelta
+from pathlib import PureWindowsPath
 
 import pytest
 from fastapi.testclient import TestClient
@@ -31,8 +33,6 @@ def listed(text: str) -> list[str]:
 
 
 def finish(rig: WebRig, job, seconds: int, status: str = "completed"):
-    from dataclasses import replace
-
     done = replace(job, status=status, finished_at=job.created_at + timedelta(seconds=seconds))
     rig.jobs.update(done)
     return done
@@ -59,6 +59,35 @@ def test_caller_filter(web, rig) -> None:
     rig.add_job("queued", caller="opencode")
 
     assert listed(web.get("/jobs?caller=claude-code").text) == [mine.id]
+
+
+def test_project_marker_has_full_cwd_and_filter_groups_worktrees(web, rig, monkeypatch) -> None:
+    monkeypatch.setattr(web_module, "JOBS_PAGE_SIZE", 1)
+    repo = PureWindowsPath(r"C:\repos\Atlas")
+    ordinary = rig.add_job(repo_root=repo)
+    checkout = repo / ".claude" / "worktrees" / "fix"
+    worktree = rig.add_job(repo_root=checkout)
+    cwd = checkout / "src"
+    worktree.request = replace(worktree.request, cwd=cwd)
+    rig.jobs.update(worktree)
+    rig.add_job(repo_root=PureWindowsPath(r"C:\repos\Other"))
+
+    first = web.get("/jobs", params={"project": "  aTLAS  "}).text
+    second = web.get("/jobs?project=aTLAS&page=2").text
+
+    assert listed(first) == [worktree.id]
+    assert (
+        f'<span class="job-row__project" title="{cwd}">Atlas'
+        '<span class="job-row__worktree"> · fix</span></span>'
+    ) in first
+    assert 'name="project" maxlength="200" value="aTLAS"' in first
+    assert 'href="/jobs?project=aTLAS&amp;page=2" rel="next"' in first
+    assert "Jobs 1–1 of 2" in first
+    assert "Page 1 of 2" in first
+    assert listed(second) == [ordinary.id]
+    assert 'href="/jobs?project=aTLAS" rel="prev"' in second
+    assert "Jobs 2–2 of 2" in second
+    assert "Page 2 of 2" in second
 
 
 def test_search_by_id_and_prompt_text(web, rig) -> None:
@@ -120,6 +149,8 @@ def test_paging_keeps_filters_in_links(web, rig, monkeypatch) -> None:
         "page=-1",
         "page=" + "9" * 5000,
         "q=" + "x" * 201,
+        "project=%20",
+        "project=" + "x" * 201,
     ],
 )
 def test_unknown_values_are_ignored(web, rig, query) -> None:

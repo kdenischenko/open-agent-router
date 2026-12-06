@@ -21,12 +21,14 @@ from agent_router.config import TIERS
 from agent_router.diagnostics import doctor_findings
 from agent_router.jobs import MODES, STATUSES, TERMINAL, Attempt, Job
 from agent_router.periods import parse_moment
+from agent_router.projects import job_project
 from agent_router.service import Gateway, decision_json
 from agent_router.usage_reader import UnknownPoolError, usage_drift_warnings
 
 TEMPLATES = Jinja2Templates(directory=Path(__file__).parent / "templates")
 # static URLs carry the package version, so a browser does not keep old assets after an upgrade
 TEMPLATES.env.globals["asset_version"] = __version__
+TEMPLATES.env.globals["job_project"] = job_project
 TEMPLATES.env.filters["age"] = format_age
 
 JOBS_PAGE_SIZE = 50
@@ -240,6 +242,9 @@ def web_router(deps: Gateway) -> APIRouter:
         caller = params.get("caller", "").strip()
         if 0 < len(caller) <= JOB_FILTER_MAX_CHARS:
             filters["caller"] = caller
+        project = params.get("project", "").strip()
+        if 0 < len(project) <= JOB_FILTER_MAX_CHARS:
+            filters["project"] = project
         q = params.get("q", "").strip()
         if 0 < len(q) <= JOB_FILTER_MAX_CHARS:
             filters["q"] = q
@@ -261,6 +266,7 @@ def web_router(deps: Gateway) -> APIRouter:
             "status": filters.get("status"),
             "route": filters.get("route"),
             "caller": filters.get("caller"),
+            "project": filters.get("project"),
             "q": filters.get("q"),
             "sort": filters.get("sort", JOB_SORTS[0]),
             "limit": JOBS_PAGE_SIZE,
