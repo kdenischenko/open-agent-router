@@ -840,7 +840,7 @@ a[data-confirm-action] {
 
 .job-row__title {
   grid-column: 2;
-  grid-row: 1;
+  grid-row: 2;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -852,8 +852,30 @@ a[data-confirm-action] {
   justify-self: start;
 }
 
+.job-row__project-line {
+  align-items: baseline;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  grid-column: 2;
+  grid-row: 1;
+  overflow-wrap: anywhere;
+}
+
 .job-row__project {
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-1);
+  color: var(--color-text);
+  font-size: var(--text-sm);
   font-weight: 600;
+  padding: 0 var(--space-2);
+  text-decoration: none;
+}
+
+.job-row__project:hover,
+.job-row__project:focus {
+  text-decoration: underline;
 }
 
 .job-row__worktree {
@@ -900,6 +922,8 @@ a[data-confirm-action] {
 .job-row__facts dt,
 .job-row__facts dd {
   margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .job-row__facts code {
@@ -935,10 +959,15 @@ a[data-confirm-action] {
     grid-column: 2;
   }
 
-  .job-row__title {
+  .job-row__project-line {
     grid-row: 2;
   }
 
+  .job-row__title {
+    grid-row: 3;
+  }
+
+  .job-row__project-line,
   .job-row__title,
   .job-row__facts,
   .job-row__reason,

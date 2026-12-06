@@ -31,7 +31,7 @@ def web(rig) -> TestClient:
 
 def listed(text: str) -> list[str]:
     """Job ids in list order."""
-    return re.findall(r'<li class="job-row"[^>]*>\s*<a href="/jobs/([^"?]+)(?:\?[^"]*)?"', text)
+    return re.findall(r'<a href="/jobs/([^"?]+)(?:\?[^"]*)?" class="job-row__title">', text)
 
 
 def finish(rig: WebRig, job, seconds: int, status: str = "completed"):
@@ -79,9 +79,9 @@ def test_project_marker_has_full_cwd_and_filter_groups_worktrees(web, rig, monke
 
     assert listed(first) == [worktree.id]
     assert (
-        f'<span class="job-row__project" title="{cwd}">Atlas'
-        '<span class="job-row__worktree"> · fix</span></span>'
-    ) in first
+        f'<a class="job-row__project" href="/jobs?project=Atlas" title="{cwd}">Atlas</a>' in first
+    )
+    assert '<span class="job-row__worktree">· fix</span>' in first
     assert 'name="project" maxlength="200" value="aTLAS"' in first
     assert 'href="/jobs?project=aTLAS&amp;page=2" rel="next"' in first
     assert "Jobs 1–1 of 2" in first
@@ -116,24 +116,27 @@ def test_prompt_preview(prompt, expected) -> None:
 
 
 @pytest.mark.parametrize(
-    ("prompt", "title_end"),
-    [(" \tReview\n <parser> ", "</span> Review &lt;parser&gt;"), ("", "</span>")],
+    ("prompt", "preview"),
+    [(" \tReview\n <parser> ", "Review &lt;parser&gt;"), ("", ""), (" \t\n", "")],
 )
-def test_row_links_project_and_preview_and_names_actions(web, rig, prompt, title_end) -> None:
+def test_row_links_project_and_preview_and_names_actions(web, rig, prompt, preview) -> None:
     job = rig.add_job(
-        "awaiting_approval", prompt=prompt, repo_root=PureWindowsPath(r"C:\repos\Atlas")
+        "awaiting_approval", prompt=prompt, repo_root=PureWindowsPath(r"C:\repos\Atlas Tools")
     )
+    rig.add_job(repo_root=PureWindowsPath(r"C:\repos\Other"))
 
     text = web.get("/fragments/jobs").text
 
     assert 'class="job-row" data-status="awaiting_approval"' in text
-    title = re.search(rf'<a href="/jobs/{job.id}"[^>]*>(.*?)</a>', text, re.S)
-    assert title is not None
-    assert title[1].strip().endswith(title_end)
-    assert re.search(r'<span class="job-row__project"[^>]*>Atlas</span>', title[1])
+    chip = re.search(r'<a class="job-row__project" href="([^"]+)"[^>]*>Atlas Tools</a>', text)
+    assert chip is not None
+    assert chip[1] == "/jobs?project=Atlas+Tools"
+    title = f'<a href="/jobs/{job.id}" class="job-row__title">{preview or job.id}</a>'
+    assert text.index(title) >= chip.end()
+    assert listed(web.get(chip[1]).text) == [job.id]
     assert f"<dd><code>{job.id}</code></dd>" in text
     for action in ("Approve", "Deny", "Cancel"):
-        assert f'aria-label="{action} job {job.id} in Atlas"' in text
+        assert f'aria-label="{action} job {job.id} in Atlas Tools"' in text
 
 
 def test_search_treats_like_wildcards_literally(web, rig) -> None:
