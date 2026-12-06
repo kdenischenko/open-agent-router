@@ -1811,3 +1811,55 @@ def test_store_rejects_a_second_job_with_the_same_caller_and_request_id(rig) -> 
 
 def test_job_request_has_no_request_id_by_default(tmp_path) -> None:
     assert JobRequest("p", tmp_path).request_id is None
+
+
+# --- health ------------------------------------------------------------------------
+
+
+def add_votes(rig: Rig, api, error: str | None, count: int, classifier_id: str = "lfm3") -> None:
+    from agent_router.jobs import Vote
+
+    job_id = submit_body(api, rig).json()["job_id"]
+    now = rig.dispatcher.clock.now()
+    for _ in range(count):
+        vote = Vote(
+            classifier_id, f"{classifier_id}-model", None if error else "cheap", None, 9, error
+        )
+        rig.jobs.add_vote(job_id, vote, now)
+
+
+def test_health_reports_a_classifier_whose_votes_all_fail(api, rig) -> None:
+    add_votes(rig, api, "timeout", 5)
+
+    response = api.get("/api/v1/health", headers=cl(rig))
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["status"] == "fail"
+    [check] = body["checks"]
+    assert check["id"] == "classifier:lfm3"
+    assert check["status"] == "fail"
+    assert check["reason"] == "all 5 votes failed in the last 24 h: timeout 5"
+    assert check["since"] is not None
+    assert check["last_ok"] is None
+    assert check["details"]["error_kinds"] == {"timeout": 5}
+
+
+def test_health_is_ok_without_votes(api, rig) -> None:
+    response = api.get("/api/v1/health", headers=cl(rig))
+
+    assert response.json() == {"status": "ok", "checks": []}
+
+
+def test_health_requires_a_token(api, rig) -> None:
+    assert api.get("/api/v1/health").status_code == 401
+
+
+def test_healthz_counts_failing_checks(api, rig) -> None:
+    add_votes(rig, api, "timeout", 5)
+    add_votes(rig, api, None, 5, classifier_id="tev1")
+
+    body = api.get("/healthz").json()
+
+    assert body["status"] == "ok"
+    assert body["checks_failing"] == 1

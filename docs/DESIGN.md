@@ -532,12 +532,22 @@ HTTP API under `/api/v1` (token in `Authorization: Bearer`; the admin token sati
 routes; only `127.0.0.1`/`localhost` Host headers are accepted):
 
 - Client: `GET /snapshot`, `POST /signals/claude-statusline`, `GET /advice`, `GET /events/stats`,
-  job operations — `POST /jobs`, `GET /jobs`, `GET /jobs/{id}`, `GET /jobs/{id}/wait`
+  `GET /health` (see below), job operations — `POST /jobs`, `GET /jobs`, `GET /jobs/{id}`, `GET /jobs/{id}/wait`
   (long-poll, capped), `GET /jobs/{id}/progress` (live attempt state), `POST /jobs/{id}/cancel`,
   `POST /jobs/{id}/rating`.
 - Admin: `POST /observations` (calibration), `POST /jobs/{id}/approve`, `POST /jobs/{id}/deny`,
   `POST /pools/{id}/unblock`.
-- `GET /healthz` is unauthenticated.
+- `GET /healthz` is unauthenticated. Its `status` only says that the process answers;
+  `checks_failing` counts the health checks in `fail`, without describing them.
+
+Health checks are computed on request from data the gateway already records. `GET /health`
+returns the worst status (`ok`, `warn` or `fail`) and the checks; each has an `id`, a `status`,
+a `reason` a person can act on, `since` (the first failure in the window when not ok),
+`last_ok` (the last success within 7 days) and `details`. The classifier check
+(`classifier:<id>`, one per classifier with live votes) looks at the last 24 h: it fails when
+every vote failed, warns when at least 20% failed and stays ok with fewer than 5 votes; `details`
+counts the errors by kind (`timeout`, `unavailable`, `http_<code>`, `bad_answer`,
+`no_api_key`). The MCP `status` tool adds the checks that are not ok to the snapshot.
 
 Request bodies are limited before parsing, since the token is checked only after the body is read:
 under `/api/` the limit is room for the longest accepted prompt (`tasks.max_prompt_chars` × 12 bytes,

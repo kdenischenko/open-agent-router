@@ -80,7 +80,9 @@ _ADVICE_DESCRIPTION = (
     "other routes are excluded, without submitting a job; pass mode read or write to see only "
     "the routes that serve it. To run elsewhere, pin route on submit_job"
 )
-_STATUS_DESCRIPTION = "Show gateway pool usage, pace and window resets"
+_STATUS_DESCRIPTION = (
+    "Show gateway pool usage, pace and window resets, and the health checks that are not ok"
+)
 
 _CWD = Field(
     description="Working directory of the job as an absolute path; it must be inside one of "
@@ -314,9 +316,21 @@ def build_server(gateway: GatewayClient) -> MCPServer:
 
     @server.tool(description=_STATUS_DESCRIPTION, structured_output=False)
     def status() -> dict[str, Any]:
-        return run(lambda: gateway.get("/api/v1/snapshot"))
+        return run(lambda: _with_health(gateway, gateway.get("/api/v1/snapshot")))
 
     return server
+
+
+def _with_health(gateway: Any, snapshot: dict[str, Any]) -> dict[str, Any]:
+    """Add the checks that are not ok; a gateway without the health endpoint adds nothing."""
+    try:
+        found = gateway.get("/api/v1/health")
+    except GatewayError as exc:
+        if exc.status == 404:
+            return snapshot
+        raise
+    failing = [check for check in found["checks"] if check["status"] != "ok"]
+    return {**snapshot, "health": {"status": found["status"], "checks": failing}}
 
 
 class LoopbackClient(GatewayClient):

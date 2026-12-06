@@ -83,7 +83,7 @@ WINDOW_FIELDS = {
 def test_healthz_needs_no_token(client):
     response = client.get("/healthz")
     assert response.status_code == 200
-    assert response.json() == {"status": "ok", "version": __version__}
+    assert response.json() == {"status": "ok", "version": __version__, "checks_failing": 0}
 
 
 def test_snapshot_requires_token(client, tokens):

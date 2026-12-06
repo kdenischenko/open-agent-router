@@ -1,4 +1,4 @@
-"""Health checks built from recorded classifier votes."""
+"""Health checks built from data the gateway already records."""
 
 from __future__ import annotations
 
@@ -9,9 +9,12 @@ from datetime import datetime, timedelta
 from typing import Any, Literal
 
 from agent_router.jobs import VoteRow
+from agent_router.jobstore import JobStore
 
 HealthStatus = Literal["ok", "warn", "fail"]
 _SEVERITY: dict[HealthStatus, int] = {"ok": 0, "warn": 1, "fail": 2}
+# how far back to look for the last success of a check that is failing now
+LAST_OK_LOOKBACK = timedelta(days=7)
 
 
 @dataclass(frozen=True)
@@ -98,6 +101,32 @@ def overall(checks: Iterable[HealthCheck]) -> HealthStatus:
         if _SEVERITY[check.status] > _SEVERITY[result]:
             result = check.status
     return result
+
+
+def collect(jobs: JobStore | None, now: datetime) -> list[HealthCheck]:
+    """All checks the gateway can compute now; a gateway without tasks has none."""
+    if jobs is None:
+        return []
+    try:
+        rows = jobs.votes_since(now - LAST_OK_LOOKBACK, offline=False)
+    except NotImplementedError:  # a third-party job store may not keep votes
+        return []
+    return check_classifier(rows, now)
+
+
+def check_json(check: HealthCheck) -> dict[str, Any]:
+    return {
+        "id": check.id,
+        "status": check.status,
+        "reason": check.reason,
+        "since": None if check.since is None else check.since.isoformat(),
+        "last_ok": None if check.last_ok is None else check.last_ok.isoformat(),
+        "details": check.details,
+    }
+
+
+def health_json(checks: list[HealthCheck]) -> dict[str, Any]:
+    return {"status": overall(checks), "checks": [check_json(check) for check in checks]}
 
 
 def _error_kinds(failed: list[VoteRow]) -> dict[str, int]:

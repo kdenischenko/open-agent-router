@@ -28,7 +28,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.routing import Route
 from starlette.staticfiles import StaticFiles
 
-from agent_router import __version__, mcp_server
+from agent_router import __version__, health, mcp_server
 from agent_router.auth import Role, Tokens, host_allowed, role_for
 from agent_router.clock import Clock, to_utc
 from agent_router.collectors.claude_statusline import (
@@ -655,6 +655,10 @@ def api_router(gateway: Gateway) -> APIRouter:
         decision = gateway.advise(tier, caller, mode, reviewed_route)  # type: ignore[arg-type]
         return decision_json(tier, decision, mode)  # type: ignore[arg-type]
 
+    @router.get("/health")
+    def get_health(role: Role = client) -> dict[str, Any]:
+        return health.health_json(health.collect(gateway.jobs, gateway.clock.now()))
+
     @router.get("/events/stats")
     def get_event_stats(role: Role = client) -> dict[str, Any]:
         return {"seq": gateway.bus.seq, "subscribers": gateway.bus.stats()}
@@ -908,7 +912,11 @@ def create_app(
 
     @app.get("/healthz")
     def healthz() -> dict[str, Any]:
-        return {"status": "ok", "version": __version__}
+        # "status" says the process answers; failing checks are counted, not described,
+        # because this endpoint needs no token
+        checks = health.collect(gateway.jobs, gateway.clock.now())
+        failing = sum(1 for check in checks if check.status == "fail")
+        return {"status": "ok", "version": __version__, "checks_failing": failing}
 
     app.include_router(api_router(gateway))
     # Local import breaks the cycle: web uses the model and calibration function from api.
