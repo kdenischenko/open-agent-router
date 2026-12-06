@@ -35,6 +35,7 @@ from agent_router.config import Config, ConfigError, home_dir
 from agent_router.diagnostics import (
     DoctorFinding,
     caller_findings,
+    health_findings,
     sink_findings,
     spend_findings,
     task_findings,
@@ -602,6 +603,29 @@ def _print_doctor_findings(findings: list[DoctorFinding]) -> None:
         typer.echo(f"{prefix}{finding.message}")
 
 
+def _doctor_health(config: Config, home: Path, now: datetime) -> None:
+    """Runtime health checks from recorded data; the section is skipped without an sqlite store."""
+    from agent_router import health
+
+    if config.storage.backend != "sqlite":
+        typer.echo("runtime health skipped: supports only the sqlite store")
+        return
+    store = open_store(config.storage, home)
+    try:
+        jobs = open_jobstore(config.storage, home, store)
+        checks = health.collect(jobs, now)
+    finally:
+        store.close()
+    if not checks:
+        return
+    typer.echo("Runtime health")
+    for finding in health_findings(checks, config):
+        prefix = "Warning: " if finding.level == "warning" else ""
+        typer.echo(f"{prefix}{finding.message}")
+        if finding.hint:
+            typer.echo(f"  hint: {finding.hint}")
+
+
 def _doctor_callers(config: Config) -> None:
     _print_doctor_findings(caller_findings(config))
 
@@ -881,6 +905,7 @@ def doctor(
     _doctor_usage(config)
     _doctor_sinks(config)
     _print_doctor_findings(task_findings(config))
+    _doctor_health(config, home, SystemClock().now())
     client = _gateway()
     stats = _request(lambda: client.get("/api/v1/events/stats"))
     typer.echo(f"Gateway: available, event #{stats['seq']}")

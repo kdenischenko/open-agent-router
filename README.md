@@ -287,7 +287,7 @@ option.
 | `jobs` | List jobs with status, route, tier and creation time, optionally by `--status` |
 | `cancel JOB_ID` | Cancel a queued or running job |
 | `approve JOB_ID` / `deny JOB_ID` | Approve or deny a job that awaits confirmation (admin token) |
-| `doctor` | Check config, store, harnesses and gateway; warns when a route's `counter` spend is invisible: the pool counter cannot see its harness, or the pool has no counter; `--live` runs one read job per harness on routes without `confirm` |
+| `doctor` | Check config, store, harnesses and gateway; prints runtime health from recorded data (a classifier whose votes fail) with the time it began failing and a hint; warns when a route's `counter` spend is invisible: the pool counter cannot see its harness, or the pool has no counter; `--live` runs one read job per harness on routes without `confirm` |
 | `export --since DATE` | Export jobs, attempts, ratings, classifier votes and usage as JSON Lines or CSV; texts are replaced by hash and length, CSV cells that a spreadsheet would read as a formula get a leading `'` |
 | `purge` | Delete terminal jobs and old usage history under `storage.retention_days`, with job prompts, results and attempt logs; spend records are kept; `--dry-run` only reports the counts |
 | `backup [PATH]` | Copy the gateway database consistently while it is being written; without a path writes `<home>/backups/agent-router-<UTC timestamp>.sqlite`, `--keep N` keeps the newest N timestamp-named backups in the target directory |

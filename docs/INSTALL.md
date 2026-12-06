@@ -641,7 +641,12 @@ agent-router doctor --live
 ```
 
 `doctor` shows whether the config loaded, the database is accessible, which harnesses were found,
-which routes are enabled, and whether the gateway responds. The warning “route … is enabled, but
+which routes are enabled, and whether the gateway responds. The “Runtime health” section lists the health checks built from recorded data: one line per
+classifier that has voted, with `since` (when it began failing) and `last ok` in local time and a
+hint, for example that a cold Ollama model load can exceed the vote `timeout_s` (Ollama aborts the
+load when the client disconnects; look for `aborting load` in `%LOCALAPPDATA%\Ollama\server.log`).
+It reads the SQLite store and is skipped for other storage backends; it does not change the exit
+code. The warning “route … is enabled, but
 harness … not found” means you need `[backends.<name>] executable`, or you should disable the route.
 The warning “route …: counter … does not see harness …” means the pool's counter cannot account for
 that route's spending, so the pool's `usd` window stays invisible; set `spend = "journal"` on the
