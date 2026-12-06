@@ -98,6 +98,42 @@ def test_search_by_id_and_prompt_text(web, rig) -> None:
     assert listed(web.get("/jobs", params={"q": second.id}).text) == [second.id]
 
 
+@pytest.mark.parametrize(
+    ("prompt", "expected"),
+    [
+        (" \tRefactor\r\n the\u00a0parser  ", "Refactor the parser"),
+        ("x" * 121, "x" * 119 + "…"),
+        ("x" * 120, "x" * 120),
+        ("Short prompt", "Short prompt"),
+        ("", ""),
+        (" \t\n", ""),
+    ],
+)
+def test_prompt_preview(prompt, expected) -> None:
+    assert web_module._prompt_preview(prompt) == expected
+
+
+@pytest.mark.parametrize(
+    ("prompt", "title_end"),
+    [(" \tReview\n <parser> ", "</span> Review &lt;parser&gt;"), ("", "</span>")],
+)
+def test_row_links_project_and_preview_and_names_actions(web, rig, prompt, title_end) -> None:
+    job = rig.add_job(
+        "awaiting_approval", prompt=prompt, repo_root=PureWindowsPath(r"C:\repos\Atlas")
+    )
+
+    text = web.get("/fragments/jobs").text
+
+    assert 'class="job-row" data-status="awaiting_approval"' in text
+    title = re.search(rf'<a href="/jobs/{job.id}"[^>]*>(.*?)</a>', text, re.S)
+    assert title is not None
+    assert title[1].strip().endswith(title_end)
+    assert re.search(r'<span class="job-row__project"[^>]*>Atlas</span>', title[1])
+    assert re.search(rf'<span class="job-row__meta">\s*<code>{job.id}</code>', text)
+    for action in ("Approve", "Deny", "Cancel"):
+        assert f'aria-label="{action} job {job.id} in Atlas"' in text
+
+
 def test_search_treats_like_wildcards_literally(web, rig) -> None:
     rig.add_job("queued", prompt="plain prompt")
 

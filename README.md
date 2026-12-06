@@ -203,8 +203,10 @@ The gateway also serves a dashboard at `http://127.0.0.1:<port>/` (the port is
   tables. The full limits table stays under a disclosure, followed by the routes each tier
   would take right now. The **Routes** scorecard covers the last 30 days by route, tier and
   mode: job and attempt outcomes, ratings, duration/token/cost medians and ranking.
-- **Jobs** — each row shows the project and any Claude worktree name. Filter by status, route,
-  caller or project, search by job id or prompt text, and sort by creation time or duration.
+- **Jobs** — each row links to the job by project, any Claude worktree name and a one-line prompt
+  preview. The status sits beside the link and the job ID appears in the metadata below it.
+  Filter by status, route, caller or project, search by job id or prompt text, and sort by
+  creation time or duration.
   The list shows 50 jobs per page. The filters live in the address, so a filtered view can be
   bookmarked.
 - **New job** — a form linked from the Jobs page: working directory, `read`/`write` mode, an optional

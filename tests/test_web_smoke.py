@@ -136,7 +136,7 @@ def test_open_job_from_list(context, live_server, rig) -> None:
     page = log_in(context, live_server, rig.tokens.admin)
     page.goto(f"{live_server}/jobs")
 
-    page.get_by_role("link", name=job.id, exact=True).click()
+    page.locator(f'#jobs a[href="/jobs/{job.id}"]').click()
 
     page.wait_for_url(f"{live_server}/jobs/{job.id}")
     sync_api.expect(page.get_by_role("heading", name=f"Job {job.id}", exact=True)).to_be_visible()
@@ -150,7 +150,7 @@ def test_job_list_refreshes_live(context, live_server, rig) -> None:
 
     job = rig.add_job("queued", prompt="added after the page loaded")
 
-    sync_api.expect(page.get_by_role("link", name=job.id, exact=True)).to_be_visible(timeout=10_000)
+    sync_api.expect(page.locator(f'#jobs a[href="/jobs/{job.id}"]')).to_be_visible(timeout=10_000)
 
 
 def test_mobile_layout_and_unique_ids(context, live_server, rig, config) -> None:

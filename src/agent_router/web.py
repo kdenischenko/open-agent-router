@@ -55,7 +55,13 @@ def _countdown(moment: str, now: datetime) -> str:
     return "now" if seconds <= 0 else f"in {format_age(seconds)}"
 
 
+def _prompt_preview(prompt: str) -> str:
+    preview = " ".join(prompt.split())
+    return f"{preview[:119].rstrip()}…" if len(preview) > 120 else preview
+
+
 TEMPLATES.env.filters["countdown"] = _countdown
+TEMPLATES.env.filters["prompt_preview"] = _prompt_preview
 
 
 def job_totals(job: Job, attempts: list[Attempt]) -> dict:
