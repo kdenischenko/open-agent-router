@@ -477,6 +477,27 @@ Open the file whose path was printed by `init`. At minimum, configure the follow
     attempt; after a failed attempt, delivery is retried once before the event is
     dropped.
 
+    The sink also carries `health.changed` events (see the next item); in `text` format one reads
+    like `health classifier:lfm3 fail (was ok) - all 12 votes failed in the last 24 h: timeout 12`.
+
+12. **Health checks (optional).** The gateway judges its own subsystems from data it already
+    records and shows the result at `GET /api/v1/health`, in `status` and as a count in `/healthz`.
+    The defaults suit most setups; the optional `[health]` table changes them:
+
+    ```toml
+    [health]
+    window_h = 24    # hours of classifier votes a check looks at; above 0
+    min_votes = 5    # fewer votes in the window are too few to judge; at least 1
+    warn_rate = 0.2  # share of failed votes that turns a check to warn; above 0, at most 1
+    interval_s = 60  # seconds between background evaluations; at least 1
+    ```
+
+    A check is `fail` when every vote in the window failed, `warn` when at least `warn_rate` of
+    them failed and `ok` otherwise. Every `interval_s` seconds the gateway re-evaluates the checks
+    and publishes a `health.changed` event for each one whose status differs from the last one it
+    published, so a webhook sink tells you when a classifier starts failing and when it recovers.
+    After a start only checks that are not `ok` are announced.
+
 For more about pools, model groups, `priority`, and `weight`, see “How to add a subscription or
 harness” in [README](../README.md).
 
