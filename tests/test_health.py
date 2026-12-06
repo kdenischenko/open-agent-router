@@ -126,13 +126,23 @@ def test_low_error_rate_is_ok() -> None:
     assert check.since is None
 
 
-def test_too_few_votes_is_ok_however_they_ended() -> None:
-    rows = [vote(m, "timeout") for m in (30, 20, 10)]
+def test_too_few_votes_with_a_success_are_ok() -> None:
+    rows = [vote(30, "timeout"), vote(20, "timeout"), vote(10)]
 
     [check] = check_classifier(rows, NOW, min_votes=5)
 
     assert check.status == "ok"
     assert check.reason == "3 votes in the last 24 h, too few to judge"
+
+
+def test_too_few_votes_that_all_failed_warn() -> None:
+    rows = [vote(m, "timeout") for m in (30, 20, 10)]
+
+    [check] = check_classifier(rows, NOW, min_votes=5)
+
+    assert check.status == "warn"
+    assert check.reason == "all 3 votes failed in the last 24 h, too few to fail: timeout 3"
+    assert check.since == NOW - timedelta(minutes=30)
 
 
 def test_offline_votes_and_old_votes_are_ignored() -> None:
@@ -418,6 +428,7 @@ def test_sink_with_a_recent_error_warns_and_keeps_the_error() -> None:
         consecutive_errors=1,
         last_error="delivery_failed",
         last_error_at=NOW - timedelta(minutes=1),
+        failing_since=NOW - timedelta(minutes=1),
     )
 
     [check] = check_sinks({"sink:webhook:0": state})
@@ -497,3 +508,44 @@ def test_collect_queue_uses_the_oldest_queued_job_and_ignores_approval_waits() -
     assert check.id == "queue"
     assert check.status == "warn"
     assert store.statuses_asked == ["queued"]
+
+
+def test_a_failing_collection_is_announced_and_so_is_its_recovery() -> None:
+    from agent_router.health import monitor_check
+
+    tracker = HealthTracker()
+    assert tracker.update([monitor_check(None)]) == []
+
+    [down] = tracker.update([monitor_check(RuntimeError("boom"))])
+    [up] = tracker.update([monitor_check(None)])
+
+    assert down["check"] == "health"
+    assert (down["previous"], down["status"]) == ("ok", "fail")
+    assert down["reason"] == "health checks could not be computed: RuntimeError"
+    assert (up["previous"], up["status"]) == ("fail", "ok")
+
+
+def test_collect_reads_votes_for_a_window_longer_than_the_lookback() -> None:
+    rows = [vote(60 * 24 * d, "timeout") for d in (8, 9, 10, 11, 12, 13)]
+    rows += [vote(m) for m in (40, 30, 20, 10)]
+
+    [classifier, *_] = collect(FakeVotes(rows), NOW, HealthSettings(window_h=24 * 30))  # type: ignore[arg-type]
+
+    assert classifier.details["votes"] == 10
+    assert classifier.status == "warn"
+
+
+def test_a_failing_sink_is_failing_since_the_first_error_of_its_streak() -> None:
+    state = SinkState(
+        delivered=1,
+        errors=3,
+        consecutive_errors=3,
+        last_error="OSError",
+        last_error_at=NOW,
+        last_ok_at=NOW - timedelta(hours=3),
+        failing_since=NOW - timedelta(hours=2),
+    )
+
+    [check] = check_sinks({"sink:webhook:0": state})
+
+    assert check.since == NOW - timedelta(hours=2)

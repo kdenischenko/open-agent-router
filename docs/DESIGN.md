@@ -532,7 +532,9 @@ The published event types: `job.<status>` for each job status, `attempt.exited`,
 `[health].interval_s` and reports each check whose status differs from the last one it published:
 `check` (the check id), `status`, `previous`, `reason`, `since` and `last_ok` (ISO times or null).
 The first evaluation after start publishes only checks that are not ok, so a healthy start is
-silent; a check that disappears is not reported. The webhook text format renders it as one line
+silent; a check that disappears is not reported. When the checks cannot be computed at all, the
+thread reports its own check `health` as `fail` (the reason names only the exception type) and
+reports it again when the checks recover. The webhook text format renders it as one line
 that names the check, the new and the previous status and the reason.
 
 HTTP API under `/api/v1` (token in `Authorization: Bearer`; the admin token satisfies client
@@ -540,32 +542,36 @@ routes; only `127.0.0.1`/`localhost` Host headers are accepted):
 
 - Client: `GET /snapshot`, `POST /signals/claude-statusline`, `GET /advice`, `GET /events/stats`,
   `GET /health` (see below), job operations — `POST /jobs`, `GET /jobs`, `GET /jobs/{id}`,
-  `GET /jobs/{id}/wait` (long-poll, capped), `GET /jobs/{id}/progress` (live attempt state), `POST /jobs/{id}/cancel`,
-  `POST /jobs/{id}/rating`.
+  `GET /jobs/{id}/wait` (long-poll, capped), `GET /jobs/{id}/progress` (live attempt state),
+  `POST /jobs/{id}/cancel`, `POST /jobs/{id}/rating`.
 - Admin: `POST /observations` (calibration), `POST /jobs/{id}/approve`, `POST /jobs/{id}/deny`,
   `POST /pools/{id}/unblock`.
 - `GET /healthz` is unauthenticated. Its `status` only says that the process answers;
-  `checks_failing` counts the health checks in `fail`, without describing them.
+  `checks_failing` counts the health checks in `fail`, without describing them. It reads the
+  background monitor's last result, so it costs no store query; without that result it computes
+  the checks, and when they cannot be computed `checks_failing` is null while `status` stays `ok`.
 
-Health checks are computed on request from data the gateway already records. `GET /health`
-returns the worst status (`ok`, `warn` or `fail`) and the checks; each has an `id`, a `status`,
-a `reason` a person can act on, `since` (the first failure in the window when not ok),
-`last_ok` (the last success within 7 days) and `details`. The classifier check
-(`classifier:<id>`, one per classifier with live votes) looks at the last `[health].window_h`
-hours (24): it fails when every vote failed, warns when at least `warn_rate` (20%) failed and
-stays ok with fewer than `min_votes` (5) votes; `details` counts the errors by kind (`timeout`, `unavailable`, `http_<code>`, `bad_answer`,
-`no_api_key`). Other checks:
+Health checks are computed on request from data the gateway already records. `GET /health` returns
+the worst status (`ok`, `warn` or `fail`) and the checks; each has an `id`, a `status`, a `reason` a
+person can act on, `since` (when the current problem started, as far as the gateway recorded it —
+see each check), `last_ok` (the last success within 7 days) and `details`. The classifier check
+(`classifier:<id>`, one per classifier with live votes) looks at the last `[health].window_h` hours
+(24): it fails when every vote failed, warns when at least `warn_rate` (20%) failed and stays ok
+with fewer than `min_votes` (5) votes unless every one of them failed, which warns; `since` is the
+first failed vote in the window; `details` counts the errors by kind (`timeout`, `unavailable`,
+`http_<code>`, `bad_answer`, `no_api_key`). Other checks:
 
 - `usage:<pool>` — one per pool whose usage source is read automatically. It fails when the last
   read failed and nothing succeeded for two read intervals (or ever), or when no read succeeded
   for that long without an error; it warns on a failed last read with fresh data, a response
   format that may have changed, or fields the source stopped reporting. The reason names the
-  source and the last error.
-- `sink:<type>:<index>` — one per configured event sink, from the deliveries the gateway
-  recorded: a failed latest delivery warns, three in a row fail. `details` carry the counts and the
-  last error (an exception type or `delivery_failed`, never a message).
+  source and the last error; `since` is the last successful read.
+- `sink:<type>:<index>` — one per configured event sink, from the deliveries the gateway recorded: a
+  failed latest delivery warns, three in a row fail; `since` is the first failure of the current
+  streak. `details` carry the counts and the last error (an exception type or `delivery_failed`,
+  never a message).
 - `queue` — warns when the oldest job in `queued` was created more than 30 minutes ago; the reason
-  names the job and its wait. Jobs awaiting approval are not counted.
+  names the job and its wait, and `since` is its creation. Jobs awaiting approval are not counted.
 
 The MCP `status` tool adds the checks that are not ok to the snapshot.
 

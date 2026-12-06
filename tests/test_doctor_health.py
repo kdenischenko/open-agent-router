@@ -224,3 +224,20 @@ def test_doctor_skips_runtime_health_on_a_non_sqlite_store(home, config, capsys)
     cli._doctor_health(other, home, NOW)
 
     assert "runtime health skipped: supports only the sqlite store" in capsys.readouterr().out
+
+
+def test_doctor_reports_a_store_that_breaks_runtime_health(
+    home, config, capsys, monkeypatch
+) -> None:
+    import sqlite3
+
+    from agent_router import health
+
+    def broken(*args, **kwargs):
+        raise sqlite3.DatabaseError("file is not a database")
+
+    monkeypatch.setattr(health, "collect", broken)
+
+    cli._doctor_health(config, home, NOW)
+
+    assert "Warning: runtime health: error: file is not a database" in capsys.readouterr().out

@@ -860,8 +860,14 @@ def create_app(
     def health_loop(stop: threading.Event) -> None:
         tracker = health.HealthTracker()
         while True:
-            with contextlib.suppress(Exception):
-                checks = collect_health(gateway)
+            try:
+                found = collect_health(gateway)
+                gateway.last_health = found
+                checks = [*found, health.monitor_check(None)]
+            except Exception as exc:  # the failure becomes a check of its own and is announced
+                gateway.last_health = None
+                checks = [health.monitor_check(exc)]
+            with contextlib.suppress(Exception):  # the bus may already be closed on shutdown
                 for event in tracker.update(checks):
                     bus.publish("health.changed", event)
             if stop.wait(config.health.interval_s):
@@ -945,8 +951,13 @@ def create_app(
     def healthz() -> dict[str, Any]:
         # "status" says the process answers; failing checks are counted, not described,
         # because this endpoint needs no token
-        checks = collect_health(gateway)
-        failing = sum(1 for check in checks if check.status == "fail")
+        checks = gateway.last_health
+        if checks is None:  # no background monitor, or its last run failed
+            try:
+                checks = collect_health(gateway)
+            except Exception:  # liveness must answer even when the store does not
+                checks = None
+        failing = None if checks is None else sum(1 for c in checks if c.status == "fail")
         return {"status": "ok", "version": __version__, "checks_failing": failing}
 
     app.include_router(api_router(gateway))

@@ -29,7 +29,7 @@ class HealthCheck:
     id: str
     status: HealthStatus
     reason: str
-    since: datetime | None  # first failed vote in the window when status is not ok
+    since: datetime | None  # when the current problem started; None when ok
     last_ok: datetime | None  # latest success among all rows given, not only the window
     details: dict[str, Any] = field(default_factory=dict)
 
@@ -67,8 +67,15 @@ def check_classifier(
         }
         span = _span(window)
 
-        if votes < min_votes:
-            status: HealthStatus = "ok"
+        if 0 < votes < min_votes and errors == votes:
+            # a rarely used classifier that never answers must not stay green
+            status: HealthStatus = "warn"
+            reason = (
+                f"all {votes} votes failed in the last {span}, too few to fail: "
+                f"{_kinds_text(kinds)}"
+            )
+        elif votes < min_votes:
+            status = "ok"
             reason = f"{votes} votes in the last {span}, too few to judge"
         elif errors == votes:
             status = "fail"
@@ -189,7 +196,7 @@ def check_sinks(sinks: Mapping[str, SinkState], *, fail_after: int = 3) -> list[
                 id=name,
                 status=status,
                 reason=reason,
-                since=state.last_error_at if status != "ok" else None,
+                since=state.failing_since if status != "ok" else None,
                 last_ok=state.last_ok_at,
                 details={
                     "delivered": state.delivered,
@@ -252,7 +259,8 @@ def collect(
     checks: list[HealthCheck] = []
     if jobs is not None:
         try:
-            rows = jobs.votes_since(now - LAST_OK_LOOKBACK, offline=False)
+            lookback = max(LAST_OK_LOOKBACK, timedelta(hours=settings.window_h))
+            rows = jobs.votes_since(now - lookback, offline=False)
         except NotImplementedError:  # a third-party job store may not keep votes
             rows = []
         checks.extend(
@@ -275,6 +283,20 @@ def collect(
     if sinks:
         checks.extend(check_sinks(sinks))
     return checks
+
+
+MONITOR_ID = "health"
+
+
+def monitor_check(error: Exception | None) -> HealthCheck:
+    """The background monitor's own check: a failure to compute the others must not go unseen.
+
+    Only the exception type is named: its message may carry paths or data.
+    """
+    if error is None:
+        return HealthCheck(MONITOR_ID, "ok", "health checks are computed", None, None)
+    reason = f"health checks could not be computed: {type(error).__name__}"
+    return HealthCheck(MONITOR_ID, "fail", reason, None, None)
 
 
 class HealthTracker:

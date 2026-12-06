@@ -376,6 +376,8 @@ class Gateway:
         self.after_calibration: list[Callable[[str], None]] = []  # out-of-schedule counter check
         self.write_lock = threading.Lock()  # observation check-and-write happens as one unit
         self.usage_reader: Any = None  # set by create_app: reads usage sources on a schedule
+        # the background monitor's last result, so /healthz does not query the store per call
+        self.last_health: list[Any] | None = None
         self.sink_monitor: Any = None  # set by create_app: delivery state of the event sinks
         self._view_lock = threading.Lock()
         self._view: tuple[Snapshot, dict[str, Any]] | None = None

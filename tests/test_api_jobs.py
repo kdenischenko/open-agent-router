@@ -1874,7 +1874,8 @@ def test_health_endpoints_use_the_health_settings(api, rig) -> None:
     gateway = rig.app.state.gateway
     gateway.config = replace(gateway.config, health=HealthSettings(min_votes=6))
 
-    assert api.get("/api/v1/health", headers=cl(rig)).json()["status"] == "ok"
+    # with too few votes to fail, failing every one of them only warns
+    assert api.get("/api/v1/health", headers=cl(rig)).json()["status"] == "warn"
     assert api.get("/healthz").json()["checks_failing"] == 0
 
 
@@ -1899,3 +1900,36 @@ def test_background_publishes_health_changed_for_a_failing_check(make_rig) -> No
     assert len(changed) == 1
     assert changed[0].data["check"] == "classifier:lfm3"
     assert (changed[0].data["status"], changed[0].data["previous"]) == ("fail", "ok")
+
+
+def test_background_announces_that_health_checks_cannot_be_computed(make_rig, monkeypatch) -> None:
+    def broken(gateway):
+        raise RuntimeError("store is gone")
+
+    monkeypatch.setattr(api_module, "collect_health", broken)
+    rig = make_rig(background=True)
+    events = []
+    rig.bus.subscribe("health-test", events.append)
+
+    with TestClient(rig.app, base_url=BASE_URL):
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and not any(e.type == "health.changed" for e in events):
+            time.sleep(0.05)
+
+    [changed] = [event for event in events if event.type == "health.changed"]
+    assert changed.data["check"] == "health"
+    assert changed.data["status"] == "fail"
+    assert "store is gone" not in changed.data["reason"]
+
+
+def test_healthz_answers_when_health_checks_fail(api, rig, monkeypatch) -> None:
+    def broken(gateway):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(api_module, "collect_health", broken)
+
+    response = api.get("/healthz")
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "ok"
+    assert response.json()["checks_failing"] is None

@@ -610,12 +610,17 @@ def _doctor_health(config: Config, home: Path, now: datetime) -> None:
     if config.storage.backend != "sqlite":
         typer.echo("runtime health skipped: supports only the sqlite store")
         return
-    store = open_store(config.storage, home)
+    store = None
     try:
+        store = open_store(config.storage, home)
         jobs = open_jobstore(config.storage, home, store)
         checks = health.collect(jobs, now, config.health)
+    except (ConfigError, OSError, RuntimeError, sqlite3.Error) as exc:
+        typer.echo(f"Warning: runtime health: error: {exc}")
+        return
     finally:
-        store.close()
+        if store is not None:
+            store.close()
     if not checks:
         return
     typer.echo("Runtime health")

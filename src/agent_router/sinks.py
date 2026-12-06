@@ -43,6 +43,7 @@ class SinkState:
     last_error: str | None = None  # an exception type or "delivery_failed", never a message
     last_error_at: datetime | None = None
     last_ok_at: datetime | None = None
+    failing_since: datetime | None = None  # the first error of the current streak
 
 
 class SinkMonitor:
@@ -78,7 +79,11 @@ class SinkMonitor:
             state = self._states.get(name, SinkState())
             if error is None:
                 state = replace(
-                    state, delivered=state.delivered + 1, consecutive_errors=0, last_ok_at=now
+                    state,
+                    delivered=state.delivered + 1,
+                    consecutive_errors=0,
+                    last_ok_at=now,
+                    failing_since=None,
                 )
             else:
                 state = replace(
@@ -87,6 +92,7 @@ class SinkMonitor:
                     consecutive_errors=state.consecutive_errors + 1,
                     last_error=error,
                     last_error_at=now,
+                    failing_since=state.failing_since or now,
                 )
             self._states[name] = state
 

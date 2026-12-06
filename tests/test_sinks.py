@@ -597,12 +597,14 @@ def test_monitor_records_errors_successes_and_ignores_skipped() -> None:
     assert state.errors == 2
     assert state.last_error == "OSError"
     assert state.last_error_at == T0 + timedelta(minutes=2)
+    assert state.failing_since == T0 + timedelta(minutes=2)
     assert state.last_ok_at == T0
 
     clock.advance(timedelta(minutes=1))
     handler(event(5))
     state = monitor.states()["sink:x:0"]
     assert state.consecutive_errors == 0
+    assert state.failing_since is None
     assert state.last_ok_at == T0 + timedelta(minutes=3)
     assert state.delivered == 2
 
