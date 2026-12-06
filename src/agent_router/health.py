@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 HealthStatus = Literal["ok", "warn", "fail"]
 _SEVERITY: dict[HealthStatus, int] = {"ok": 0, "warn": 1, "fail": 2}
 # how far back to look for the last success of a check that is failing now
-LAST_OK_LOOKBACK = timedelta(days=7)
+LAST_OK_LOOKBACK = timedelta(days=30)
 
 
 @dataclass(frozen=True)

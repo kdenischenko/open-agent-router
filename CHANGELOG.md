@@ -8,6 +8,9 @@ All notable changes are documented here. The format follows
 
 ### Added
 
+- The dashboard shows the health checks: a link in the header with the number of failing and
+  warning checks, a banner with the details on every page while a check is not ok, and on the
+  Jobs page the classifier's error rate by kind and its last successful vote.
 - `docs/MCP.md` describes connecting Kimi Code to the `/mcp` HTTP endpoint.
 - Each pace window carries a `forecast`: the used share at the reset if the period's average
   spend rate holds. `status` returns it with the period length `length_s`, `agent-router status`

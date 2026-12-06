@@ -554,12 +554,17 @@ routes; only `127.0.0.1`/`localhost` Host headers are accepted):
 Health checks are computed on request from data the gateway already records. `GET /health` returns
 the worst status (`ok`, `warn` or `fail`) and the checks; each has an `id`, a `status`, a `reason` a
 person can act on, `since` (when the current problem started, as far as the gateway recorded it —
-see each check), `last_ok` (the last success within 7 days) and `details`. The classifier check
+see each check), `last_ok` (the last success within 30 days) and `details`. The classifier check
 (`classifier:<id>`, one per classifier with live votes) looks at the last `[health].window_h` hours
 (24): it fails when every vote failed, warns when at least `warn_rate` (20%) failed and stays ok
 with fewer than `min_votes` (5) votes unless every one of them failed, which warns; `since` is the
 first failed vote in the window; `details` counts the errors by kind (`timeout`, `unavailable`,
 `http_<code>`, `bad_answer`, `no_api_key`). Other checks:
+
+The dashboard renders the same checks (the monitor's last result, or a fresh computation when it
+has none; a failing computation leaves the pages without the health parts): a header link, a
+banner on every full page while a check is not ok, and the classifier block of the Jobs page,
+which refreshes with the job list.
 
 - `usage:<pool>` — one per pool whose usage source is read automatically. It fails when the last
   read failed and nothing succeeded for two read intervals (or ever), or when no read succeeded

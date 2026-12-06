@@ -1,12 +1,50 @@
 <div id="jobs">
   {% if classifier %}
+  {% if classifier.votes == 0 %}
   <p>
     {% if classifier.compared %}
     Classifier: {{ classifier.matched }} of {{ classifier.compared }} hints matched ({{ classifier.percent }}%)
     {% else %}
     Classifier: no comparisons yet
     {% endif %}
+    <span class="hint"> · no votes in the last {{ classifier.window }}</span>
   </p>
+  {% elif classifier.status in ['warn', 'fail'] %}
+  <section class="panel classifier-panel">
+    <p>
+      Classifier <code>{{ classifier.model }}</code>:
+      {% if classifier.compared %}
+      {{ classifier.matched }} of {{ classifier.compared }} hints matched ({{ classifier.percent }}%)
+      {% else %}
+      no comparisons yet
+      {% endif %}
+    </p>
+    <svg class="bar" viewBox="0 0 100 1" preserveAspectRatio="none" role="img" aria-label="{{ classifier.legend }}">
+      {% for segment in classifier.segments %}
+      <rect class="bar__seg bar__seg--{{ segment.kind }}" x="{{ segment.start }}" y="0" width="{{ segment.width }}" height="1"/>
+      {% endfor %}
+    </svg>
+    <p>{{ classifier.legend }}</p>
+    <p class="hint">{{ classifier.window }}: {{ classifier.votes }} votes, {{ classifier.failed_percent }}% failed · last successful vote:
+      {% if classifier.last_ok %}
+      {{ local(classifier.last_ok) }} ({{ classifier.last_ok_age }} ago)
+      {% else %}
+      never
+      {% endif %}
+    </p>
+  </section>
+  {% else %}
+  <p>
+    {% if classifier.compared %}
+    Classifier: {{ classifier.matched }} of {{ classifier.compared }} hints matched ({{ classifier.percent }}%)
+    {% else %}
+    Classifier: no comparisons yet
+    {% endif %}
+    <span class="hint"> · {{ classifier.window }}: {{ classifier.ok }} ok / {{ classifier.errors }} errors ({{ classifier.error_percent }}%) · last ok
+      {% if classifier.last_ok %}{{ classifier.last_ok_age }} ago{% else %}never{% endif %}
+    </span>
+  </p>
+  {% endif %}
   {% endif %}
   {% if tasks_disabled %}
   <p>Jobs are disabled: the job dispatcher is not running.</p>
