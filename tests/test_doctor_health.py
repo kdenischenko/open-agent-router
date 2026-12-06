@@ -208,13 +208,14 @@ def test_doctor_runtime_health_says_ok_briefly(
     assert "Warning: Health" not in result.output
 
 
-def test_doctor_without_votes_has_no_health_lines(
+def test_doctor_without_votes_shows_only_the_queue_check(
     home, frozen_clock, gateway_up, fake_harnesses, config
 ) -> None:
     result = CliRunner().invoke(cli.app, ["doctor"])
 
     assert result.exit_code == 0, result.output
-    assert "Health " not in result.output
+    assert "Health classifier:" not in result.output
+    assert "Health queue: ok, no queued jobs" in result.output
 
 
 def test_doctor_skips_runtime_health_on_a_non_sqlite_store(home, config, capsys) -> None:

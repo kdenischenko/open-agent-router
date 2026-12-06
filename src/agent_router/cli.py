@@ -613,7 +613,7 @@ def _doctor_health(config: Config, home: Path, now: datetime) -> None:
     store = open_store(config.storage, home)
     try:
         jobs = open_jobstore(config.storage, home, store)
-        checks = health.collect(jobs, now)
+        checks = health.collect(jobs, now, config.health)
     finally:
         store.close()
     if not checks:
