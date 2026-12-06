@@ -10,10 +10,10 @@
   --color-muted: #59636e;
   --color-accent: #0550ae;
   --color-accent-contrast: #ffffff;
-  --color-ok: #1a7f37;
-  --color-warn: #9a6700;
-  --color-danger: #cf222e;
-  --color-info: #0969da;
+  --color-ok: #116329;
+  --color-warn: #7d5300;
+  --color-danger: #a40e26;
+  --color-info: #0550ae;
   --color-ok-bg: #dafbe1;
   --color-warn-bg: #fff8c5;
   --color-danger-bg: #ffebe9;
@@ -493,6 +493,21 @@ dd {
   color: var(--color-info);
 }
 
+.refresh-status {
+  align-items: center;
+  background: var(--color-warn-bg);
+  border: 1px solid var(--color-warn);
+  border-radius: var(--radius-1);
+  color: var(--color-warn);
+  display: flex;
+  flex-wrap: wrap;
+  font-size: var(--text-sm);
+  gap: var(--space-2);
+  justify-content: space-between;
+  margin-bottom: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+}
+
 /* Feedback & muted text */
 
 .error,
@@ -808,14 +823,29 @@ a[data-confirm-action] {
 .job-row {
   align-items: baseline;
   border-bottom: 1px solid var(--color-border);
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
   gap: var(--space-1) var(--space-3);
+  grid-template-columns: minmax(0, 1fr) auto;
   padding: var(--space-2) 0;
 }
 
-.job-row code {
-  overflow-wrap: anywhere;
+.job-row__title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.job-row > .status-badge {
+  justify-self: end;
+}
+
+.job-row__project {
+  font-weight: 600;
+}
+
+.job-row__worktree {
+  color: var(--color-muted);
+  font-size: var(--text-sm);
 }
 
 .job-row__meta {
@@ -824,10 +854,16 @@ a[data-confirm-action] {
   flex-wrap: wrap;
   font-size: var(--text-sm);
   gap: var(--space-1) var(--space-3);
+  overflow-wrap: anywhere;
+}
+
+.job-row__meta,
+.job-row__reason,
+.job-row__actions {
+  grid-column: 1 / -1;
 }
 
 .job-row__reason {
-  flex-basis: 100%;
   font-size: var(--text-sm);
   overflow-wrap: anywhere;
 }

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from datetime import timedelta
+from pathlib import PureWindowsPath
 
 import pytest
 from fastapi.testclient import TestClient
@@ -27,12 +29,10 @@ def web(rig) -> TestClient:
 
 def listed(text: str) -> list[str]:
     """Job ids in list order."""
-    return re.findall(r'<li class="job-row"[^>]*>\s*<a href="/jobs/([^"]+)"', text)
+    return re.findall(r'<li class="job-row"[^>]*>\s*<a href="/jobs/([^"?]+)(?:\?[^"]*)?"', text)
 
 
 def finish(rig: WebRig, job, seconds: int, status: str = "completed"):
-    from dataclasses import replace
-
     done = replace(job, status=status, finished_at=job.created_at + timedelta(seconds=seconds))
     rig.jobs.update(done)
     return done
@@ -61,12 +61,77 @@ def test_caller_filter(web, rig) -> None:
     assert listed(web.get("/jobs?caller=claude-code").text) == [mine.id]
 
 
+def test_project_marker_has_full_cwd_and_filter_groups_worktrees(web, rig, monkeypatch) -> None:
+    monkeypatch.setattr(web_module, "JOBS_PAGE_SIZE", 1)
+    repo = PureWindowsPath(r"C:\repos\Atlas")
+    ordinary = rig.add_job(repo_root=repo)
+    checkout = repo / ".claude" / "worktrees" / "fix"
+    worktree = rig.add_job(repo_root=checkout)
+    cwd = checkout / "src"
+    worktree.request = replace(worktree.request, cwd=cwd)
+    rig.jobs.update(worktree)
+    rig.add_job(repo_root=PureWindowsPath(r"C:\repos\Other"))
+
+    first = web.get("/jobs", params={"project": "  aTLAS  "}).text
+    second = web.get("/jobs?project=aTLAS&page=2").text
+
+    assert listed(first) == [worktree.id]
+    assert (
+        f'<span class="job-row__project" title="{cwd}">Atlas'
+        '<span class="job-row__worktree"> · fix</span></span>'
+    ) in first
+    assert 'name="project" maxlength="200" value="aTLAS"' in first
+    assert 'href="/jobs?project=aTLAS&amp;page=2" rel="next"' in first
+    assert "Jobs 1–1 of 2" in first
+    assert "Page 1 of 2" in first
+    assert listed(second) == [ordinary.id]
+    assert 'href="/jobs?project=aTLAS" rel="prev"' in second
+    assert "Jobs 2–2 of 2" in second
+    assert "Page 2 of 2" in second
+
+
 def test_search_by_id_and_prompt_text(web, rig) -> None:
     first = rig.add_job("queued", prompt="Refactor the Parser module")
     second = rig.add_job("queued", prompt="write docs")
 
     assert listed(web.get("/jobs?q=parser").text) == [first.id]
     assert listed(web.get("/jobs", params={"q": second.id}).text) == [second.id]
+
+
+@pytest.mark.parametrize(
+    ("prompt", "expected"),
+    [
+        (" \tRefactor\r\n the\u00a0parser  ", "Refactor the parser"),
+        ("x" * 121, "x" * 119 + "…"),
+        ("x" * 120, "x" * 120),
+        ("Short prompt", "Short prompt"),
+        ("", ""),
+        (" \t\n", ""),
+    ],
+)
+def test_prompt_preview(prompt, expected) -> None:
+    assert web_module._prompt_preview(prompt) == expected
+
+
+@pytest.mark.parametrize(
+    ("prompt", "title_end"),
+    [(" \tReview\n <parser> ", "</span> Review &lt;parser&gt;"), ("", "</span>")],
+)
+def test_row_links_project_and_preview_and_names_actions(web, rig, prompt, title_end) -> None:
+    job = rig.add_job(
+        "awaiting_approval", prompt=prompt, repo_root=PureWindowsPath(r"C:\repos\Atlas")
+    )
+
+    text = web.get("/fragments/jobs").text
+
+    assert 'class="job-row" data-status="awaiting_approval"' in text
+    title = re.search(rf'<a href="/jobs/{job.id}"[^>]*>(.*?)</a>', text, re.S)
+    assert title is not None
+    assert title[1].strip().endswith(title_end)
+    assert re.search(r'<span class="job-row__project"[^>]*>Atlas</span>', title[1])
+    assert re.search(rf'<span class="job-row__meta">\s*<code>{job.id}</code>', text)
+    for action in ("Approve", "Deny", "Cancel"):
+        assert f'aria-label="{action} job {job.id} in Atlas"' in text
 
 
 def test_search_treats_like_wildcards_literally(web, rig) -> None:
@@ -110,6 +175,37 @@ def test_paging_keeps_filters_in_links(web, rig, monkeypatch) -> None:
     assert "Jobs 5–5 of 5" in last
 
 
+def test_row_links_keep_validated_filters_and_page(web, rig, monkeypatch) -> None:
+    monkeypatch.setattr(web_module, "JOBS_PAGE_SIZE", 1)
+    jobs = [
+        rig.add_job(
+            "queued",
+            caller="claude-code",
+            prompt="needle in the prompt",
+            repo_root=PureWindowsPath(r"C:\repos\Atlas"),
+        )
+        for _ in range(2)
+    ]
+    filters = {
+        "status": "queued",
+        "route": "kimi-cli/kimi-for-coding",
+        "caller": "claude-code",
+        "project": "Atlas",
+        "q": "needle",
+        "sort": "oldest",
+    }
+
+    first = web.get("/jobs", params=filters).text
+    second = web.get("/jobs", params=filters | {"page": "2"}).text
+
+    query = (
+        "status=queued&amp;route=kimi-cli%2Fkimi-for-coding&amp;caller=claude-code"
+        "&amp;project=Atlas&amp;q=needle&amp;sort=oldest"
+    )
+    assert f'<a href="/jobs/{jobs[0].id}?{query}" class="job-row__title">' in first
+    assert f'<a href="/jobs/{jobs[1].id}?{query}&amp;page=2" class="job-row__title">' in second
+
+
 @pytest.mark.parametrize(
     "query",
     [
@@ -120,6 +216,8 @@ def test_paging_keeps_filters_in_links(web, rig, monkeypatch) -> None:
         "page=-1",
         "page=" + "9" * 5000,
         "q=" + "x" * 201,
+        "project=%20",
+        "project=" + "x" * 201,
     ],
 )
 def test_unknown_values_are_ignored(web, rig, query) -> None:
@@ -148,8 +246,29 @@ def test_filter_form_keeps_current_values(web, rig) -> None:
 
     assert '<form method="get" action="/jobs"' in text
     assert '<option value="failed" selected>failed</option>' in text
-    assert '<option value="oldest" selected>oldest</option>' in text
+    assert '<option value="oldest" selected>Oldest first</option>' in text
     assert 'value="a&#34;b"' in text or 'value="a&quot;b"' in text
+
+
+def test_sort_option_labels_keep_submitted_values(web, rig) -> None:
+    rig.add_job("queued")
+
+    text = web.get("/jobs").text
+
+    for value, label in [
+        ("newest", "Newest first"),
+        ("oldest", "Oldest first"),
+        ("duration", "Longest completed"),
+    ]:
+        assert re.search(rf'<option value="{value}"[^>]*>{label}</option>', text)
+
+
+def test_search_hint_describes_full_id_and_prompt_fragment(web, rig) -> None:
+    rig.add_job("queued")
+
+    text = web.get("/jobs").text
+
+    assert 'placeholder="full job id or prompt fragment"' in text
 
 
 def test_fragment_honours_the_query_string(web, rig) -> None:

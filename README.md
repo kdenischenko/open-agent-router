@@ -193,7 +193,9 @@ in [docs/CLASSIFIER.md](https://github.com/kdenischenko/open-agent-router/blob/m
 
 The gateway also serves a dashboard at `http://127.0.0.1:<port>/` (the port is
 `server.port`, default 8787). Log in with the admin token: paste the contents of the
-`admin.token` file whose path `init` prints.
+`admin.token` file whose path `init` prints. Automatic refreshes keep the last content after a
+failed request and show **Updates paused** with **Retry**; an expired session shows **Signed out**
+with a login link instead.
 
 - **Limits** — jobs waiting for your approval come first, with Approve and Deny. Below them
   is one card per pool: usage, expected pace, forecast at reset, reset countdown, data age and figure source for
@@ -203,16 +205,20 @@ The gateway also serves a dashboard at `http://127.0.0.1:<port>/` (the port is
   tables. The full limits table stays under a disclosure, followed by the routes each tier
   would take right now. The **Routes** scorecard covers the last 30 days by route, tier and
   mode: job and attempt outcomes, ratings, duration/token/cost medians and ranking.
-- **Jobs** — filter by status, route and caller, search by job id or prompt text, sort by
-  creation time or duration, 50 jobs per page. The filters live in the address, so a filtered
-  view can be bookmarked.
+- **Jobs** — each row links to the job by project, any Claude worktree name and a one-line prompt
+  preview. The status sits beside the link and the job ID appears in the metadata below it.
+  Filter by status, route, caller or project, search by full job id or a prompt fragment, and sort
+  by newest or oldest creation time or longest completed duration. The list shows 50 jobs per page.
+  The filters live in the address, so a filtered view can be bookmarked; opening a job and following
+  **Back to jobs** keeps the validated filters and page.
 - **New job** — a form linked from the Jobs page: working directory, `read`/`write` mode, an optional
   tier (empty lets the gateway decide), the prompt and an optional timeout. It works without JavaScript,
   shows validation errors beside the fields while keeping your values, and on success redirects to the
   new job's page; a route with `confirm = true` still waits for approval before the job runs.
 - **Job page** — refreshes itself while the job runs; shows attempt, token, cost and duration
   totals, a per-attempt timeline, the error, and the prompt, final text and per-attempt output
-  in expandable blocks with copy buttons; lets you rate a finished job.
+  in expandable blocks with copy buttons; lets you rate a finished job. An unknown job id returns
+  a 404 page with a **Back to jobs** link.
 - **Calibrate** — record what your subscription page shows. Errors are shown per field and,
   with scripts on, the form previews the pace and the local reset time; after saving, the
   updated pool card is highlighted.

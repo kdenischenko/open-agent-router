@@ -60,7 +60,70 @@ def add_attempt(rig: WebRig, job, n: int, **fields) -> None:
     )
 
 
+# --- missing job ------------------------------------------------------------------------------
+
+
+def test_missing_job_renders_page_with_jobs_nav_and_back_link(web) -> None:
+    response = web.get("/jobs/j_does_not_exist")
+
+    assert response.status_code == 404
+    assert response.headers["content-type"].startswith("text/html")
+    assert "<h1>Job not found</h1>" in response.text
+    assert "j_does_not_exist" in response.text
+    assert '<nav aria-label="Main navigation">' in response.text
+    assert re.search(
+        r'<a href="/jobs" class="nav-link" aria-current="page">Jobs</a>', response.text
+    )
+    assert '<p><a href="/jobs">Back to jobs</a></p>' in response.text
+
+
+def test_missing_job_fragment_stays_plain_text(web) -> None:
+    response = web.get("/fragments/jobs/j_does_not_exist")
+
+    assert response.status_code == 404
+    assert response.headers["content-type"].startswith("text/plain")
+    assert response.text == "job not found"
+
+
+def test_missing_job_api_error_is_unchanged(web, rig) -> None:
+    response = web.get(
+        "/api/v1/jobs/j_does_not_exist",
+        headers={"Authorization": f"Bearer {rig.tokens.client}"},
+    )
+
+    assert response.status_code == 404
+    assert response.json() == {
+        "error": {"code": "not_found", "message": "job not found: j_does_not_exist"}
+    }
+
+
 # --- header and status badge -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("fragment", [False, True], ids=["page", "fragment"])
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("", "/jobs"),
+        (
+            "status=queued&route=kimi-cli%2Fkimi-for-coding&caller=claude-code"
+            "&project=Atlas&q=needle&sort=duration&page=2",
+            "/jobs?status=queued&amp;route=kimi-cli%2Fkimi-for-coding&amp;caller=claude-code"
+            "&amp;project=Atlas&amp;q=needle&amp;sort=duration&amp;page=2",
+        ),
+        ("status=queued&next=//evil&unknown=value&page=2", "/jobs?status=queued&amp;page=2"),
+        ("status=bogus&next=//evil&page=abc&sort=sideways", "/jobs"),
+    ],
+)
+def test_back_to_jobs_keeps_only_valid_list_state(web, rig, fragment, query, expected) -> None:
+    job = rig.add_job("running")
+    path = f"/fragments/jobs/{job.id}" if fragment else f"/jobs/{job.id}"
+
+    response = web.get(path + (f"?{query}" if query else ""))
+
+    assert response.status_code == 200
+    assert f'<p><a href="{expected}">Back to jobs</a></p>' in response.text
+    assert "All jobs" not in response.text
 
 
 def test_running_job_has_header_id_badge_and_live_wrapper(web, rig) -> None:
@@ -210,7 +273,7 @@ def test_completed_job_shows_totals_timeline_and_rating(web, rig) -> None:
 def test_awaiting_approval_keeps_deadline_and_actions(web, rig) -> None:
     job = rig.add_job("awaiting_approval")
 
-    response = web.get(f"/jobs/{job.id}")
+    response = web.get(f"/jobs/{job.id}?status=awaiting_approval&page=2")
     assert response.status_code == 200
     text = response.text
 

@@ -235,11 +235,14 @@ def test_script_enhances_the_confirmation_dialog_and_ticks_countdowns(client) ->
 
 
 def test_deny_links_name_their_job(web, rig) -> None:
-    job = rig.add_job("awaiting_approval")
+    job = rig.add_job("awaiting_approval", repo_root=rig.home / "Atlas")
 
-    for path in ("/", "/jobs", f"/jobs/{job.id}"):
+    for path in ("/", f"/jobs/{job.id}"):
         text = web.get(path).text
         assert f'aria-label="Deny {job.id}">Deny</a>' in text
+
+    text = web.get("/jobs").text
+    assert f'aria-label="Deny job {job.id} in Atlas">Deny</a>' in text
 
 
 def test_countdowns_stay_out_of_the_live_region(web, rig) -> None:

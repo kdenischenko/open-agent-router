@@ -589,7 +589,11 @@ both post to the same routes. `GET /jobs` and its refresh fragment `/fragments/j
 ASCII letters), `sort` (`newest`, `oldest`, `duration`) and `page`; unknown or malformed values
 are ignored, and a page past the end shows the last one. The search is `JobStore.search` in
 SQL over the stored job data. The job page refreshes itself, shows the error and lets you rate
-a finished job.
+a finished job. An unknown id on `GET /jobs/{id}` renders a 404 page in the normal layout; its
+fragment and the JSON API keep their plain-text and structured error responses. Fragment polling
+keeps the current content after a network error, non-200 response or missing fragment and offers
+a retry beside that region. The server answers an expired session with a 303 to `/login`, which
+fetch follows; the script recognizes the final redirect URL and offers a login link instead.
 It shows the attempt, token, cost and duration totals, a per-attempt timeline, and the prompt,
 final text and per-attempt output in expandable blocks; copy buttons appear when clipboard
 scripting is available.

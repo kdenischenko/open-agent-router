@@ -27,6 +27,7 @@ from agent_router.jobs import (
     VoteRow,
 )
 from agent_router.policy import PoolBlock
+from agent_router.projects import job_project
 from agent_router.route_report import AttemptSample, JobSample
 from agent_router.spend import SpendBucket, SpendEntry, SpendTotal
 from agent_router.store import STORAGE_GROUP, SqliteStore, Store, from_us, plugin_call, to_us
@@ -67,6 +68,7 @@ class JobStore(Protocol):
         status: Status | None = None,
         route: str | None = None,
         caller: str | None = None,
+        project: str | None = None,
         q: str | None = None,
         sort: str = "newest",
         limit: int = 50,
@@ -741,6 +743,7 @@ class SqliteJobStore:
         status: Status | None = None,
         route: str | None = None,
         caller: str | None = None,
+        project: str | None = None,
         q: str | None = None,
         sort: str = "newest",
         limit: int = 50,
@@ -761,6 +764,12 @@ class SqliteJobStore:
         if caller is not None:
             conditions.append("json_extract(data, '$.request.caller') = ?")
             params.append(caller)
+        if project is not None:
+            conditions.append(
+                "job_project(json_extract(data, '$.repo_root'),"
+                " json_extract(data, '$.request.cwd')) = ?"
+            )
+            params.append(project.casefold())
         if q is not None:
             conditions.append(
                 "(id = ? OR instr(lower(json_extract(data, '$.request.prompt')), lower(?)) > 0)"
@@ -775,6 +784,13 @@ class SqliteJobStore:
             ),
         }.get(sort, "created_at DESC, seq DESC")
         conn = self._store.connection()
+        if project is not None:
+            conn.create_function(
+                "job_project",
+                2,
+                lambda repo_root, cwd: job_project(repo_root, cwd)[0].casefold(),
+                deterministic=True,
+            )
         total = int(conn.execute(f"SELECT COUNT(*) FROM jobs{where}", params).fetchone()[0])
         rows = conn.execute(
             f"SELECT {self._JOB_COLUMNS} FROM jobs{where} ORDER BY {order} LIMIT ? OFFSET ?",

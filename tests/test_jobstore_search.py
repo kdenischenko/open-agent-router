@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import timedelta
+from pathlib import PureWindowsPath
 
 from test_jobstore import T0, make_job
 
@@ -60,6 +61,22 @@ def test_search_q_matches_exact_job_id(jobstore) -> None:
 
     assert [job.id for job in jobs] == ["j_exact"]
     assert total == 1
+
+
+def test_search_filters_by_casefolded_project_before_paging(jobstore) -> None:
+    ordinary = make_job("j_ordinary")
+    ordinary.repo_root = PureWindowsPath(r"C:\repos\Straße")
+    ordinary.request = replace(ordinary.request, cwd=ordinary.repo_root / "src")
+    worktree = make_job("j_worktree")
+    worktree.repo_root = ordinary.repo_root / ".claude" / "worktrees" / "fix"
+    worktree.request = replace(worktree.request, cwd=worktree.repo_root / "src")
+    for job in (ordinary, worktree, make_job("j_other")):
+        jobstore.create(job)
+
+    jobs, total = jobstore.search(project="STRASSE", sort="oldest", limit=1, offset=1)
+
+    assert [job.id for job in jobs] == [worktree.id]
+    assert total == 2
 
 
 def test_search_q_matches_prompt_case_insensitively(jobstore) -> None:
