@@ -25,14 +25,16 @@
         <span class="job-row__project" title="{{ job.request.cwd }}">{{ project }}{% if worktree %}<span class="job-row__worktree"> · {{ worktree }}</span>{% endif %}</span>{% if preview %} {{ preview }}{% endif %}
       </a>
       <span class="status-badge status-badge--{{ status_kind.get(job.status, 'muted') }}">{{ job.status }}</span>
-      <span class="job-row__meta">
-        <code>{{ job.id }}</code>
-        <span>Route: {{ job.approval_route or job.route or 'not chosen yet' }}</span>
-        {% if job.request.caller %}<span>Caller: {{ job.request.caller }}</span>{% endif %}
-        <span>Created: <time datetime="{{ job.created_at.isoformat() }}">{{ local(job.created_at) }}</time></span>
-        {% if job.finished_at %}<span>Took: {{ (job.finished_at - job.created_at).total_seconds()|age }}</span>{% endif %}
-      </span>
-      {% if job.reason %}<span class="job-row__reason">Reason: {{ job.reason }}</span>{% endif %}
+      {% if job.finished_at %}
+      <span class="job-row__duration"><span class="visually-hidden">Took: </span>{{ (job.finished_at - job.created_at).total_seconds()|age }}</span>
+      {% endif %}
+      <dl class="job-row__facts">
+        <div><dt>Route</dt><dd><code>{{ job.approval_route or job.route or 'not chosen yet' }}</code></dd></div>
+        {% if job.request.caller %}<div><dt>Caller</dt><dd>{{ job.request.caller }}</dd></div>{% endif %}
+        <div><dt>Created</dt><dd><time datetime="{{ job.created_at.isoformat() }}">{{ local(job.created_at) }}</time></dd></div>
+        <div class="job-row__id"><dt class="visually-hidden">Job ID</dt><dd><code>{{ job.id }}</code></dd></div>
+      </dl>
+      {% if job.reason %}<span class="job-row__reason" title="{{ job.reason }}"><span class="visually-hidden">Reason: </span>{{ job.reason }}</span>{% endif %}
       {% if job.status in ['queued', 'awaiting_approval', 'running'] %}
       <span class="job-row__actions">
         {% if job.status == 'awaiting_approval' %}

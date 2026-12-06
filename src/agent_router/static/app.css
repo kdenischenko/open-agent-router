@@ -820,23 +820,36 @@ a[data-confirm-action] {
   padding: 0;
 }
 
+.visually-hidden {
+  clip-path: inset(50%);
+  height: 1px;
+  overflow: hidden;
+  position: absolute;
+  white-space: nowrap;
+  width: 1px;
+}
+
 .job-row {
   align-items: baseline;
   border-bottom: 1px solid var(--color-border);
   display: grid;
   gap: var(--space-1) var(--space-3);
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: 9rem minmax(0, 1fr) auto;
   padding: var(--space-2) 0;
 }
 
 .job-row__title {
+  grid-column: 2;
+  grid-row: 1;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .job-row > .status-badge {
-  justify-self: end;
+  grid-column: 1;
+  grid-row: 1;
+  justify-self: start;
 }
 
 .job-row__project {
@@ -848,24 +861,62 @@ a[data-confirm-action] {
   font-size: var(--text-sm);
 }
 
-.job-row__meta {
+.job-row__duration {
+  grid-column: 3;
+  grid-row: 1;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.job-row__duration,
+.job-row__reason {
   color: var(--color-muted);
+  font-size: var(--text-sm);
+}
+
+.job-row__facts {
   display: flex;
   flex-wrap: wrap;
   font-size: var(--text-sm);
   gap: var(--space-1) var(--space-3);
-  overflow-wrap: anywhere;
+  margin: 0;
 }
 
-.job-row__meta,
+.job-row__facts > div {
+  align-items: baseline;
+  display: flex;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.job-row__facts dt,
+.job-row__id code {
+  color: var(--color-muted);
+  font-size: 0.8rem;
+  font-weight: normal;
+}
+
+.job-row__facts dt,
+.job-row__facts dd {
+  margin: 0;
+}
+
+.job-row__facts code {
+  background: none;
+  padding: 0;
+}
+
+.job-row__facts,
 .job-row__reason,
 .job-row__actions {
-  grid-column: 1 / -1;
+  grid-column: 2;
 }
 
 .job-row__reason {
-  font-size: var(--text-sm);
-  overflow-wrap: anywhere;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .job-row__actions {
@@ -873,6 +924,27 @@ a[data-confirm-action] {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);
+}
+
+@media (max-width: 40rem) {
+  .job-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .job-row__duration {
+    grid-column: 2;
+  }
+
+  .job-row__title {
+    grid-row: 2;
+  }
+
+  .job-row__title,
+  .job-row__facts,
+  .job-row__reason,
+  .job-row__actions {
+    grid-column: 1 / -1;
+  }
 }
 
 .status-badge {
