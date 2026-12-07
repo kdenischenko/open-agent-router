@@ -17,6 +17,7 @@ from agent_router.jobs import Vote
 
 _INSTRUCTIONS = "Which model tier is required to complete the task in `prompt`?"
 _KEEP_ALIVE = "30m"
+LOAD_TIMEOUT_S = 300.0  # a cold load without mmap takes tens of seconds on Windows with CUDA
 _CRITERIA = [
     "cheap: A simple, routine task for which a low-cost model is sufficient.",
     "standard: A task requiring ordinary reasoning, coding, or several steps.",
@@ -141,10 +142,8 @@ def _latency_ms(started: float, clock: Callable[[], float]) -> int:
     return int(round((clock() - started) * 1000))
 
 
-def _systemone_answer(
-    prompt: str, m: ClassifierModel, post: Callable[..., Any]
-) -> tuple[Tier | None, float | None, str | None]:
-    body = {
+def _systemone_body(prompt: str, m: ClassifierModel) -> dict[str, Any]:
+    return {
         "model": m.model,
         "keep_alive": _KEEP_ALIVE,
         "state": {"prompt": _prompt(prompt)},
@@ -156,6 +155,12 @@ def _systemone_answer(
             }
         },
     }
+
+
+def _systemone_answer(
+    prompt: str, m: ClassifierModel, post: Callable[..., Any]
+) -> tuple[Tier | None, float | None, str | None]:
+    body = _systemone_body(prompt, m)
     response = _post(m, post, f"{m.url.rstrip('/')}/v1/systemone", body)
     if response.status_code != 200:
         return None, None, f"http_{response.status_code}"
@@ -301,6 +306,22 @@ def _openai_answer(
     if from_logprobs is not None:
         confidence = from_logprobs
     return tier, float(confidence), None
+
+
+def load_model(m: ClassifierModel, post: Callable[..., Any] = post) -> None:
+    """Load a local Ollama model and keep it loaded, waiting as long as the load takes.
+
+    Ollama aborts a cold load when the client closes the connection, so a vote timeout shorter
+    than the load would leave the model unloaded forever. A chat model loads from a request
+    without a prompt; a decision model rejects `/api/generate` and an empty question set, so it
+    loads from a short tier question.
+    """
+    base = m.url.rstrip("/")
+    if m.kind == "systemone":
+        address, body = f"{base}/v1/systemone", _systemone_body("load", m)
+    else:
+        address, body = f"{base}/api/generate", {"model": m.model, "keep_alive": _KEEP_ALIVE}
+    post(address, json=body, timeout=LOAD_TIMEOUT_S)
 
 
 def classify_one(

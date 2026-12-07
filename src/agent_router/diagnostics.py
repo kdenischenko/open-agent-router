@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Literal
 
 from agent_router.cli_common import _route_harness
+from agent_router.clock import format_local
 from agent_router.config_model import Config, ConfigError, model_key
+from agent_router.health import HealthCheck
 from agent_router.registry import load_counter, load_usage_source
 
 
@@ -224,3 +227,61 @@ def doctor_findings(config: Config) -> list[DoctorFinding]:
         *sink_findings(config),
         *task_findings(config),
     ]
+
+
+def health_findings(checks: list[HealthCheck], config: Config) -> list[DoctorFinding]:
+    """One finding per runtime health check: ok is brief, warn and fail carry times and a hint."""
+    findings = []
+    for check in checks:
+        if check.status == "ok":
+            findings.append(DoctorFinding("info", f"Health {check.id}: ok, {check.reason}"))
+            continue
+        head = f"Health {check.id}: {check.status}, {check.reason}"
+        times = []
+        if check.since is not None:
+            times.append(f"since {format_local(check.since)}")
+        times.append(f"last ok {format_local(check.last_ok)}" if check.last_ok else "never ok")
+        findings.append(
+            DoctorFinding("warning", f"{head}; {', '.join(times)}", _health_hint(check, config))
+        )
+    return findings
+
+
+def _health_hint(check: HealthCheck, config: Config) -> str | None:
+    """What to look at for a failing check; None for a check or error kind without a known cause."""
+    kind, _, subject = check.id.partition(":")
+    hinter = _HEALTH_HINTERS.get(kind)
+    return None if hinter is None else hinter(check, subject, config)
+
+
+def _classifier_hint(check: HealthCheck, classifier_id: str, config: Config) -> str | None:
+    from agent_router.classifier_eval import is_local_ollama
+
+    kinds = check.details.get("error_kinds") or {}
+    if not kinds:
+        return None
+    dominant = next(iter(kinds))  # kinds are sorted by count, most common first
+    if dominant == "timeout":
+        hint = (
+            "the endpoint did not answer within the vote timeout_s; "
+            "raise timeout_s or check that the model answers in time"
+        )
+        model = next((m for m in config.classifier.effective_models if m.id == classifier_id), None)
+        if model is not None and is_local_ollama(model):
+            hint = (
+                "a cold model load can exceed the vote timeout_s, and Ollama aborts the load "
+                "when the client disconnects: look for 'aborting load' in "
+                "%LOCALAPPDATA%\\Ollama\\server.log, then warm the model or raise timeout_s"
+            )
+        return hint
+    if dominant == "unavailable":
+        return "check that the classifier endpoint is running and reachable"
+    if dominant == "no_api_key" or dominant.startswith("http_"):
+        return "check the api key variable and the url of the classifier endpoint"
+    return None
+
+
+# check id prefix (before the first colon) -> hint builder; add an entry for a new kind of check
+_HEALTH_HINTERS: dict[str, Callable[[HealthCheck, str, Config], str | None]] = {
+    "classifier": _classifier_hint,
+}

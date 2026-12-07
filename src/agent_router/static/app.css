@@ -166,6 +166,14 @@ nav a[aria-current="page"],
   font-weight: 600;
 }
 
+.health-link.hint {
+  border: 0;
+}
+
+.health-dot {
+  color: var(--color-ok);
+}
+
 /* Inline clusters (logout form, job action buttons) */
 
 .inline {
@@ -307,6 +315,44 @@ form.inline button {
   .panel {
     padding: var(--space-4);
   }
+}
+
+.classifier-panel {
+  display: grid;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+}
+
+.classifier-panel p {
+  margin: 0;
+}
+
+.bar {
+  background: var(--color-surface-2);
+  border-radius: var(--radius-1);
+  display: block;
+  height: 0.625rem;
+  width: 100%;
+}
+
+.bar__seg--danger {
+  fill: var(--color-danger);
+}
+
+.bar__seg--warn {
+  fill: var(--color-warn);
+}
+
+.bar__seg--info {
+  fill: var(--color-info);
+}
+
+.bar__seg--muted {
+  fill: var(--color-control-border);
+}
+
+.bar__seg--ok {
+  fill: var(--color-ok);
 }
 
 .grid,
@@ -491,6 +537,19 @@ dd {
   background: var(--color-info-bg);
   border-color: var(--color-info);
   color: var(--color-info);
+}
+
+.health-banner {
+  margin: var(--space-3) auto;
+  max-width: 72rem;
+}
+
+.health-banner summary {
+  cursor: pointer;
+}
+
+.health-banner .table-scroll {
+  margin-top: var(--space-2);
 }
 
 .refresh-status {

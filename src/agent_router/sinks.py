@@ -5,10 +5,14 @@ from __future__ import annotations
 import contextlib
 import json
 import threading
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+from datetime import datetime
 from pathlib import Path
-from typing import Protocol, TextIO
+from typing import Literal, Protocol, TextIO
 
 from agent_router import plugins
+from agent_router.clock import Clock
 from agent_router.config import Config, ConfigError, SinkSettings
 from agent_router.events import Event, EventBus
 from agent_router.sinks_webhook import open_webhook_sink
@@ -16,10 +20,85 @@ from agent_router.sinks_webhook import open_webhook_sink
 SINK_GROUP = "agent_router.sinks"
 
 
+SinkOutcome = Literal["delivered", "skipped", "failed"]
+
+
 class EventSink(Protocol):
-    def handle(self, event: Event) -> None: ...
+    def handle(self, event: Event) -> SinkOutcome | None:
+        """Deliver the event. None counts as delivered; "skipped" means the event is not for
+        this sink; "failed" is a delivery that did not reach its target without an exception.
+        """
+        ...
 
     def close(self) -> None: ...
+
+
+@dataclass(frozen=True)
+class SinkState:
+    """What the deliveries of one sink left behind; moments are UTC."""
+
+    delivered: int = 0
+    errors: int = 0
+    consecutive_errors: int = 0
+    last_error: str | None = None  # an exception type or "delivery_failed", never a message
+    last_error_at: datetime | None = None
+    last_ok_at: datetime | None = None
+    failing_since: datetime | None = None  # the first error of the current streak
+
+
+class SinkMonitor:
+    """Counts deliveries per sink with the last error and the last success."""
+
+    def __init__(self, clock: Clock) -> None:
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._states: dict[str, SinkState] = {}
+
+    def wrap(
+        self, name: str, handler: Callable[[Event], SinkOutcome | None]
+    ) -> Callable[[Event], None]:
+        """A handler that records the outcome of ``handler``; exceptions still propagate."""
+        with self._lock:
+            self._states.setdefault(name, SinkState())
+
+        def handle(event: Event) -> None:
+            try:
+                outcome = handler(event)
+            except Exception as exc:
+                self._record(name, type(exc).__name__)
+                raise
+            if outcome == "skipped":
+                return
+            self._record(name, "delivery_failed" if outcome == "failed" else None)
+
+        return handle
+
+    def _record(self, name: str, error: str | None) -> None:
+        now = self._clock.now()
+        with self._lock:
+            state = self._states.get(name, SinkState())
+            if error is None:
+                state = replace(
+                    state,
+                    delivered=state.delivered + 1,
+                    consecutive_errors=0,
+                    last_ok_at=now,
+                    failing_since=None,
+                )
+            else:
+                state = replace(
+                    state,
+                    errors=state.errors + 1,
+                    consecutive_errors=state.consecutive_errors + 1,
+                    last_error=error,
+                    last_error_at=now,
+                    failing_since=state.failing_since or now,
+                )
+            self._states[name] = state
+
+    def states(self) -> dict[str, SinkState]:
+        with self._lock:
+            return dict(self._states)
 
 
 class JsonlSink:
@@ -112,7 +191,9 @@ def open_sink(settings: SinkSettings, home: Path) -> EventSink:
         ) from exc
 
 
-def attach_sinks(bus: EventBus, config: Config, home: Path) -> list[EventSink]:
+def attach_sinks(
+    bus: EventBus, config: Config, home: Path, monitor: SinkMonitor | None = None
+) -> list[EventSink]:
     opened: list[EventSink] = []
     try:
         for settings in config.sinks:
@@ -123,5 +204,7 @@ def attach_sinks(bus: EventBus, config: Config, home: Path) -> list[EventSink]:
                 sink.close()
         raise
     for index, (settings, sink) in enumerate(zip(config.sinks, opened, strict=True)):
-        bus.subscribe(f"sink:{settings.type}:{index}", sink.handle, on_abandoned=sink.close)
+        name = f"sink:{settings.type}:{index}"
+        handler = sink.handle if monitor is None else monitor.wrap(name, sink.handle)
+        bus.subscribe(name, handler, on_abandoned=sink.close)
     return opened

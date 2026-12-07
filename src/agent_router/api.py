@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import json
+import sqlite3
 import threading
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
-from datetime import UTC, datetime, tzinfo
+from datetime import UTC, datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -28,7 +30,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.routing import Route
 from starlette.staticfiles import StaticFiles
 
-from agent_router import __version__, mcp_server
+from agent_router import __version__, health, mcp_server
 from agent_router.auth import Role, Tokens, host_allowed, role_for
 from agent_router.clock import Clock, to_utc
 from agent_router.collectors.claude_statusline import (
@@ -54,7 +56,7 @@ from agent_router.ledger import window_state
 from agent_router.periods import parse_span
 from agent_router.registry import Counter, load_counter
 from agent_router.service import Gateway, decision_json, worker_loop
-from agent_router.sinks import EventSink, attach_sinks
+from agent_router.sinks import EventSink, SinkMonitor, attach_sinks
 from agent_router.store import Observation, Store
 from agent_router.usage_reader import UnknownPoolError, UsageReader
 
@@ -594,6 +596,38 @@ class Background:
         self._threads.clear()
 
 
+HEALTH_PUBLISHED_KEY = "health_published"  # statuses announced by health.changed
+
+
+def _load_published(gateway: Gateway) -> dict[str, str]:
+    """Statuses announced before a restart; a missing or damaged record starts afresh."""
+    try:
+        found = json.loads(gateway.settings.get(HEALTH_PUBLISHED_KEY) or "{}")
+    except (ValueError, sqlite3.Error):
+        return {}
+    if not isinstance(found, dict):
+        return {}
+    return {str(key): str(value) for key, value in found.items()}
+
+
+def collect_health(gateway: Gateway) -> list[health.HealthCheck]:
+    """Health checks from the inputs the gateway has now."""
+    usage = {
+        pool["id"]: pool["usage"]
+        for pool in gateway.snapshot_view()["pools"]
+        if pool.get("usage") is not None
+    }
+    return health.collect(
+        gateway.jobs,
+        gateway.clock.now(),
+        gateway.config.health,
+        usage=usage,
+        # auto mode promises reads on the interval; two missed intervals are stale
+        usage_stale_after=timedelta(seconds=2 * gateway.config.usage.interval_s),
+        sinks=None if gateway.sink_monitor is None else gateway.sink_monitor.states(),
+    )
+
+
 def api_router(gateway: Gateway) -> APIRouter:
     router = APIRouter(prefix="/api/v1")
     client = Depends(require(gateway, "client"))
@@ -654,6 +688,10 @@ def api_router(gateway: Gateway) -> APIRouter:
             reviewed_route = reviewed.route
         decision = gateway.advise(tier, caller, mode, reviewed_route)  # type: ignore[arg-type]
         return decision_json(tier, decision, mode)  # type: ignore[arg-type]
+
+    @router.get("/health")
+    def get_health(role: Role = client) -> dict[str, Any]:
+        return health.health_json(collect_health(gateway))
 
     @router.get("/events/stats")
     def get_event_stats(role: Role = client) -> dict[str, Any]:
@@ -813,6 +851,8 @@ def create_app(
     gateway.after_calibration.append(hook)
     usage_reader = UsageReader(config, gateway, clock, bus)
     gateway.usage_reader = usage_reader
+    sink_monitor = SinkMonitor(clock)
+    gateway.sink_monitor = sink_monitor
     if dispatcher is not None:
         bus.subscribe("waiters", gateway.waiters.notify)
 
@@ -833,6 +873,25 @@ def create_app(
             if stop.wait(tick):
                 return
 
+    def health_loop(stop: threading.Event) -> None:
+        tracker = health.HealthTracker(_load_published(gateway))
+        while True:
+            try:
+                found = collect_health(gateway)
+                gateway.last_health = found
+                checks = [*found, health.monitor_check(None)]
+            except Exception as exc:  # the failure becomes a check of its own and is announced
+                gateway.last_health = None
+                checks = [health.monitor_check(exc)]
+            with contextlib.suppress(Exception):  # the bus may already be closed on shutdown
+                events = tracker.update(checks)
+                for event in events:
+                    bus.publish("health.changed", event)
+                if events:
+                    gateway.settings.set(HEALTH_PUBLISHED_KEY, json.dumps(tracker.published()))
+            if stop.wait(config.health.interval_s):
+                return
+
     threads = Background()
     sinks: list[EventSink] = []
     mcp_sessions = None
@@ -842,8 +901,9 @@ def create_app(
         gateway.waiters.bind(asyncio.get_running_loop())
         try:  # startup also happens inside: resources are released if boot fails
             if background:
-                sinks.extend(attach_sinks(bus, config, gateway.home))
+                sinks.extend(attach_sinks(bus, config, gateway.home, sink_monitor))
                 threads.start("counter-sampler", loop)
+                threads.start("health-monitor", health_loop)
                 if usage_reader.has_sources:
                     threads.start("usage-reader", usage_loop)
                 if dispatcher is not None:
@@ -908,7 +968,16 @@ def create_app(
 
     @app.get("/healthz")
     def healthz() -> dict[str, Any]:
-        return {"status": "ok", "version": __version__}
+        # "status" says the process answers; failing checks are counted, not described,
+        # because this endpoint needs no token
+        checks = gateway.last_health
+        if checks is None:  # no background monitor, or its last run failed
+            try:
+                checks = collect_health(gateway)
+            except Exception:  # liveness must answer even when the store does not
+                checks = None
+        failing = None if checks is None else sum(1 for c in checks if c.status == "fail")
+        return {"status": "ok", "version": __version__, "checks_failing": failing}
 
     app.include_router(api_router(gateway))
     # Local import breaks the cycle: web uses the model and calibration function from api.

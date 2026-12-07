@@ -377,7 +377,9 @@ an unavailable classifier never stops the gateway. In shadow mode the caller's h
 default decides, and agreement is measured from stored votes.
 
 Votes run through a single priority queue (primary model first; a bounded backlog drops
-secondary votes under load). `classifier eval` replays past job prompts through selected models
+secondary votes under load). A vote timeout of a local Ollama model starts one background load
+of that model (up to 300 s), because Ollama aborts a cold load when the vote request gives up.
+`classifier eval` replays past job prompts through selected models
 offline: it unloads live local Ollama models from VRAM and marks the votes `offline`; live
 voting resumes afterwards. `classifier report` computes, per classifier and split by
 live/offline: accuracy against ground truth (manual `should_tier` ratings, then caller tiers of
@@ -525,19 +527,63 @@ raising, so a dead endpoint never blocks the bus.
 The published event types: `job.<status>` for each job status, `attempt.exited`, `job.rated`,
 `classifier.voted`, `pool.blocked`, `pool.unblocked`, `spend.recorded`, `observation.added`,
 `observation.updated`, `counter.sampled`, `usage.read`, `usage.read_failed` and
-`usage.fields_missing`. Job events carry the job id in `job`; `job.rated` and
+`usage.fields_missing`, `health.changed`. Job events carry the job id in `job`; `job.rated` and
 `classifier.voted` carry it in both `job` and `job_id`, and the webhook sink reads either.
+
+`health.changed` is published by a background thread that evaluates the health checks every
+`[health].interval_s` and reports each check whose status differs from the last one it published:
+`check` (the check id), `status`, `previous`, `reason`, `since` and `last_ok` (ISO times or null).
+The published statuses are kept in the store, and the first evaluation after a start compares
+with them: a problem announced before a restart is followed by its recovery, and a check without a
+published status is announced only when it is not ok, so a healthy first start is silent. A check
+that disappears is not reported. When the checks cannot be computed at all, the
+thread reports its own check `health` as `fail` (the reason names only the exception type) and
+reports it again when the checks recover. The webhook text format renders it as one line
+that names the check, the new and the previous status and the reason.
 
 HTTP API under `/api/v1` (token in `Authorization: Bearer`; the admin token satisfies client
 routes; only `127.0.0.1`/`localhost` Host headers are accepted):
 
 - Client: `GET /snapshot`, `POST /signals/claude-statusline`, `GET /advice`, `GET /events/stats`,
-  job operations — `POST /jobs`, `GET /jobs`, `GET /jobs/{id}`, `GET /jobs/{id}/wait`
-  (long-poll, capped), `GET /jobs/{id}/progress` (live attempt state), `POST /jobs/{id}/cancel`,
-  `POST /jobs/{id}/rating`.
+  `GET /health` (see below), job operations — `POST /jobs`, `GET /jobs`, `GET /jobs/{id}`,
+  `GET /jobs/{id}/wait` (long-poll, capped), `GET /jobs/{id}/progress` (live attempt state),
+  `POST /jobs/{id}/cancel`, `POST /jobs/{id}/rating`.
 - Admin: `POST /observations` (calibration), `POST /jobs/{id}/approve`, `POST /jobs/{id}/deny`,
   `POST /pools/{id}/unblock`.
-- `GET /healthz` is unauthenticated.
+- `GET /healthz` is unauthenticated. Its `status` only says that the process answers;
+  `checks_failing` counts the health checks in `fail`, without describing them. It reads the
+  background monitor's last result, so it costs no store query; without that result it computes
+  the checks, and when they cannot be computed `checks_failing` is null while `status` stays `ok`.
+
+Health checks are computed on request from data the gateway already records. `GET /health` returns
+the worst status (`ok`, `warn` or `fail`) and the checks; each has an `id`, a `status`, a `reason` a
+person can act on, `since` (when the current problem started, as far as the gateway recorded it —
+see each check), `last_ok` (the last success within 30 days) and `details`. The classifier check
+(`classifier:<id>`, one per classifier with live votes) looks at the last `[health].window_h` hours
+(24): it fails when every vote failed, warns when at least `warn_rate` (20%) failed and stays ok
+with fewer than `min_votes` (5) votes unless every one of them failed, which warns; `since` is the
+first failed vote in the window; `details` counts the errors by kind (`timeout`, `unavailable`,
+`http_<code>`, `bad_answer`, `no_api_key`). Other checks:
+
+- `usage:<pool>` — one per pool whose usage source is read automatically. It fails when the last
+  read failed and nothing succeeded for two read intervals (or ever), or when no read succeeded
+  for that long without an error; it warns on a failed last read with fresh data, a response
+  format that may have changed, or fields the source stopped reporting. The reason names the
+  source and the last error; `since` is the last successful read. A first read that is still
+  running after a start is pending, not a failure, until it fails or outlasts two intervals.
+- `sink:<type>:<index>` — one per configured event sink, from the deliveries the gateway recorded: a
+  failed latest delivery warns, three in a row fail; `since` is the first failure of the current
+  streak. `details` carry the counts and the last error (an exception type or `delivery_failed`,
+  never a message).
+- `queue` — warns when the oldest job in `queued` was created more than 30 minutes ago; the reason
+  names the job and its wait, and `since` is its creation. Jobs awaiting approval are not counted.
+
+The MCP `status` tool adds the checks that are not ok to the snapshot.
+
+The dashboard renders the same checks (the monitor's last result, or a fresh computation when it
+has none; a failing computation leaves the pages without the health parts): a header link, a
+banner on every full page while a check is not ok, and the classifier block of the Jobs page,
+which refreshes with the job list.
 
 Request bodies are limited before parsing, since the token is checked only after the body is read:
 under `/api/` the limit is room for the longest accepted prompt (`tasks.max_prompt_chars` × 12 bytes,

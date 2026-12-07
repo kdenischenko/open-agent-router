@@ -9,7 +9,7 @@ import os
 import time
 import urllib.request
 from collections.abc import Callable, Mapping
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from agent_router.config import ConfigError
@@ -55,15 +55,15 @@ class WebhookSink:
             _NoRedirectHandler(), urllib.request.ProxyHandler({})
         )
 
-    def handle(self, event: Event) -> None:
+    def handle(self, event: Event) -> Literal["delivered", "skipped", "failed"]:
         if self.events is not None and event.type not in self.events:
-            return
+            return "skipped"
         try:
             body, headers = self._encode(event)
         except Exception:
             self.failures += 1
             logger.warning("webhook event could not be encoded: %s", event.type)
-            return
+            return "failed"
 
         attempts = max(0, self.retries) + 1
         for attempt in range(attempts):
@@ -73,7 +73,7 @@ class WebhookSink:
                 )
                 with self._opener.open(request, timeout=self.timeout_s) as response:
                     if 200 <= response.status < 300:
-                        return
+                        return "delivered"
             except Exception:
                 pass
             if attempt + 1 < attempts:
@@ -81,6 +81,7 @@ class WebhookSink:
 
         self.failures += 1
         logger.warning("webhook delivery failed for %s after %d attempts", event.type, attempts)
+        return "failed"
 
     def _encode(self, event: Event) -> tuple[bytes, dict[str, str]]:
         link = self._job_link(event)
@@ -102,7 +103,15 @@ class WebhookSink:
         route = _one_line(data.get("route"))
         pool = _one_line(data.get("pool"))
         error_code = _one_line(data.get("error_code"))
-        if job is not None:
+        if event.type == "health.changed" and data.get("check") is not None:
+            parts = [
+                f"health {_one_line(data['check'])} {_one_line(data.get('status'))}"
+                f" (was {_one_line(data.get('previous'))})"
+            ]
+            reason = _one_line(data.get("reason"))
+            if reason is not None:
+                parts.append(f"- {reason}")
+        elif job is not None:
             parts = [f"job {job} {action}"]
         elif pool is not None:
             parts = [f"pool {pool} {action}"]

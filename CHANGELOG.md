@@ -11,6 +11,20 @@ All notable changes are documented here. The format follows
 - `server.auto_update` (default `false`): before it starts, `serve` installs the latest PyPI
   release over a `uv tool install` and starts again on it. `agent-router self-update` does the
   same once.
+- Health checks built from what the gateway already records, each `ok`, `warn` or `fail` with a
+  reason, the start of the problem and the last success: per classifier (errors by kind over a
+  window), per usage source, per event sink (deliveries), the job queue (a job queued too long)
+  and the monitor itself. `GET /api/v1/health` returns them, `/healthz` adds `checks_failing`,
+  and the MCP `status` tool adds the checks that are not ok.
+- A `health.changed` event whenever a check changes status, recovery included, also across
+  restarts; the webhook text format renders it as one line.
+- A `[health]` section sets the classifier window, the minimum number of votes, the warning
+  error rate and how often the background monitor runs.
+- `agent-router doctor` prints the runtime health checks with hints, such as a cold Ollama model
+  load that outlasts the vote timeout.
+- The dashboard shows the health checks: a link in the header with the number of failing and
+  warning checks, a banner with the details on every page while a check is not ok, and on the
+  Jobs page the classifier's error rate by kind and its last successful vote.
 - `docs/MCP.md` describes connecting Kimi Code to the `/mcp` HTTP endpoint.
 - Each pace window carries a `forecast`: the used share at the reset if the period's average
   spend rate holds. `status` returns it with the period length `length_s`, `agent-router status`

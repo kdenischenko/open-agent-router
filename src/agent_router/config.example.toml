@@ -7,6 +7,12 @@ mcp_http = true
 # before start, serve installs the latest PyPI release over a uv tool install and restarts
 auto_update = false
 
+# [health]
+# window_h = 24      # hours of classifier votes a health check looks at
+# min_votes = 5      # fewer votes in the window are too few to judge
+# warn_rate = 0.2    # share of failed votes that turns a check to warn; all failed is fail
+# interval_s = 60    # how often checks are re-evaluated to publish health.changed events
+
 # [usage]
 # mode = "auto"    # "auto" reads usage sources; "manual" is calibration only
 # interval = "1h"  # how often usage sources are read

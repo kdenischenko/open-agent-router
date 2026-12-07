@@ -240,6 +240,16 @@ class ClassifierSettings:
 
 
 @dataclass(frozen=True)
+class HealthSettings:
+    """Thresholds of the health checks and how often they are re-evaluated in the background."""
+
+    window_h: float = 24.0
+    min_votes: int = 5
+    warn_rate: float = 0.2
+    interval_s: int = 60
+
+
+@dataclass(frozen=True)
 class StorageSettings:
     backend: str = "sqlite"
     retention_days: int | None = None
@@ -304,6 +314,7 @@ class Config:
     mcp_http: bool = True
     auto_update: bool = False
     usage: UsageSettings = field(default_factory=UsageSettings)
+    health: HealthSettings = field(default_factory=HealthSettings)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "pools", tuple(self.pools))
