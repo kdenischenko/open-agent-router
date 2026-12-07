@@ -1016,3 +1016,22 @@ def test_status_prints_the_period_of_a_window(
 
     assert result.exit_code == 0, result.output
     assert "; period: 31 d; reset: unknown;" in result.output
+
+
+def test_health_endpoint_reports_a_usage_pool_that_stops_being_read(
+    api_client, tokens, clock
+) -> None:
+    client, app, _ = api_client
+    headers = bearer(tokens.client)
+    client.post("/api/v1/usage/refresh", json={}, headers=bearer(tokens.admin))
+
+    checks = {c["id"]: c for c in client.get("/api/v1/health", headers=headers).json()["checks"]}
+    assert checks["usage:auto-pool"]["status"] == "ok"
+    assert "usage:manual-pool" not in checks
+
+    clock.advance(timedelta(minutes=11))  # past two 5m intervals without a read
+    body = client.get("/api/v1/health", headers=headers).json()
+    check = next(c for c in body["checks"] if c["id"] == "usage:auto-pool")
+    assert check["status"] == "fail"
+    assert check["reason"].endswith("no successful read for 11 min")
+    assert body["status"] == "fail"

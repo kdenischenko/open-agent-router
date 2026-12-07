@@ -15,10 +15,11 @@ from starlette.datastructures import FormData
 from starlette.responses import HTMLResponse, PlainTextResponse, Response
 from starlette.templating import Jinja2Templates
 
-from agent_router import __version__, api, route_report
+from agent_router import __version__, api, health, route_report
 from agent_router.clock import format_age, format_local
 from agent_router.config import TIERS
 from agent_router.diagnostics import doctor_findings
+from agent_router.health import HealthCheck
 from agent_router.jobs import MODES, STATUSES, TERMINAL, Attempt, Job
 from agent_router.periods import parse_moment
 from agent_router.projects import job_project
@@ -53,6 +54,38 @@ STATUS_KIND = {
 TIER_TITLES = {"cheap": "Economy", "standard": "Standard", "strong": "Strong"}
 LIMIT_STALE_AFTER_S = 6 * 3600
 USAGE_MESSAGE_MAX_CHARS = 300  # the flash after a limits refresh, carried in the query
+HEALTH_SEVERITY = health.SEVERITY
+CLASSIFIER_SEGMENT_KINDS = {
+    "timeout": "danger",
+    "unavailable": "warn",
+    "ok": "ok",
+}
+
+
+def _health_summary(checks: list[HealthCheck] | None) -> dict | None:
+    if checks is None:
+        return None
+    problems = sorted(
+        (check for check in checks if check.status != "ok"),
+        key=lambda check: (
+            -HEALTH_SEVERITY[check.status],
+            check.since is None,
+            check.since.timestamp() if check.since is not None else 0,
+        ),
+    )
+    status = health.overall(checks)
+    return {
+        "status": status,
+        "fail": sum(check.status == "fail" for check in checks),
+        "warn": sum(check.status == "warn" for check in checks),
+        "problems": problems,
+    }
+
+
+def _classifier_segment_kind(error: str) -> str:
+    if error.startswith("http_"):
+        return "info"
+    return CLASSIFIER_SEGMENT_KINDS.get(error, "muted")
 
 
 def _countdown(moment: str, now: datetime) -> str:
@@ -115,6 +148,62 @@ def web_router(deps: Gateway) -> APIRouter:
             return None
         return len(deps.dispatcher.jobs.list("awaiting_approval", 100))
 
+    def page_health() -> list[HealthCheck] | None:
+        checks = deps.last_health
+        if checks is not None:
+            return checks
+        try:
+            return api.collect_health(deps)
+        except Exception:  # a page must render even when the store does not answer
+            return None
+
+    def classifier_context(health_checks: list[HealthCheck] | None, now: datetime) -> dict:
+        matched, compared = (0, 0) if deps.jobs is None else deps.jobs.classifier_agreement()
+        found = max(
+            (check for check in health_checks or [] if check.id.startswith("classifier:")),
+            key=lambda check: HEALTH_SEVERITY[check.status],
+            default=None,
+        )
+        details = {} if found is None else found.details
+        votes = details.get("votes", 0)
+        errors = details.get("errors", 0)
+        error_kinds = details.get("error_kinds", {})
+        counts = [*error_kinds.items(), ("ok", votes - errors)]
+        segments = []
+        start = 0.0
+        for error, count in counts:
+            width = 100 * count / votes if votes else 0.0
+            segments.append(
+                {
+                    "kind": _classifier_segment_kind(error),
+                    "start": f"{start:.2f}",
+                    "width": f"{width:.2f}",
+                }
+            )
+            start += width
+        return {
+            "matched": matched,
+            "compared": compared,
+            "percent": round(100 * matched / compared) if compared else 0,
+            "model": None if found is None else details.get("model"),
+            "votes": votes,
+            "errors": errors,
+            "error_kinds": error_kinds,
+            "last_ok": None if found is None else found.last_ok,
+            "status": None if found is None else found.status,
+            "window": f"{deps.config.health.window_h:g} h",
+            "ok": votes - errors,
+            "error_percent": f"{100 * errors / votes:.1f}" if votes else "0.0",
+            "failed_percent": round(100 * errors / votes) if votes else 0,
+            "last_ok_age": (
+                None
+                if found is None or found.last_ok is None
+                else format_age((now - found.last_ok).total_seconds())
+            ),
+            "segments": segments,
+            "legend": ", ".join(f"{error} {count}" for error, count in error_kinds.items()),
+        }
+
     def render_page(
         request: Request,
         template: str,
@@ -134,6 +223,11 @@ def web_router(deps: Gateway) -> APIRouter:
             context["awaiting_display"] = (
                 None if count is None else "99+" if count > 99 else str(count)
             )
+        if sid is not None and nav is not None:
+            if "health" not in context:
+                context["health"] = _health_summary(page_health())
+            context.setdefault("now", deps.clock.now())
+            context.setdefault("local", local)
         return TEMPLATES.TemplateResponse(request, template, context, status_code=status_code)
 
     def message_page(
@@ -323,14 +417,11 @@ def web_router(deps: Gateway) -> APIRouter:
         *,
         fragment: bool = False,
     ) -> HTMLResponse:
+        now = deps.clock.now()
+        health_checks = page_health()
         classifier = None
         if deps.config.classifier.kind != "none":
-            matched, compared = (0, 0) if deps.jobs is None else deps.jobs.classifier_agreement()
-            classifier = {
-                "matched": matched,
-                "compared": compared,
-                "percent": round(100 * matched / compared) if compared else 0,
-            }
+            classifier = classifier_context(health_checks, now)
         context = {
             "title": "Jobs",
             "jobs": [] if listing is None else listing["jobs"],
@@ -338,6 +429,8 @@ def web_router(deps: Gateway) -> APIRouter:
             "filters": {} if listing is None else listing["filters"],
             "tasks_disabled": listing is None,
             "classifier": classifier,
+            "health": _health_summary(health_checks),
+            "now": now,
             "statuses": STATUSES,
             "routes": [item.id for item in deps.config.routes],
             "callers": sorted(deps.config.callers),

@@ -918,3 +918,37 @@ def test_auto_mode_without_source_is_valid(tmp_path: Path, config_module) -> Non
 def test_default_template_usage_is_commented_out(default_config) -> None:
     assert (default_config.usage.mode, default_config.usage.interval_s) == ("auto", 3600)
     assert all(pool.usage == PoolUsage() for pool in default_config.pools)
+
+
+def _health_text(body: str) -> str:
+    return VALID_CONFIG + "\n[health]\n" + body
+
+
+def test_health_defaults(tmp_path: Path, config_module) -> None:
+    config = load_text(tmp_path, config_module, VALID_CONFIG)
+    assert config.health == config_module.HealthSettings(24.0, 5, 0.2, 60)
+
+
+def test_health_table_parses(tmp_path: Path, config_module) -> None:
+    body = "window_h = 0.5\nmin_votes = 3\nwarn_rate = 1\ninterval_s = 10\n"
+    config = load_text(tmp_path, config_module, _health_text(body))
+    assert config.health == config_module.HealthSettings(0.5, 3, 1.0, 10)
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        ("window_h = 0\n", "health.window_h: must be positive"),
+        ('window_h = "day"\n', "health.window_h: expected a number"),
+        ("min_votes = 0\n", "health.min_votes: must be at least 1"),
+        ("min_votes = 2.5\n", "health.min_votes: expected an integer"),
+        ("warn_rate = 0\n", "health.warn_rate: must be above 0 and at most 1"),
+        ("warn_rate = 1.5\n", "health.warn_rate: must be above 0 and at most 1"),
+        ("interval_s = 0\n", "health.interval_s: must be at least 1"),
+        ("every = 5\n", "health.every: unknown key"),
+    ],
+)
+def test_health_bad_values_are_rejected(
+    tmp_path: Path, config_module, body: str, message: str
+) -> None:
+    assert message in error_messages(tmp_path, config_module, _health_text(body))

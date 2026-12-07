@@ -471,6 +471,8 @@ def test_tool_maps_to_api(name: str, arguments: dict, call: tuple) -> None:
     gateway = FakeGateway()
     if name == "list_jobs":
         gateway.answer = {"jobs": []}
+    if name == "status":  # the snapshot and the health answer share one canned reply
+        gateway.answer = {"status": "ok", "checks": []}
 
     _payload(_call(gateway, name, arguments))
 
@@ -480,6 +482,44 @@ def test_tool_maps_to_api(name: str, arguments: dict, call: tuple) -> None:
         assert not params
     else:
         assert {key: value for key, value in params.items() if value is not None} == call[2]
+
+
+def test_status_adds_checks_that_are_not_ok() -> None:
+    gateway = FakeGateway()
+    answers = {
+        "/api/v1/snapshot": {"pools": []},
+        "/api/v1/health": {
+            "status": "fail",
+            "checks": [
+                {"id": "classifier:lfm3", "status": "fail", "reason": "all failed"},
+                {"id": "classifier:tev1", "status": "ok", "reason": "fine"},
+            ],
+        },
+    }
+    gateway.get = lambda path, **params: answers[path]  # type: ignore[method-assign]
+
+    payload = _payload(_call(gateway, "status", {}))
+
+    assert payload == {
+        "pools": [],
+        "health": {
+            "status": "fail",
+            "checks": [{"id": "classifier:lfm3", "status": "fail", "reason": "all failed"}],
+        },
+    }
+
+
+def test_status_without_health_endpoint_returns_the_snapshot() -> None:
+    gateway = FakeGateway()
+
+    def get(path: str, **params: Any) -> dict:
+        if path == "/api/v1/health":
+            raise GatewayError(404, "not_found", "not found")
+        return {"pools": []}
+
+    gateway.get = get  # type: ignore[method-assign]
+
+    assert _payload(_call(gateway, "status", {})) == {"pools": []}
 
 
 def test_rate_job_posts_the_rating() -> None:

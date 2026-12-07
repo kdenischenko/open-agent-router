@@ -20,6 +20,13 @@
       {% if awaiting_count|default(none) is not none and awaiting_count > 0 %}
       <a href="/jobs" class="approval-badge">{{ awaiting_display }} awaiting approval</a>
       {% endif %}
+      {% if health %}
+      {% if health.status == 'ok' %}
+      <a class="health-link hint" href="/api/v1/health"><span class="health-dot" aria-hidden="true">●</span> all ok</a>
+      {% else %}
+      <a class="health-link status-badge status-badge--{{ 'danger' if health.status == 'fail' else 'warn' }}" href="/api/v1/health">Health: {% if health.fail %}{{ health.fail }} fail{% endif %}{% if health.fail and health.warn %} · {% endif %}{% if health.warn %}{{ health.warn }} warn{% endif %}</a>
+      {% endif %}
+      {% endif %}
       <form method="post" action="/logout" class="inline">
         <input type="hidden" name="csrf" value="{{ csrf }}">
         <button type="submit">Log out</button>
@@ -27,6 +34,39 @@
     </nav>
     {% endif %}
   </header>
+  {% if health and health.problems %}
+  <details class="flash flash--{{ 'danger' if health.status == 'fail' else 'warn' }} health-banner"{% if health.status == 'fail' %} role="alert"{% endif %} open>
+    <summary><code>{{ health.problems[0].id }}</code> {{ health.problems[0].reason }}{% if health.problems|length > 1 %} (+{{ health.problems|length - 1 }} more){% endif %}</summary>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Status</th><th>Check</th><th>Reason</th><th>Since</th><th>Last ok</th></tr>
+        </thead>
+        <tbody>
+          {% for problem in health.problems %}
+          <tr>
+            <td><span class="status-badge status-badge--{{ 'danger' if problem.status == 'fail' else 'warn' }}">{{ problem.status }}</span></td>
+            <td><code>{{ problem.id }}</code></td>
+            <td>{{ problem.reason }}</td>
+            {% if problem.since %}
+            <td><time datetime="{{ problem.since.isoformat() }}">{{ local(problem.since) }} ({{ (now - problem.since).total_seconds()|age }})</time></td>
+            {% else %}
+            <td>—</td>
+            {% endif %}
+            <td>
+              {% if problem.last_ok %}
+              <time datetime="{{ problem.last_ok.isoformat() }}">{{ local(problem.last_ok) }} ({{ (now - problem.last_ok).total_seconds()|age }})</time>
+              {% else %}
+              never
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </details>
+  {% endif %}
   <main>
     <h1>{{ title }}</h1>
     {% block content %}{% endblock %}

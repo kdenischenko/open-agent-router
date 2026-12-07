@@ -1811,3 +1811,151 @@ def test_store_rejects_a_second_job_with_the_same_caller_and_request_id(rig) -> 
 
 def test_job_request_has_no_request_id_by_default(tmp_path) -> None:
     assert JobRequest("p", tmp_path).request_id is None
+
+
+# --- health ------------------------------------------------------------------------
+
+
+def add_votes(rig: Rig, api, error: str | None, count: int, classifier_id: str = "lfm3") -> None:
+    from agent_router.jobs import Vote
+
+    job_id = submit_body(api, rig).json()["job_id"]
+    now = rig.dispatcher.clock.now()
+    for _ in range(count):
+        vote = Vote(
+            classifier_id, f"{classifier_id}-model", None if error else "cheap", None, 9, error
+        )
+        rig.jobs.add_vote(job_id, vote, now)
+
+
+def test_health_reports_a_classifier_whose_votes_all_fail(api, rig) -> None:
+    add_votes(rig, api, "timeout", 5)
+
+    response = api.get("/api/v1/health", headers=cl(rig))
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["status"] == "fail"
+    [check] = [item for item in body["checks"] if item["id"].startswith("classifier:")]
+    assert check["id"] == "classifier:lfm3"
+    assert check["status"] == "fail"
+    assert check["reason"] == "all 5 votes failed in the last 24 h: timeout 5"
+    assert check["since"] is not None
+    assert check["last_ok"] is None
+    assert check["details"]["error_kinds"] == {"timeout": 5}
+
+
+def test_health_is_ok_without_votes(api, rig) -> None:
+    response = api.get("/api/v1/health", headers=cl(rig))
+
+    body = response.json()
+    assert body["status"] == "ok"
+    assert [check["id"] for check in body["checks"]] == ["queue"]
+
+
+def test_health_requires_a_token(api, rig) -> None:
+    assert api.get("/api/v1/health").status_code == 401
+
+
+def test_healthz_counts_failing_checks(api, rig) -> None:
+    add_votes(rig, api, "timeout", 5)
+    add_votes(rig, api, None, 5, classifier_id="tev1")
+
+    body = api.get("/healthz").json()
+
+    assert body["status"] == "ok"
+    assert body["checks_failing"] == 1
+
+
+def test_health_endpoints_use_the_health_settings(api, rig) -> None:
+    from agent_router.config_model import HealthSettings
+
+    add_votes(rig, api, "timeout", 5)
+    gateway = rig.app.state.gateway
+    gateway.config = replace(gateway.config, health=HealthSettings(min_votes=6))
+
+    # with too few votes to fail, failing every one of them only warns
+    assert api.get("/api/v1/health", headers=cl(rig)).json()["status"] == "warn"
+    assert api.get("/healthz").json()["checks_failing"] == 0
+
+
+@requires_git
+def test_background_publishes_health_changed_for_a_failing_check(make_rig) -> None:
+    from agent_router.jobs import Vote
+
+    rig = make_rig(background=True)
+    job = rig.dispatcher.submit(rig_request(rig))
+    now = rig.dispatcher.clock.now()
+    for _ in range(5):
+        rig.jobs.add_vote(job.id, Vote("lfm3", "lfm3-model", None, None, 9, "timeout"), now)
+    events = []
+    rig.bus.subscribe("health-test", events.append)
+
+    with TestClient(rig.app, base_url=BASE_URL):
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and not any(e.type == "health.changed" for e in events):
+            time.sleep(0.05)
+
+    changed = [event for event in events if event.type == "health.changed"]
+    assert len(changed) == 1
+    assert changed[0].data["check"] == "classifier:lfm3"
+    assert (changed[0].data["status"], changed[0].data["previous"]) == ("fail", "ok")
+
+
+def test_background_announces_that_health_checks_cannot_be_computed(make_rig, monkeypatch) -> None:
+    def broken(gateway):
+        raise RuntimeError("store is gone")
+
+    monkeypatch.setattr(api_module, "collect_health", broken)
+    rig = make_rig(background=True)
+    events = []
+    rig.bus.subscribe("health-test", events.append)
+
+    with TestClient(rig.app, base_url=BASE_URL):
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and not any(e.type == "health.changed" for e in events):
+            time.sleep(0.05)
+
+    [changed] = [event for event in events if event.type == "health.changed"]
+    assert changed.data["check"] == "health"
+    assert changed.data["status"] == "fail"
+    assert "store is gone" not in changed.data["reason"]
+
+
+def test_healthz_answers_when_health_checks_fail(api, rig, monkeypatch) -> None:
+    def broken(gateway):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(api_module, "collect_health", broken)
+
+    response = api.get("/healthz")
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "ok"
+    assert response.json()["checks_failing"] is None
+
+
+@requires_git
+def test_background_announces_recovery_of_a_check_published_before_a_restart(make_rig) -> None:
+    import json as json_module
+
+    from agent_router.settings_store import SqliteSettings
+
+    rig = make_rig(background=True)
+    SqliteSettings(rig.store).set("health_published", json_module.dumps({"queue": "fail"}))
+    events = []
+    rig.bus.subscribe("health-test", events.append)
+
+    with TestClient(rig.app, base_url=BASE_URL):
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and not any(e.type == "health.changed" for e in events):
+            time.sleep(0.05)
+        saved = SqliteSettings(rig.store).get("health_published")
+
+    [changed] = [event for event in events if event.type == "health.changed"]
+    assert (changed.data["check"], changed.data["previous"], changed.data["status"]) == (
+        "queue",
+        "fail",
+        "ok",
+    )
+    assert json_module.loads(saved or "{}")["queue"] == "ok"

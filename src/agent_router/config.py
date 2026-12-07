@@ -23,6 +23,7 @@ from agent_router.config_model import (
     ClassifierSettings,
     Config,
     ConfigError,
+    HealthSettings,
     Mode,
     ModelSettings,
     Pool,
@@ -717,6 +718,7 @@ _ROOT_KEYS = frozenset(
         "server",
         "upstreams",
         "usage",
+        "health",
     }
 )
 _SERVER_KEYS = frozenset(
@@ -748,6 +750,32 @@ def _parse_usage(value: Any, errors: list[str]) -> UsageSettings:
     return UsageSettings(mode=mode, interval_s=interval_s, present=value is not None)
 
 
+_HEALTH_KEYS = frozenset({"window_h", "min_votes", "warn_rate", "interval_s"})
+
+
+def _parse_health(value: Any, errors: list[str]) -> HealthSettings:
+    raw = _table(value, "health", errors)
+    _check_keys(raw, _HEALTH_KEYS, "health", errors)
+    defaults = HealthSettings()
+    window_h = _number(raw.get("window_h", defaults.window_h), "health.window_h", errors, 24.0)
+    min_votes = _integer(raw.get("min_votes", defaults.min_votes), "health.min_votes", errors, 5)
+    warn_rate = _number(raw.get("warn_rate", defaults.warn_rate), "health.warn_rate", errors, 0.2)
+    interval_s = _integer(
+        raw.get("interval_s", defaults.interval_s), "health.interval_s", errors, 60
+    )
+    if window_h <= 0:
+        errors.append("health.window_h: must be positive")
+    if min_votes < 1:
+        errors.append("health.min_votes: must be at least 1")
+    if not 0 < warn_rate <= 1:
+        errors.append("health.warn_rate: must be above 0 and at most 1")
+    if interval_s < 1:
+        errors.append("health.interval_s: must be at least 1")
+    return HealthSettings(
+        window_h=window_h, min_votes=min_votes, warn_rate=warn_rate, interval_s=interval_s
+    )
+
+
 def load_config(path: Path) -> Config:
     try:
         with path.open("rb") as stream:
@@ -770,6 +798,7 @@ def load_config(path: Path) -> Config:
     classifier = _parse_classifier(raw.get("classifier"), errors)
     storage = _parse_storage(raw.get("storage"), errors)
     usage = _parse_usage(raw.get("usage"), errors)
+    health = _parse_health(raw.get("health"), errors)
     sinks = _parse_sinks(raw.get("sinks"), errors)
     server = _table(raw.get("server"), "server", errors)
     _check_keys(server, _SERVER_KEYS, "server", errors)
@@ -812,6 +841,7 @@ def load_config(path: Path) -> Config:
         panel_session_days=panel_session_days,
         mcp_http=mcp_http,
         usage=usage,
+        health=health,
     )
     from agent_router import registry
 

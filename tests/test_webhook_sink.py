@@ -221,10 +221,11 @@ def test_failed_delivery_is_counted_and_never_raises(receiver: FakeReceiver) -> 
     receiver.statuses = [500, 500]
     sink = sink_for(receiver, retries=1)
 
-    sink.handle(event())
+    outcome = sink.handle(event())
 
     assert len(receiver.requests) == 2
     assert sink.failures == 1
+    assert outcome == "failed"
 
 
 def test_unreachable_receiver_is_counted_and_never_raises() -> None:
@@ -349,3 +350,41 @@ def test_every_pool_event_names_the_pool(
     text = receiver.requests[0]["body"].decode("utf-8")
     assert text.startswith("pool pool-a ")
     assert "/jobs/" not in text
+
+
+def test_health_changed_text_names_the_check_and_both_statuses(receiver: FakeReceiver) -> None:
+    data = {
+        "check": "classifier:lfm3",
+        "status": "fail",
+        "previous": "ok",
+        "reason": "all 5 votes failed in the last 24 h: timeout 5",
+        "since": None,
+        "last_ok": None,
+    }
+    sink_for(receiver, fmt="text", base_url="http://127.0.0.1:8765").handle(
+        Event(seq=1, type="health.changed", at=T0, data=data)
+    )
+
+    (request,) = receiver.requests
+    assert request["body"].decode("utf-8") == (
+        "health classifier:lfm3 fail (was ok) - all 5 votes failed in the last 24 h: timeout 5"
+    )
+    assert request["headers"]["Title"] == "agent-router: health.changed"
+
+
+def test_health_changed_json_posts_the_payload_without_a_link(receiver: FakeReceiver) -> None:
+    data = {"check": "classifier:lfm3", "status": "ok", "previous": "fail", "reason": "r"}
+    sink_for(receiver, base_url="http://127.0.0.1:8765").handle(
+        Event(seq=1, type="health.changed", at=T0, data=data)
+    )
+
+    record = json.loads(receiver.requests[0]["body"])
+    assert record["data"] == data
+    assert "url" not in record
+
+
+def test_outcome_tells_delivered_from_skipped(receiver: FakeReceiver) -> None:
+    sink = sink_for(receiver, events=frozenset({"job.running"}))
+
+    assert sink.handle(event("job.running")) == "delivered"
+    assert sink.handle(event("pool.blocked")) == "skipped"

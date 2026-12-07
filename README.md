@@ -205,10 +205,18 @@ with a login link instead.
   tables. The full limits table stays under a disclosure, followed by the routes each tier
   would take right now. The **Routes** scorecard covers the last 30 days by route, tier and
   mode: job and attempt outcomes, ratings, duration/token/cost medians and ranking.
+- **Health** — every page shows the state of the gateway's own checks next to the navigation:
+  a quiet **all ok**, or **Health: 1 fail · 2 warn** coloured by the worst status, linking to
+  `/api/v1/health`. While any check is not ok a banner under the header lists the checks, worst
+  first, with the reason, when the problem began and when the check last succeeded; it can be
+  folded with a click.
 - **Jobs** — each row links to the job by project, any Claude worktree name and a one-line prompt
   preview. The status sits beside the link and the job ID appears in the metadata below it.
   Filter by status, route, caller or project, search by full job id or a prompt fragment, and sort
   by newest or oldest creation time or longest completed duration. The list shows 50 jobs per page.
+  With a classifier configured, the page also shows how many of its hints matched the tier
+  the caller chose and its vote health over the health window: a line while it works, and a panel
+  with the error kinds and the last successful vote when its checks warn or fail.
   The filters live in the address, so a filtered view can be bookmarked; opening a job and following
   **Back to jobs** keeps the validated filters and page.
 - **New job** — a form linked from the Jobs page: working directory, `read`/`write` mode, an optional
@@ -287,7 +295,7 @@ option.
 | `jobs` | List jobs with status, route, tier and creation time, optionally by `--status` |
 | `cancel JOB_ID` | Cancel a queued or running job |
 | `approve JOB_ID` / `deny JOB_ID` | Approve or deny a job that awaits confirmation (admin token) |
-| `doctor` | Check config, store, harnesses and gateway; warns when a route's `counter` spend is invisible: the pool counter cannot see its harness, or the pool has no counter; `--live` runs one read job per harness on routes without `confirm` |
+| `doctor` | Check config, store, harnesses and gateway; prints runtime health from recorded data (a classifier whose votes fail) with the time it began failing and a hint; warns when a route's `counter` spend is invisible: the pool counter cannot see its harness, or the pool has no counter; `--live` runs one read job per harness on routes without `confirm` |
 | `export --since DATE` | Export jobs, attempts, ratings, classifier votes and usage as JSON Lines or CSV; texts are replaced by hash and length, CSV cells that a spreadsheet would read as a formula get a leading `'` |
 | `purge` | Delete terminal jobs and old usage history under `storage.retention_days`, with job prompts, results and attempt logs; spend records are kept; `--dry-run` only reports the counts |
 | `backup [PATH]` | Copy the gateway database consistently while it is being written; without a path writes `<home>/backups/agent-router-<UTC timestamp>.sqlite`, `--keep N` keeps the newest N timestamp-named backups in the target directory |
