@@ -11,7 +11,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any
 
-from agent_router.classifier_backends import classify_one, post
+from agent_router.classifier_backends import classify_one, is_loopback_url, load_model, post
 from agent_router.clock import to_utc
 from agent_router.config import ClassifierModel, ClassifierSettings
 from agent_router.jobs import Vote
@@ -34,6 +34,10 @@ def _default_alive(pid: int) -> bool:
         return process_image(pid) is not None
     except Exception:
         return True
+
+
+def _spawn(task: Callable[[], None]) -> None:
+    threading.Thread(target=task, name="classifier-load", daemon=True).start()
 
 
 def _flag_fresh(raw: str | None, now: datetime, alive: Callable[[int], bool]) -> bool:
@@ -69,8 +73,11 @@ class VoteQueue:
         alive: Callable[[int], bool] = _default_alive,
         backlog: int = CLASSIFY_BACKLOG,
         start: bool = True,
+        spawn: Callable[[Callable[[], None]], None] = _spawn,
     ) -> None:
         self._now = now
+        self._spawn = spawn
+        self._loading: set[str] = set()
         self._flags = flags
         self._post = post
         self._clock = clock
@@ -160,7 +167,31 @@ class VoteQueue:
                     self._flags.release(BUSY_FLAG, hold)
         with self._cond:
             self._ready.append((job_id, vote))
+        if vote.error == "timeout":
+            self._load(model)
         return True
+
+    def _load(self, model: ClassifierModel) -> None:
+        """Load a timed-out local model in the background, one load per model at a time."""
+        if model.kind not in ("systemone", "ollama") or not is_loopback_url(model.url):
+            return
+        if self._eval_fresh():
+            return  # eval unloads live models; a load would race it
+        with self._cond:
+            if model.id in self._loading:
+                return
+            self._loading.add(model.id)
+
+        def task() -> None:
+            try:
+                load_model(model, post=self._post)
+            except Exception:
+                pass  # the next vote timeout starts another load
+            finally:
+                with self._cond:
+                    self._loading.discard(model.id)
+
+        self._spawn(task)
 
     def drain(self) -> list[tuple[str, Vote]]:
         with self._cond:

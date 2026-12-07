@@ -738,6 +738,114 @@ def test_queue_ignores_stale_eval_flag(flag_at: datetime, alive: bool) -> None:
     assert q.step() is True and order == ["first:systemone"]
 
 
+def timeout_then_record(calls: list[tuple[str, dict[str, Any], float]]):
+    """Requests within the vote timeout time out; longer ones answer 200. All are recorded."""
+
+    def post(address: str, *, json: dict[str, Any], timeout: float) -> Response:
+        calls.append((address, json, timeout))
+        if timeout <= 10:
+            raise httpx.ReadTimeout("model still loading")
+        if address.endswith("/v1/systemone"):
+            return Response(payload=systemone(1.0, None))
+        return Response(payload={"done": True})
+
+    return post
+
+
+Call = tuple[str, dict[str, Any], float]
+
+
+def loads(calls: list[Call]) -> list[Call]:
+    return [call for call in calls if call[2] > 10]
+
+
+def test_queue_loads_chat_model_after_vote_timeout() -> None:
+    # a client that drops the connection makes Ollama abort a cold load, so a vote shorter
+    # than the load never warms the model; a separate load request outlives the vote
+    calls: list[tuple[str, dict[str, Any], float]] = []
+    settings = replace(two_models(), primary="m", models=(model("m", "ollama"),))
+    q = queue(settings, timeout_then_record(calls), Now(), spawn=lambda task: task())
+    q.submit("j_1", "first", T0)
+    assert q.step() is True
+    [(_, vote)] = q.drain()
+    assert vote.error == "timeout"
+    [(address, body, _)] = loads(calls)
+    assert address == "http://localhost:11434/api/generate"
+    assert body == {"model": "m-model", "keep_alive": "30m"}
+
+
+def test_queue_loads_decision_model_with_tier_question() -> None:
+    # a decision model rejects /api/generate, so it loads from its own endpoint
+    calls: list[tuple[str, dict[str, Any], float]] = []
+    settings = replace(two_models(), primary="m", models=(model("m", "systemone"),))
+    q = queue(settings, timeout_then_record(calls), Now(), spawn=lambda task: task())
+    q.submit("j_1", "first", T0)
+    assert q.step() is True
+    [(address, body, _)] = loads(calls)
+    assert address == "http://localhost:11434/v1/systemone"
+    assert (body["model"], body["keep_alive"], list(body["questions"])) == (
+        "m-model",
+        "30m",
+        ["tier"],
+    )
+
+
+def test_queue_starts_one_load_per_model_at_a_time() -> None:
+    calls: list[tuple[str, dict[str, Any], float]] = []
+    pending: list[Any] = []
+    settings = replace(two_models(), primary="m", models=(model("m", "ollama"),))
+    q = queue(settings, timeout_then_record(calls), Now(), spawn=pending.append)
+    for job in ("j_1", "j_2"):
+        q.submit(job, job, T0)
+        assert q.step() is True
+    assert len(pending) == 1
+    pending.pop()()
+    q.submit("j_3", "j_3", T0)
+    assert q.step() is True
+    assert len(pending) == 1
+
+
+def test_queue_does_not_load_remote_model_after_timeout() -> None:
+    calls: list[tuple[str, dict[str, Any], float]] = []
+    remote = replace(model("m", "openai"), url="https://api.example.com/v1")
+    settings = replace(two_models(), primary="m", models=(remote,))
+    spawned: list[Any] = []
+    q = queue(settings, timeout_then_record(calls), Now(), spawn=spawned.append)
+    q.submit("j_1", "first", T0)
+    assert q.step() is True
+    assert spawned == [] and loads(calls) == []
+
+
+def test_queue_load_failure_is_swallowed() -> None:
+    def post(address: str, *, json: dict[str, Any], timeout: float) -> Response:
+        raise httpx.ConnectError("refused")
+
+    settings = replace(two_models(), primary="m", models=(model("m", "ollama"),))
+    q = queue(settings, post, Now(), spawn=lambda task: task())
+    q.submit("j_1", "first", T0)
+    assert q.step() is True
+    [(_, vote)] = q.drain()
+    assert vote.error == "unavailable"
+
+
+def test_queue_skips_load_while_eval_flag_is_fresh() -> None:
+    # eval starts while the vote is running: a load would race the models eval unloads
+    calls: list[tuple[str, dict[str, Any], float]] = []
+    flags = Flags()
+    record = timeout_then_record(calls)
+
+    def post(address: str, *, json: dict[str, Any], timeout: float) -> Response:
+        if not address.endswith("/api/generate"):
+            flags.values[EVAL_FLAG] = flag_value(4242, T0)
+        return record(address, json=json, timeout=timeout)
+
+    settings = replace(two_models(), primary="m", models=(model("m", "ollama"),))
+    q = queue(settings, post, Now(), flags, alive=lambda pid: True, spawn=lambda task: task())
+    q.submit("j_1", "first", T0)
+    assert q.step() is True
+    assert loads(calls) == []
+
+
 def test_queue_busy_flag_removed_after_backend_error() -> None:
     flags = Flags()
 

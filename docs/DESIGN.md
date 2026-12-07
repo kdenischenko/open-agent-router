@@ -377,7 +377,9 @@ an unavailable classifier never stops the gateway. In shadow mode the caller's h
 default decides, and agreement is measured from stored votes.
 
 Votes run through a single priority queue (primary model first; a bounded backlog drops
-secondary votes under load). `classifier eval` replays past job prompts through selected models
+secondary votes under load). A vote timeout of a local Ollama model starts one background load
+of that model (up to 300 s), because Ollama aborts a cold load when the vote request gives up.
+`classifier eval` replays past job prompts through selected models
 offline: it unloads live local Ollama models from VRAM and marks the votes `offline`; live
 voting resumes afterwards. `classifier report` computes, per classifier and split by
 live/offline: accuracy against ground truth (manual `should_tier` ratings, then caller tiers of

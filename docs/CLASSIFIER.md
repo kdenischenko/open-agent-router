@@ -19,6 +19,12 @@ them against the tiers you confirm.
 
 An unavailable classifier never stops the gateway or rejects a job.
 
+A local Ollama model that is not loaded can take longer to load than `timeout_s`, and Ollama
+aborts a load when the client gives up. When a vote of a local model times out, the gateway
+therefore loads that model in the background with a request that waits up to 300 seconds, and
+the following votes find it loaded. That vote stays a `timeout`. No load starts while
+`classifier eval` runs.
+
 ## What the classifier receives
 
 The job prompt, or for a prompt longer than 4000 characters its first 3000 and last 1000
