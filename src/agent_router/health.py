@@ -312,10 +312,21 @@ class HealthTracker:
     update announces just the problems. Afterwards every check whose status differs from the
     last one seen is reported. A check that disappears is not reported and
     keeps its last status, so it is not announced again when it returns unchanged.
+
+    ``published`` resumes from the statuses announced before a restart, so a problem announced
+    then is followed by its recovery; statuses it does not know are dropped.
     """
 
-    def __init__(self) -> None:
-        self._last: dict[str, HealthStatus] = {}
+    def __init__(self, published: Mapping[str, str] | None = None) -> None:
+        self._last: dict[str, HealthStatus] = {
+            check_id: status  # type: ignore[misc]
+            for check_id, status in (published or {}).items()
+            if status in SEVERITY
+        }
+
+    def published(self) -> dict[str, HealthStatus]:
+        """The last status of every check, to be saved and passed back after a restart."""
+        return dict(self._last)
 
     def update(self, checks: Iterable[HealthCheck]) -> list[dict[str, Any]]:
         events = []

@@ -570,3 +570,18 @@ def test_a_failing_sink_is_failing_since_the_first_error_of_its_streak() -> None
     [check] = check_sinks({"sink:webhook:0": state})
 
     assert check.since == NOW - timedelta(hours=2)
+
+
+def test_tracker_resumes_from_published_statuses_and_announces_recovery() -> None:
+    tracker = HealthTracker({"a": "fail", "b": "warn"})
+
+    events = tracker.update([check("a", "ok"), check("b", "warn")])
+
+    assert [(e["check"], e["previous"], e["status"]) for e in events] == [("a", "fail", "ok")]
+    assert tracker.published() == {"a": "ok", "b": "warn"}
+
+
+def test_tracker_ignores_unknown_statuses_in_saved_state() -> None:
+    tracker = HealthTracker({"a": "broken"})  # type: ignore[dict-item]
+
+    assert tracker.update([check("a", "ok")]) == []

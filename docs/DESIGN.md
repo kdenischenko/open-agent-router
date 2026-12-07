@@ -531,8 +531,10 @@ The published event types: `job.<status>` for each job status, `attempt.exited`,
 `health.changed` is published by a background thread that evaluates the health checks every
 `[health].interval_s` and reports each check whose status differs from the last one it published:
 `check` (the check id), `status`, `previous`, `reason`, `since` and `last_ok` (ISO times or null).
-The first evaluation after start publishes only checks that are not ok, so a healthy start is
-silent; a check that disappears is not reported. When the checks cannot be computed at all, the
+The published statuses are kept in the store, and the first evaluation after a start compares
+with them: a problem announced before a restart is followed by its recovery, and a check without a
+published status is announced only when it is not ok, so a healthy first start is silent. A check
+that disappears is not reported. When the checks cannot be computed at all, the
 thread reports its own check `health` as `fail` (the reason names only the exception type) and
 reports it again when the checks recover. The webhook text format renders it as one line
 that names the check, the new and the previous status and the reason.

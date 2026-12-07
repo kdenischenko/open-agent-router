@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import json
+import sqlite3
 import threading
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta, tzinfo
@@ -594,6 +596,20 @@ class Background:
         self._threads.clear()
 
 
+HEALTH_PUBLISHED_KEY = "health_published"  # statuses announced by health.changed
+
+
+def _load_published(gateway: Gateway) -> dict[str, str]:
+    """Statuses announced before a restart; a missing or damaged record starts afresh."""
+    try:
+        found = json.loads(gateway.settings.get(HEALTH_PUBLISHED_KEY) or "{}")
+    except (ValueError, sqlite3.Error):
+        return {}
+    if not isinstance(found, dict):
+        return {}
+    return {str(key): str(value) for key, value in found.items()}
+
+
 def collect_health(gateway: Gateway) -> list[health.HealthCheck]:
     """Health checks from the inputs the gateway has now."""
     usage = {
@@ -858,7 +874,7 @@ def create_app(
                 return
 
     def health_loop(stop: threading.Event) -> None:
-        tracker = health.HealthTracker()
+        tracker = health.HealthTracker(_load_published(gateway))
         while True:
             try:
                 found = collect_health(gateway)
@@ -868,8 +884,11 @@ def create_app(
                 gateway.last_health = None
                 checks = [health.monitor_check(exc)]
             with contextlib.suppress(Exception):  # the bus may already be closed on shutdown
-                for event in tracker.update(checks):
+                events = tracker.update(checks)
+                for event in events:
                     bus.publish("health.changed", event)
+                if events:
+                    gateway.settings.set(HEALTH_PUBLISHED_KEY, json.dumps(tracker.published()))
             if stop.wait(config.health.interval_s):
                 return
 

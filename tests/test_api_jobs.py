@@ -1933,3 +1933,29 @@ def test_healthz_answers_when_health_checks_fail(api, rig, monkeypatch) -> None:
     assert response.status_code == 200
     assert response.json()["status"] == "ok"
     assert response.json()["checks_failing"] is None
+
+
+@requires_git
+def test_background_announces_recovery_of_a_check_published_before_a_restart(make_rig) -> None:
+    import json as json_module
+
+    from agent_router.settings_store import SqliteSettings
+
+    rig = make_rig(background=True)
+    SqliteSettings(rig.store).set("health_published", json_module.dumps({"queue": "fail"}))
+    events = []
+    rig.bus.subscribe("health-test", events.append)
+
+    with TestClient(rig.app, base_url=BASE_URL):
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and not any(e.type == "health.changed" for e in events):
+            time.sleep(0.05)
+        saved = SqliteSettings(rig.store).get("health_published")
+
+    [changed] = [event for event in events if event.type == "health.changed"]
+    assert (changed.data["check"], changed.data["previous"], changed.data["status"]) == (
+        "queue",
+        "fail",
+        "ok",
+    )
+    assert json_module.loads(saved or "{}")["queue"] == "ok"
