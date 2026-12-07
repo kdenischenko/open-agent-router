@@ -129,9 +129,13 @@ def check_usage(
         format_changed = bool(info.get("format_changed"))
         age = None if last_ok is None else now - last_ok
         label = f"usage source {source}"
-        overdue = (
-            info.get("last_attempt_at") is not None if age is None else age > stale_after
-        )  # no attempt yet is not a failure: the first read has not run
+        attempt = _moment(info.get("last_attempt_at"))
+        if age is not None:
+            overdue = age > stale_after
+        else:
+            # the reader stamps an attempt before the source answers, so a first read still
+            # running is not a failure; a failed one is, and so is one that never ends
+            overdue = error is not None or (attempt is not None and now - attempt > stale_after)
 
         problems = []
         if error is not None:
@@ -155,6 +159,8 @@ def check_usage(
         elif problems:
             status = "warn"
             reason = f"{label}: {'; '.join(problems)}"
+        elif last_ok is None:
+            reason = f"{label}: first read pending"
         else:
             reason = f"{label} read on schedule"
         checks.append(

@@ -356,6 +356,27 @@ def test_usage_never_read_successfully_after_an_attempt_fails() -> None:
     assert check.last_ok is None
 
 
+def test_usage_first_read_in_progress_is_ok() -> None:
+    # the reader stamps the attempt before the source answers: a gateway that just started
+    # has an attempt without a result, which is not a failure
+    info = usage_info(last_success_at=None, last_attempt_at=NOW.isoformat())
+
+    [check] = check_usage({"kimi": info}, NOW, stale_after=STALE_AFTER)
+
+    assert check.status == "ok"
+    assert check.reason == "usage source kimi-code: first read pending"
+
+
+def test_usage_first_read_that_never_ends_fails() -> None:
+    attempt = NOW - STALE_AFTER - timedelta(minutes=1)
+    info = usage_info(last_success_at=None, last_attempt_at=attempt.isoformat())
+
+    [check] = check_usage({"kimi": info}, NOW, stale_after=STALE_AFTER)
+
+    assert check.status == "fail"
+    assert check.reason == "usage source kimi-code: no successful read yet"
+
+
 def test_usage_not_attempted_yet_is_ok() -> None:
     info = usage_info(last_success_at=None, last_attempt_at=None)
 

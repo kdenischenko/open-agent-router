@@ -565,7 +565,8 @@ first failed vote in the window; `details` counts the errors by kind (`timeout`,
   read failed and nothing succeeded for two read intervals (or ever), or when no read succeeded
   for that long without an error; it warns on a failed last read with fresh data, a response
   format that may have changed, or fields the source stopped reporting. The reason names the
-  source and the last error; `since` is the last successful read.
+  source and the last error; `since` is the last successful read. A first read that is still
+  running after a start is pending, not a failure, until it fails or outlasts two intervals.
 - `sink:<type>:<index>` — one per configured event sink, from the deliveries the gateway recorded: a
   failed latest delivery warns, three in a row fail; `since` is the first failure of the current
   streak. `details` carry the counts and the last error (an exception type or `delivery_failed`,
