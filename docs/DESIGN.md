@@ -653,6 +653,16 @@ answers with JSON: every request carries its own context, so there is no session
 to lose on a gateway restart. `server.mcp_http` (default `true`) turns the endpoint
 off; a non-boolean value is a config error.
 
+`server.auto_update` (default `false`) makes `serve` compare its version with the latest
+release on PyPI before it takes the port, while holding the instance lock. Only plain `X.Y.Z`
+versions are compared, and only a `uv tool install` (the interpreter prefix lies in `uv tool
+dir`) is updated. A newer release is installed with `uv tool install open-agent-router==X.Y.Z`
+and `serve` starts again with `AGENT_ROUTER_SKIP_UPDATE=1`, so an install that leaves the old
+version in place cannot loop; `serve` removes the variable before it runs jobs. On Windows the
+running executable cannot be replaced, so a detached PowerShell waits for the process to exit,
+installs and starts `serve`; elsewhere the install runs in place and the process `exec`s the new
+version. Any failure leaves the installed version running.
+
 Auth is `Authorization: Bearer` with the client or admin token through the same role
 check as the API routes; the dashboard session cookie is not accepted on `/mcp`. The
 Host header check that guards the API applies unchanged. The gateway's own `/mcp` gate

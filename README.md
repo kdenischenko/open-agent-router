@@ -280,7 +280,8 @@ option.
 | Command | What it does |
 |---|---|
 | `init` | Create the gateway home, `config.toml`, tokens; `--allowed-root DIR` allows job dirs |
-| `serve` | Run the gateway on `127.0.0.1` (`--port` overrides `server.port`) |
+| `serve` | Run the gateway on `127.0.0.1` (`--port` overrides `server.port`); with `server.auto_update = true` it first installs the latest PyPI release and starts again on it |
+| `self-update` | Install the latest PyPI release over a `uv tool install` of the gateway |
 | `mcp` | Run an MCP server over stdio for orchestrator agents |
 | `status` | Show pool usage, expected pace, lag, forecast at reset, period length and window resets in local time |
 | `advice` | Show matching routes for a tier (and `--mode read` or `write`) and why the others are excluded: the gateway's own choice, the one an automatic job gets; `--review-of JOB_ID` shows the choice for a review of that job |

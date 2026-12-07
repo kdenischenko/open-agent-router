@@ -1,4 +1,4 @@
-"""Gateway lifecycle commands: init, serve and status."""
+"""Gateway lifecycle commands: init, serve, status and self-update."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from pathlib import Path
 
 import typer
 
+from agent_router import __version__, selfupdate
 from agent_router.auth import TokenFileError, ensure_tokens
 from agent_router.cli_common import (
     _config,
@@ -47,6 +48,7 @@ def register(app: typer.Typer) -> None:
     app.command("init")(init_command)
     app.command()(serve)
     app.command()(status)
+    app.command("self-update")(self_update)
 
 
 def _found_harnesses() -> list[str]:
@@ -350,15 +352,67 @@ def serve(
     """Run the gateway on 127.0.0.1."""
     home = home_dir()
     config = _config(home)
+    update: selfupdate.Update | None = None
     try:
         with instance_lock(home):
-            _serve(home, config, port)
+            if config.auto_update and not os.environ.pop(selfupdate.SKIP_ENV, None):
+                update = _pending_update()
+            if update is None:
+                _serve(home, config, port)
     except InstanceLocked as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(1) from exc
     except OSError as exc:
         typer.echo(f"failed to lock gateway home directory: {exc}", err=True)
         raise typer.Exit(1) from exc
+    if update is not None:
+        # the lock is released: the restarted gateway takes it again
+        relaunch = ["serve"] if port is None else ["serve", "--port", str(port)]
+        try:
+            selfupdate.apply(update, relaunch)
+        except selfupdate.UpdateError as exc:
+            typer.echo(f"auto-update failed: {exc}; starting {update.current}", err=True)
+            os.environ[selfupdate.SKIP_ENV] = "1"
+            serve(port)
+            return
+        typer.echo(f"restarting on {update.latest} after the install")
+
+
+def _pending_update() -> selfupdate.Update | None:
+    """The release serve should install before it starts; problems only print a warning."""
+    try:
+        update = selfupdate.check()
+    except selfupdate.UpdateError as exc:
+        typer.echo(f"auto-update skipped: {exc}", err=True)
+        return None
+    if update is not None:
+        typer.echo(f"updating agent-router {update.current} -> {update.latest}")
+    return update
+
+
+def self_update() -> None:
+    """Install the latest release from PyPI over this uv tool install."""
+    try:
+        update = selfupdate.check()
+    except selfupdate.UpdateError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
+    if update is None:
+        typer.echo(f"agent-router {__version__} is the latest release")
+        return
+    typer.echo(f"updating agent-router {update.current} -> {update.latest}")
+    try:
+        selfupdate.apply(update, None)
+    except selfupdate.UpdateError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
+    if os.name == "nt":
+        typer.echo(
+            "the install runs in the background after this command exits; "
+            "stop the gateway first, or it keeps agent-router.exe locked"
+        )
+    else:
+        typer.echo(f"installed {update.latest}; restart the gateway to run it")
 
 
 def _serve(home: Path, config: Config, port: int | None) -> None:

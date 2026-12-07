@@ -8,6 +8,9 @@ All notable changes are documented here. The format follows
 
 ### Added
 
+- `server.auto_update` (default `false`): before it starts, `serve` installs the latest PyPI
+  release over a `uv tool install` and starts again on it. `agent-router self-update` does the
+  same once.
 - Health checks built from what the gateway already records, each `ok`, `warn` or `fail` with a
   reason, the start of the problem and the last success: per classifier (errors by kind over a
   window), per usage source, per event sink (deliveries), the job queue (a job queued too long)

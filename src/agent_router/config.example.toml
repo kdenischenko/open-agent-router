@@ -4,6 +4,8 @@
 port = 8787
 # serves the MCP tools over HTTP at /mcp on the same port
 mcp_http = true
+# before start, serve installs the latest PyPI release over a uv tool install and restarts
+auto_update = false
 
 # [health]
 # window_h = 24      # hours of classifier votes a health check looks at

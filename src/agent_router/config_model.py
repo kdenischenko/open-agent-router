@@ -312,6 +312,7 @@ class Config:
     upstreams: Mapping[str, UpstreamSettings] = field(default_factory=dict)
     panel_session_days: int = 30
     mcp_http: bool = True
+    auto_update: bool = False
     usage: UsageSettings = field(default_factory=UsageSettings)
     health: HealthSettings = field(default_factory=HealthSettings)
 
