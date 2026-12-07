@@ -15,7 +15,7 @@ from starlette.datastructures import FormData
 from starlette.responses import HTMLResponse, PlainTextResponse, Response
 from starlette.templating import Jinja2Templates
 
-from agent_router import __version__, api, route_report
+from agent_router import __version__, api, health, route_report
 from agent_router.clock import format_age, format_local
 from agent_router.config import TIERS
 from agent_router.diagnostics import doctor_findings
@@ -54,7 +54,7 @@ STATUS_KIND = {
 TIER_TITLES = {"cheap": "Economy", "standard": "Standard", "strong": "Strong"}
 LIMIT_STALE_AFTER_S = 6 * 3600
 USAGE_MESSAGE_MAX_CHARS = 300  # the flash after a limits refresh, carried in the query
-HEALTH_SEVERITY = {"ok": 0, "warn": 1, "fail": 2}
+HEALTH_SEVERITY = health.SEVERITY
 CLASSIFIER_SEGMENT_KINDS = {
     "timeout": "danger",
     "unavailable": "warn",
@@ -73,7 +73,7 @@ def _health_summary(checks: list[HealthCheck] | None) -> dict | None:
             check.since.timestamp() if check.since is not None else 0,
         ),
     )
-    status = max(checks, key=lambda check: HEALTH_SEVERITY[check.status]).status if checks else "ok"
+    status = health.overall(checks)
     return {
         "status": status,
         "fail": sum(check.status == "fail" for check in checks),

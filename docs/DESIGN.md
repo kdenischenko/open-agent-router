@@ -561,11 +561,6 @@ with fewer than `min_votes` (5) votes unless every one of them failed, which war
 first failed vote in the window; `details` counts the errors by kind (`timeout`, `unavailable`,
 `http_<code>`, `bad_answer`, `no_api_key`). Other checks:
 
-The dashboard renders the same checks (the monitor's last result, or a fresh computation when it
-has none; a failing computation leaves the pages without the health parts): a header link, a
-banner on every full page while a check is not ok, and the classifier block of the Jobs page,
-which refreshes with the job list.
-
 - `usage:<pool>` — one per pool whose usage source is read automatically. It fails when the last
   read failed and nothing succeeded for two read intervals (or ever), or when no read succeeded
   for that long without an error; it warns on a failed last read with fresh data, a response
@@ -579,6 +574,11 @@ which refreshes with the job list.
   names the job and its wait, and `since` is its creation. Jobs awaiting approval are not counted.
 
 The MCP `status` tool adds the checks that are not ok to the snapshot.
+
+The dashboard renders the same checks (the monitor's last result, or a fresh computation when it
+has none; a failing computation leaves the pages without the health parts): a header link, a
+banner on every full page while a check is not ok, and the classifier block of the Jobs page,
+which refreshes with the job list.
 
 Request bodies are limited before parsing, since the token is checked only after the body is read:
 under `/api/` the limit is room for the longest accepted prompt (`tasks.max_prompt_chars` × 12 bytes,
