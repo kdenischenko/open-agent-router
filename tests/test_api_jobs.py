@@ -1946,11 +1946,19 @@ def test_background_announces_recovery_of_a_check_published_before_a_restart(mak
     events = []
     rig.bus.subscribe("health-test", events.append)
 
+    def saved_queue() -> str | None:
+        return json_module.loads(SqliteSettings(rig.store).get("health_published") or "{}").get(
+            "queue"
+        )
+
     with TestClient(rig.app, base_url=BASE_URL):
+        # the event is published before the statuses are saved, so wait for both
         deadline = time.monotonic() + 15
-        while time.monotonic() < deadline and not any(e.type == "health.changed" for e in events):
+        while time.monotonic() < deadline and not (
+            any(e.type == "health.changed" for e in events) and saved_queue() == "ok"
+        ):
             time.sleep(0.05)
-        saved = SqliteSettings(rig.store).get("health_published")
+        saved = saved_queue()
 
     [changed] = [event for event in events if event.type == "health.changed"]
     assert (changed.data["check"], changed.data["previous"], changed.data["status"]) == (
@@ -1958,4 +1966,4 @@ def test_background_announces_recovery_of_a_check_published_before_a_restart(mak
         "fail",
         "ok",
     )
-    assert json_module.loads(saved or "{}")["queue"] == "ok"
+    assert saved == "ok"
