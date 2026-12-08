@@ -233,6 +233,20 @@ def test_data_error_401_is_unauthorized() -> None:
     assert build(payload).read().reason == "unauthorized"
 
 
+@pytest.mark.parametrize(
+    "message",
+    [
+        'Stored token for "kimi-code-env-1" was rejected; re-login required.',
+        "The provided authorization grant is invalid",
+        "not signed in",
+    ],
+)
+def test_data_error_asking_to_sign_in_again_is_unauthorized(message: str) -> None:
+    payload = json.dumps({"code": 0, "data": {"kind": "error", "message": message}}).encode()
+
+    assert build(payload).read().reason == "unauthorized"
+
+
 @pytest.mark.parametrize("status", [404, 500, None])
 def test_other_data_errors_are_error(status: int | None) -> None:
     payload = json.dumps({"code": 0, "data": {"kind": "error", "status": status}}).encode()
