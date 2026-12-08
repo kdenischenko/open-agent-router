@@ -273,8 +273,8 @@ origin and the ephemeral bearer token from the single ready line on stdout and r
 documentation does not describe. `usedRatio` is the fraction and the ISO 8601 `resetAt` the reset;
 meters with a bad ratio or reset are skipped. Its reason codes are `not_found` (no CLI or start
 failed), `timeout` (no ready line or no HTTP answer), `unsupported_version` (a CLI without
-`web --json`, which rejects the option), `unauthorized` (an account-side error with status 401,
-or the local server rejecting the token), `error` and `malformed_response` (no usable ready line
+`web --json`, which rejects the option), `unauthorized` (an account-side error with status 401
+or a message asking to log in again, or the local server rejecting the token), `error` and `malformed_response` (no usable ready line
 or body). The token is a secret held in a local variable for one read: it never reaches a reason,
 a warning or a log, and a bad ready line is reported without the response-shape log; a malformed
 HTTP body is logged redacted. The source never reads Kimi Code credentials; the CLI uses the

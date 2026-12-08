@@ -143,7 +143,9 @@ auth login`** (or `cannot find the Claude Code CLI …`)
   not understand. For `claude-code`: `not_found` — no CLI at `executable` or on `PATH`;
   `unauthorized` — the CLI is not signed in (see above); `rate_limited` — the Claude usage
   endpoint refused the read, the next scheduled read retries; `malformed_response` — the CLI
-  printed no plan usage, for example an API-key sign-in that has no plan limits.
+  printed no plan usage, for example an API-key sign-in that has no plan limits. For
+  `kimi-code`: `unauthorized` — the CLI's sign-in is gone, for example Kimi revoked the stored
+  token; run `kimi login` again (jobs on Kimi fail too until then).
 - Force a retry once the cause is fixed: `agent-router usage refresh <pool>` or the pool card's
   **Refresh limits** button. A failed read writes nothing; the last successful observation stays
   in place.

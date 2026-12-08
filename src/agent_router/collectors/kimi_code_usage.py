@@ -46,6 +46,8 @@ FIELDS = ("limit5h", "limit7d", "monthTotal", "monthCode")
 # the period of the five-hour and weekly limits is fixed by the limit itself; a monthly
 # quota's period runs from one reset to the next, so it comes from the reset history
 LENGTHS = {"limit5h": timedelta(hours=5), "limit7d": timedelta(days=7)}
+# messages of a usage error that mean the CLI's sign-in is gone and `kimi login` is needed
+SIGNED_OUT = re.compile(r"re-?login|log ?in|signed in|authorization grant", re.IGNORECASE)
 
 # on_ready gets the origin, the ephemeral token and the seconds left of the read budget; its
 # UsageRead is the read's result. The runner returns (failure, read); exactly one is not None.
@@ -247,8 +249,12 @@ def _read_body(body: object, raw: bytes) -> UsageRead:
         log_malformed_response(SOURCE.name, raw)
         return UsageRead(reason="malformed_response")
     if data.get("kind") == "error":
-        # 401: the CLI is not signed in; 404: the account has no managed Kimi Code quota
-        return UsageRead(reason="unauthorized" if data.get("status") == 401 else "error")
+        # 401: the CLI is not signed in; 404: the account has no managed Kimi Code quota.
+        # A revoked sign-in comes without a status, only with a message asking to log in again
+        message = data.get("message")
+        signed_out = isinstance(message, str) and SIGNED_OUT.search(message) is not None
+        unauthorized = data.get("status") == 401 or signed_out
+        return UsageRead(reason="unauthorized" if unauthorized else "error")
     quota = data.get("quota")
     usages = quota.get("usages") if isinstance(quota, Mapping) else None
     points = _points(usages)
