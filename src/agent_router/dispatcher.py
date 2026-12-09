@@ -81,7 +81,14 @@ from agent_router.runner import (
 from agent_router.service import SnapshotCache, build_snapshot, review_targets, route_views
 from agent_router.spend import SpendEntry, entry_for_attempt, estimate_attempt_cost
 from agent_router.store import Store
-from agent_router.task_profile import caller_record, resolve_brief
+from agent_router.task_profile import (
+    RULES_VERSION,
+    Brief,
+    TaskProfileRecord,
+    caller_record,
+    resolve_brief,
+)
+from agent_router.task_profile_extractor import rules_profile
 
 LIMIT_REASON = "limit hit"
 EXPLICIT_REASON = "route set by caller"
@@ -175,6 +182,15 @@ class Dispatcher(RecoveryMixin):
         self._live: dict[str, AttemptLive] = {}  # running attempts, same lock as _active
         self._writers: dict[str, str] = {}  # repository → writer job
         self._checked_cwds: dict[str, Path] = {}  # resolved at intake; not persisted
+        self._profile_cache = {}
+        self.optimizer = None
+        if config.optimizer.enabled:
+            try:
+                from agent_router.optimizer import Optimizer
+
+                self.optimizer = Optimizer(config, jobs, clock.now())
+            except Exception:
+                log.exception("optimizer history unavailable")
         self._stopped = False
         self._views_lock = threading.Lock()
         self._views: list[RouteView] | None = None
@@ -282,9 +298,52 @@ class Dispatcher(RecoveryMixin):
         else:
             self.jobs.start_attempt(job, attempt)
         if status in TERMINAL:
+            self._profile_cache.pop(job.id, None)
+            self.refresh_optimizer(job.id)
             self._checked_cwds.pop(job.id, None)
             self._clear_guard_failures(job.id)
         self._announce(job, before)
+
+    def refresh_optimizer(self, job_id: str) -> None:
+        if self.optimizer is not None:
+            try:
+                with self._lock:
+                    self.optimizer.history.update(self.jobs.optimizer_history(job_id))
+            except Exception:
+                log.exception("optimizer history update failed: %s", job_id)
+
+    def _optimizer_profile(self, job: Job) -> TaskProfileRecord:
+        profile = self._profile_cache.get(job.id) or self.jobs.task_profile(job.id)
+        if profile is None:
+            # Queued jobs recovered from older schemas have no persisted brief or profile.
+            req = job.request
+            rules = rules_profile(req.prompt, "", req.mode, req.kind)
+            profile = TaskProfileRecord(job.id, rules, RULES_VERSION, "none", 0, None)
+            self.jobs.put_task_profile(profile)
+            if req.task_profile is not None:
+                profile = caller_record(job.id, req.task_profile, Brief("", "none", 0, None))
+                self.jobs.put_task_profile(profile)
+        self._profile_cache[job.id] = profile
+        return profile
+
+    def _record_optimizer(self, job: Job, n: int, actual: str | None, decision: Decision) -> None:
+        if not self.config.optimizer.enabled or self.optimizer is None:
+            return
+        data = {"version": 1, "actual": actual, "selected": None, "candidates": {}}
+        try:
+            if job.request.route:
+                data["reason"] = "pinned"
+            else:
+                data = self.optimizer.evaluate(job, actual, decision, self._optimizer_profile(job))
+        except Exception:
+            log.exception("optimizer decision failed: %s", job.id)
+            data["reason"] = "error"
+        try:
+            self.jobs.record_optimizer(job.id, n, data)
+            if data["selected"] is not None:
+                self.optimizer.recent.append(data["exploring"])
+        except Exception:
+            log.exception("optimizer decision not recorded: %s", job.id)
 
     def _clear_guard_failures(self, job_id: str) -> None:
         for action in _GUARD_ACTIONS:
@@ -331,7 +390,11 @@ class Dispatcher(RecoveryMixin):
             return self._replayed(existing, req), False
         # filesystem and git checks run outside the lock
         checked = validate_request_directory(req, self.config)
-        brief = resolve_brief(req.prompt, checked.cwd, checked.repo_root)
+        try:
+            brief = resolve_brief(req.prompt, checked.cwd, checked.repo_root)
+        except Exception:
+            log.exception("brief resolution failed")
+            brief = Brief("", "none", 0, None)
         if req.review_of is not None and self.jobs.get(req.review_of) is None:
             raise RequestRejected("bad_review_of", f"unknown job: {req.review_of}")
         tier = req.tier or "standard"
@@ -356,12 +419,7 @@ class Dispatcher(RecoveryMixin):
             if self.jobs.count_waiting() >= self.config.tasks.max_queued:
                 raise RequestRejected("queue_full", "queue is full, try again later")
             try:
-                task_profile = (
-                    None
-                    if req.task_profile is None
-                    else caller_record(job.id, req.task_profile, brief)
-                )
-                self.jobs.create(job, task_profile)
+                self.jobs.create(job)
             except sqlite3.IntegrityError:
                 # the constraint is the source of truth: a twin won the race to the insert
                 existing = self._request_replay(req)
@@ -381,10 +439,30 @@ class Dispatcher(RecoveryMixin):
                 # a classifier queue failure must not reject the job
                 with contextlib.suppress(Exception):
                     self.classify_executor.submit(job.id, req.prompt, job.created_at)
-            if self.profile_executor is not None and req.task_profile is None:
+            if req.task_profile is not None:
+                try:
+                    record = caller_record(job.id, req.task_profile, brief)
+                    self.jobs.put_task_profile(record)
+                    if self.optimizer is not None:
+                        self._profile_cache[job.id] = record
+                except Exception:
+                    log.exception("caller profile not recorded: %s", job.id)
+            try:
+                rules = rules_profile(req.prompt, brief.text, req.mode, req.kind)
+                record = TaskProfileRecord(
+                    job.id, rules, RULES_VERSION, brief.resolved, brief.count, brief.sha256
+                )
+                self.jobs.put_task_profile(record)
+                if self.optimizer is not None:
+                    self._profile_cache.setdefault(job.id, record)
+            except Exception:
+                log.exception("rules profile not recorded: %s", job.id)
+            if self.profile_executor is not None:
                 # profiling is observational: a queue failure never rejects or delays the job
-                with contextlib.suppress(Exception):
+                try:
                     self.profile_executor.submit(job.id, req.prompt, brief, req.mode, req.kind)
+                except Exception:
+                    log.exception("profile queue unavailable: %s", job.id)
         return job, True
 
     def _request_replay(self, req: JobRequest) -> Job | None:
@@ -557,6 +635,13 @@ class Dispatcher(RecoveryMixin):
         for record in drained:
             try:
                 self.jobs.put_task_profile(record)
+                if self.optimizer is not None:
+                    if record.job_id in self._profile_cache:
+                        self._profile_cache[record.job_id] = self.jobs.task_profile(record.job_id)
+                    else:
+                        job = self.jobs.get(record.job_id)
+                        if job is not None and job.status in TERMINAL:
+                            self.refresh_optimizer(record.job_id)
             except Exception:
                 log.exception("task profile not recorded: %s", record.job_id)
 
@@ -677,9 +762,13 @@ class Dispatcher(RecoveryMixin):
             return
         choice, decision = self._choose(job)
         if choice is None:
+            self._record_optimizer(job, len(attempts) + 1, None, decision)
             self._no_route(job, decision)
             return
         route = choice.route
+        if not (route.confirm and job.approved_route == route.id):
+            # an approved route was already recorded when it went to approval
+            self._record_optimizer(job, len(attempts) + 1, route.id, decision)
         if route.confirm and job.approved_route != route.id:
             job.route = route.id
             job.reason = reason_with_note(choice, decision)

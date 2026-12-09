@@ -138,3 +138,36 @@ def test_profile_report_text_marks_small_cells(profile_home: Path) -> None:
     assert "good 1/1 (100%)" in result.output
     assert "technical failures 0/1 (0%)" in result.output
     assert "(n<5)" in result.output
+
+
+def test_optimizer_report_counts_only_paired_costs(profile_home):
+    seed(profile_home, "j_comparison")
+    store = SqliteStore(profile_home / "agent-router.sqlite")
+    actual = "kimi-cli/k3.1-pro"
+    try:
+        jobs = SqliteJobStore(store)
+        jobs.record_optimizer(
+            "j_comparison",
+            1,
+            {
+                "version": 1,
+                "actual": actual,
+                "selected": "other",
+                "reason": "cheaper",
+                "candidates": {
+                    actual: {"cost": 0.02, "pool": "a", "share": 0.01},
+                    "other": {"cost": 0.01, "pool": "b", "share": 0.005},
+                },
+            },
+        )
+    finally:
+        store.close()
+    result = CliRunner().invoke(cli.app, ["report", "optimizer", "--json"])
+    assert result.exit_code == 0, result.output
+    stats = json.loads(result.output)
+    assert stats["n"] == stats["comparisons"] == stats["comparable_costs"] == 1
+    assert stats["match_share"] == 0
+    assert stats["cost"] == {"actual": 0.02, "selected": 0.01}
+    assert stats["pool_shares"] == {"actual": {"a": 0.01}, "selected": {"b": 0.005}}
+    assert stats["substitutions"] == [{"actual": actual, "selected": "other", "n": 1}]
+    assert stats["outcomes"]["disagree"] == {"good": 1}

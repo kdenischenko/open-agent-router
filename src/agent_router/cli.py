@@ -478,6 +478,8 @@ def profile_report(
     try:
         jobs = open_jobstore(config.storage, home, store)
         result = task_profile_report.build(jobs.task_profile_samples(), config.routes)
+        records = jobs.profile_records() if hasattr(jobs, "profile_records") else []
+        result.update(task_profile_report.compare(records))
     finally:
         store.close()
     if as_json:
@@ -490,6 +492,17 @@ def profile_report(
     _profile_distribution("Work", result["work"])
     _profile_distribution("Skills", result["skills"])
     _profile_distribution("Source", result["source"])
+    for row in result["extractors"]:
+        latency = row["median_latency_ms"]
+        typer.echo(
+            f"{row['extractor_id']}: n={row['n']}, errors {row['error_share']:.1%}, "
+            f"timeouts {row['timeout_share']:.1%}, median latency {latency} ms"
+        )
+    for row in result["agreement"]:
+        typer.echo(
+            f"{row['left']} / {row['right']}: n={row['n']}, "
+            f"work agreement {row['work_agreement']:.1%}, skill Jaccard {row['skills_jaccard']:.3f}"
+        )
     for row in result["outcomes"]:
         good = "-"
         if row["good_share"] is not None:
@@ -504,6 +517,31 @@ def profile_report(
 
 report_app = typer.Typer(help="Summarize the job history")
 app.add_typer(report_app, name="report")
+
+
+@report_app.command("optimizer")
+def optimizer_report(
+    as_json: bool = typer.Option(False, "--json", help="Print JSON instead of text"),
+) -> None:
+    """Compare shadow cost decisions with actual route choices."""
+    from agent_router.optimizer import report
+
+    home = home_dir()
+    config = _config(home)
+    if config.storage.backend != "sqlite":
+        typer.echo("optimizer report supports only the sqlite store")
+        raise typer.Exit(1)
+    store = open_store(config.storage, home)
+    try:
+        jobs = open_jobstore(config.storage, home, store)
+        result = report(jobs.optimizer_report_rows())
+    finally:
+        store.close()
+    if as_json:
+        typer.echo(json.dumps(result))
+    else:
+        for key, value in result.items():
+            typer.echo(f"{key}: {json.dumps(value)}")
 
 
 def _report_share(count: int, total: int) -> str:

@@ -12,7 +12,8 @@ from typing import Any
 import httpx
 
 from agent_router import classifier_backends
-from agent_router.config import ClassifierModel, Mode, TaskProfileSettings
+from agent_router.config import ClassifierModel, Mode
+from agent_router.config_model import ExtractorSettings
 from agent_router.task_profile import (
     RULES_VERSION,
     SCOPE_VALUES,
@@ -124,7 +125,7 @@ def _openai_profile(
     brief: str,
     mode: Mode,
     request_kind: str | None,
-    settings: TaskProfileSettings,
+    settings: ExtractorSettings,
     post: Callable[..., Any],
 ) -> TaskProfile:
     model = ClassifierModel(
@@ -190,7 +191,7 @@ def extract_profile(
     brief: str,
     mode: Mode,
     request_kind: str | None,
-    settings: TaskProfileSettings,
+    settings: ExtractorSettings,
     post: Callable[..., Any] = classifier_backends.post,
     clock: Callable[[], float] = time.monotonic,
 ) -> Extraction:

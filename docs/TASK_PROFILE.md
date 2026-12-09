@@ -32,21 +32,33 @@ agent-router run --work fix --skill python --skill testing --scope multi_file \
 
 ## Automatic extraction
 
-Without a caller declaration, a single background worker extracts the profile after submit. It has
-its own queue and never occupies or delays a job executor. With no `[task_profile]` configuration,
-local keyword and mode rules produce a `source = "rules"` profile immediately when the worker
-reaches the job. Queue overflow also falls back to rules.
-
-An OpenAI-compatible cloud extractor is configured as follows:
+Local rules run at submit for every job, including jobs with a caller declaration. Each
+configured extractor has its own bounded background queue and receives the same prompt and
+resolved brief. One slow provider does not hold up the others or occupy a job executor.
 
 ```toml
 [task_profile]
+primary = "local"
+
+[[task_profile.extractors]]
+id = "local"
+kind = "openai"
+url = "http://127.0.0.1:1234/v1"
+model = "local-model"
+timeout_s = 8
+
+[[task_profile.extractors]]
+id = "cloud"
 kind = "openai"
 url = "https://opencode.ai/inference/go/openai/v1"
 model = "qwen3.8-flash"
 api_key_env = "OPENCODE_GO_API_KEY"
 timeout_s = 8
 ```
+
+Extractor IDs must be unique. The gateway reserves `rules` and `caller`. The first entry
+is primary by default. A single extractor can still be configured by placing its fields
+directly in `[task_profile]`, with the implicit ID `default`.
 
 The gateway posts to `{url}/chat/completions` with a strict JSON schema, temperature zero, the
 prompt limited to 6,000 characters and the resolved brief limited to 3,000. The API key is read
@@ -73,14 +85,21 @@ is written to `jobs/<job-id>/brief.md`, next to the existing `prompt.md`, and is
 normal job purge.
 
 `GET /api/v1/jobs/{id}` and `agent-router result <id> --json` include `task_profile` when it is
-available, or `null` while no profile has been recorded. Existing `kind` remains an independent
-request hint with its original meaning.
+available. Selection prefers the caller, a successful primary, the first other successful
+extractor in configuration order, then rules. Request `GET /api/v1/jobs/{id}?verbose=true` or run
+`agent-router result <id> --verbose` to see all rows. With `--verbose --json`, they appear in
+`task_profiles`.
 
 ## Report
 
 `agent-router profile report` shows distributions of `work`, skills and source, followed by
 outcomes for each model family × work cell. `--json` returns the same aggregates for offline
 analysis.
+
+The distributions count each job once. Extractor statistics give the error and timeout shares
+and median latency in milliseconds. Each pair is compared on jobs with both successful profiles.
+Work agreement uses exact matches. Skill agreement is mean Jaccard similarity, with two empty
+sets counting as a match.
 
 Each outcome has `n`, `rated_n`, `good_share`, `technical_failures` and
 `technical_failure_share`. Quality and reliability are deliberately separate: `good_share` uses

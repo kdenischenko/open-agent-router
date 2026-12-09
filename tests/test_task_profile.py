@@ -105,7 +105,8 @@ def test_task_profile_store_roundtrip_and_upsert(jobstore) -> None:
         25,
     )
     jobstore.put_task_profile(replacement)
-    assert jobstore.task_profile(job.id) == replacement
+    assert jobstore.task_profile(job.id) == record
+    assert jobstore.profile_records(job.id) == [record, replacement]
 
 
 def test_declared_profile_rejects_duplicate_skills() -> None:
@@ -280,3 +281,61 @@ def test_extractor_limits_prompt_and_brief_input() -> None:
 
     assert result.error is None
     assert len(seen[0]) <= 9_100
+
+
+def test_parallel_profiles_compare_only_successful_pairs(jobstore):
+    from dataclasses import replace
+    from threading import Barrier, Event
+
+    from agent_router.config import _parse_task_profile
+    from agent_router.task_profile_extractor import Extraction
+    from agent_router.task_profile_queue import ProfileQueue
+    from agent_router.task_profile_report import compare
+
+    ids = ("slow", "fast", "primary")
+    errors = []
+    config = _parse_task_profile(
+        {"extractors": [{"id": name} for name in ids], "primary": "primary"}, errors
+    )
+    assert not errors
+    barrier = Barrier(len(ids))
+    release = Event()
+    done = {name: Event() for name in ids}
+    job = make_job("j_parallel")
+    brief = Brief("one input", "all", 1, None)
+    caller = caller_record(job.id, TaskProfile("fix", ("python", "testing"), None), brief)
+    jobstore.create(job, caller)
+
+    def extract(*, settings, brief, **kwargs):
+        assert brief == "one input"
+        barrier.wait(3)
+        if settings.id == "slow":
+            assert release.wait(3)
+        done[settings.id].set()
+        error = "timeout" if settings.id == "slow" else None
+        return Extraction(TaskProfile("fix", ("python",), None, "extractor"), "test", error, 10)
+
+    queue = ProfileQueue(config, extract=extract)
+    try:
+        queue.submit(job.id, "prompt", brief, "read", None)
+        assert done["primary"].wait(3) and done["fast"].wait(3)
+    finally:
+        release.set()
+        queue.shutdown()
+    for record in queue.drain():
+        jobstore.put_task_profile(record)
+    assert jobstore.task_profile(job.id) == caller
+    rows = jobstore.profile_records(job.id)
+    assert [r.extractor_id for r in rows] == ["caller", "primary", "fast", "slow"]
+    stats = compare(rows)
+    pair = next(x for x in stats["agreement"] if (x["left"], x["right"]) == ("caller", "primary"))
+    assert pair["work_agreement"] == 1 and pair["skills_jaccard"] == 0.5
+    assert all("slow" not in (p["left"], p["right"]) for p in stats["agreement"])
+    assert next(x for x in stats["extractors"] if x["extractor_id"] == "slow")["timeout_share"] == 1
+    other = make_job("j_no_caller")
+    jobstore.create(other)
+    for record in reversed(rows[1:]):
+        jobstore.put_task_profile(replace(record, job_id=other.id))
+    assert jobstore.task_profile(other.id).extractor_id == "primary"
+    jobstore.put_task_profile(replace(rows[1], job_id=other.id, extractor_error="bad_answer"))
+    assert jobstore.task_profile(other.id).extractor_id == "fast"

@@ -14,7 +14,7 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from pathlib import Path
 
@@ -4309,3 +4309,49 @@ def test_content_rejection_after_changes_is_not_retried(make_rig) -> None:
     done = rig.job(job)
     assert done.status == "partial"
     assert len(rig.attempts(job)) == 1
+
+
+@requires_git
+def test_optimizer_observes_dispatch_and_survives_failure(make_rig, monkeypatch):
+    from agent_router.config_model import OptimizerSettings
+    from agent_router.optimizer import report
+
+    rig = make_rig()
+    cwd = rig.plain()
+    first = rig.submit(cwd)
+    rig.tick()
+    rig.tick()
+    baseline = rig.job(first).route
+    rig.config = replace(
+        rig.config,
+        optimizer=OptimizerSettings(
+            enabled=True, min_token_samples=1, pools={"pool-a": (1, 1), "pool-b": (0.1, 0.1)}
+        ),
+    )
+    dispatcher = rig.restart()
+    second = rig.submit(cwd)
+    rig.tick()
+    rig.tick()
+    assert rig.job(second).route == baseline
+    stats = report(rig.jobs.optimizer_report_rows())
+    assert stats["n"] == stats["comparisons"] == 1
+    assert stats["substitutions"] == [{"actual": baseline, "selected": "b/main", "n": 1}]
+    assert stats["outcomes"]["disagree"] == {"ok": 1}
+
+    def broken(*args):
+        raise RuntimeError("unavailable")
+
+    monkeypatch.setattr(dispatcher.optimizer, "evaluate", broken)
+    third = rig.submit(cwd)
+    rig.tick()
+    rig.tick()
+    assert rig.job(third).status == "completed"
+    assert rig.job(third).route == baseline
+    assert report(rig.jobs.optimizer_report_rows())["reasons"]["error"] == 1
+
+    monkeypatch.setattr(rig.jobs, "record_optimizer", broken)
+    fourth = rig.submit(cwd)
+    rig.tick()
+    rig.tick()
+    assert rig.job(fourth).status == "completed"
+    assert rig.job(fourth).route == baseline

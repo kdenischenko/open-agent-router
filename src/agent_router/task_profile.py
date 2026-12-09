@@ -106,6 +106,12 @@ class TaskProfileRecord:
     brief_sha256: str | None
     extractor_error: str | None = None
     extractor_latency_ms: int | None = None
+    extractor_id: str = ""
+    priority: int = 0
+
+    def __post_init__(self) -> None:
+        if not self.extractor_id:
+            object.__setattr__(self, "extractor_id", self.profile.source)
 
 
 @dataclass(frozen=True)
@@ -138,6 +144,7 @@ def declared_profile(raw: Any, *, source: ProfileSource = "caller") -> TaskProfi
 def profile_json(record: TaskProfileRecord) -> dict[str, Any]:
     profile = record.profile
     return {
+        "extractor_id": record.extractor_id,
         "work": profile.work,
         "skills": list(profile.skills),
         "scope": profile.scope,

@@ -965,3 +965,47 @@ def test_route_errors_in_row_orders_by_finish_time(jobstore) -> None:
     jobstore.add_attempt(make_attempt("j_a", 1, "kimi-code", T0, outcome="error", finished_at=t3))
     jobstore.add_attempt(make_attempt("j_b", 1, "kimi-code", T0, outcome="ok", finished_at=t2))
     assert jobstore.route_errors_in_row("kimi-code/model") == (1, t3)
+
+
+def test_purge_removes_optimizer_and_late_profiles(jobstore, tmp_path):
+    from agent_router.task_profile import Brief, TaskProfile, caller_record
+
+    job = make_job("j_purged_shadow", status="completed")
+    job.finished_at = T0
+    record = caller_record(job.id, TaskProfile("fix", (), None), Brief("", "none", 0, None))
+    jobstore.create(job, record)
+    jobstore.record_optimizer(
+        job.id,
+        1,
+        {
+            "actual": "a",
+            "selected": "a",
+            "exploring": True,
+            "reason": "same",
+            "version": 1,
+            "candidates": {},
+        },
+    )
+    assert jobstore.optimizer_recent() == [True]
+    jobstore.purge(T0 + timedelta(days=1), tmp_path / "jobs")
+    jobstore.put_task_profile(record)
+    assert jobstore.profile_records(job.id) == []
+    assert jobstore.optimizer_recent() == []
+
+
+def test_upgrade_v12_adds_shadow_storage_and_preserves_jobs(tmp_path, monkeypatch):
+    store = SqliteStore(tmp_path / "old.sqlite")
+    try:
+        migrate = store.migrate
+        with monkeypatch.context() as patch:
+            patch.setattr(store, "migrate", lambda n, sql: migrate(n, sql) if n < 13 else None)
+            old = SqliteJobStore(store)
+            old.create(make_job("j_before_profiles"))
+        assert store.schema_version() == 12
+        upgraded = SqliteJobStore(store)
+        assert store.schema_version() == 13
+        assert upgraded.get("j_before_profiles").status == "queued"
+        assert upgraded.profile_records("j_before_profiles") == []
+        assert list(upgraded.optimizer_report_rows()) == []
+    finally:
+        store.close()

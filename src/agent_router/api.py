@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import hashlib
 import json
+import logging
 import sqlite3
 import threading
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
@@ -551,9 +552,26 @@ def job_json(
 
 
 def stored_job_json(
-    jobs: Any, job: Job, attempts: Sequence[Attempt], rating: Rating | None = None
+    jobs: Any,
+    job: Job,
+    attempts: Sequence[Attempt],
+    rating: Rating | None = None,
+    *,
+    verbose: bool = False,
 ) -> dict[str, Any]:
-    return job_json(job, attempts, rating, jobs.task_profile(job.id))
+    records = []
+    try:
+        if verbose and hasattr(jobs, "profile_records"):
+            records = jobs.profile_records(job.id)
+        else:
+            profile = jobs.task_profile(job.id)
+            records = [profile] if profile else []
+    except Exception:
+        logging.getLogger(__name__).exception("task profiles unavailable: %s", job.id)
+    data = job_json(job, attempts, rating, records[0] if records else None)
+    if verbose:
+        data["task_profiles"] = [profile_json(record) for record in records]
+    return data
 
 
 def rate(gateway: Gateway, job_id: str, body: RatingBody) -> dict[str, Any]:
@@ -580,6 +598,7 @@ def rate(gateway: Gateway, job_id: str, body: RatingBody) -> dict[str, Any]:
         at=gateway.clock.now(),
     )
     dispatcher.jobs.add_rating(rating)
+    dispatcher.refresh_optimizer(job_id)
     gateway.bus.publish(
         "job.rated",
         {
@@ -774,7 +793,7 @@ def api_router(gateway: Gateway) -> APIRouter:
         }
 
     @router.get("/jobs/{job_id}")
-    def get_job(job_id: str, role: Role = client) -> dict[str, Any]:
+    def get_job(job_id: str, role: Role = client, verbose: bool = False) -> dict[str, Any]:
         dispatcher = tasks()
         job = dispatcher.jobs.get(job_id)
         if job is None:
@@ -784,6 +803,7 @@ def api_router(gateway: Gateway) -> APIRouter:
             job,
             dispatcher.jobs.attempts(job_id),
             dispatcher.jobs.last_rating(job_id),
+            verbose=verbose,
         )
 
     @router.get("/jobs/{job_id}/progress")

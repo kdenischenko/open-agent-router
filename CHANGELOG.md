@@ -8,11 +8,12 @@ All notable changes are documented here. The format follows
 
 ### Added
 
+- Optional `[optimizer]` shadow decisions with monthly quota costs, smoothed route success and
+  an exploration cap. `agent-router report optimizer` compares them with actual choices.
 - Optional shadow task profiles declared through the HTTP API, MCP `submit_job`, and CLI
   `--work`/`--skill`/`--scope`. Referenced local Markdown briefs are bounded and resolved without
   leaving the job or repository root; only their status, count and hash go into schema 13, while
-  the bounded text stays in the job directory. Undeclared profiles are filled asynchronously by
-  local rules or an optional OpenAI-compatible `[task_profile]` extractor with a rules fallback.
+  the bounded text stays in the job directory. Local rules and optional parallel OpenAI-compatible extractors record independent profiles.
   Job JSON includes the recorded profile. `agent-router profile report` summarizes work, skills
   and sources, with separate good-rating and technical-failure shares per model family and work,
   marking cells with fewer than five jobs.

@@ -84,3 +84,48 @@ def build(
         "min_cell_jobs": min_cell_jobs,
         "outcomes": outcomes,
     }
+
+
+def compare(records):
+    from collections import defaultdict
+    from itertools import combinations
+    from statistics import median
+
+    extractors = defaultdict(list)
+    by_job = defaultdict(dict)
+    for record in records:
+        name = record.extractor_id
+        if name not in {"rules", "caller"}:
+            extractors[name].append(record)
+        if record.extractor_error is None:
+            by_job[record.job_id][name] = record.profile
+    pairs = defaultdict(list)
+    for profiles in by_job.values():
+        for left, right in combinations(sorted(profiles), 2):
+            a, b = profiles[left], profiles[right]
+            union = set(a.skills) | set(b.skills)
+            overlap = len(set(a.skills) & set(b.skills)) / len(union) if union else 1.0
+            pairs[left, right].append((a.work == b.work, overlap))
+    agreement = [
+        {
+            "left": left,
+            "right": right,
+            "n": len(values),
+            "work_agreement": sum(x for x, _ in values) / len(values),
+            "skills_jaccard": sum(y for _, y in values) / len(values),
+        }
+        for (left, right), values in sorted(pairs.items())
+    ]
+    stats = []
+    for name, rows in sorted(extractors.items()):
+        latency = [r.extractor_latency_ms for r in rows if r.extractor_latency_ms is not None]
+        stats.append(
+            {
+                "extractor_id": name,
+                "n": len(rows),
+                "error_share": sum(r.extractor_error is not None for r in rows) / len(rows),
+                "timeout_share": sum(r.extractor_error == "timeout" for r in rows) / len(rows),
+                "median_latency_ms": median(latency) if latency else None,
+            }
+        )
+    return {"agreement": agreement, "extractors": stats}

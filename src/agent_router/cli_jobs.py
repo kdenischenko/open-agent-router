@@ -397,10 +397,15 @@ def logs(
 def result(
     job_id: str = typer.Argument(..., help="Job identifier"),
     as_json: bool = typer.Option(False, "--json", help="Print JSON instead of text"),
+    verbose: bool = typer.Option(False, "--verbose", help="Include every shadow profile"),
 ) -> None:
     """Print the status and result of a job without waiting."""
-    job = _job_request(lambda: _gateway().get(f"/api/v1/jobs/{job_id}"))
+    params = {"verbose": "true"} if verbose else {}
+    job = _job_request(lambda: _gateway().get(f"/api/v1/jobs/{job_id}", **params))
     _emit_job(job, as_json)
+    if verbose and not as_json:
+        for profile in job.get("task_profiles", []):
+            typer.echo(json.dumps(profile, ensure_ascii=False))
 
 
 def rate(

@@ -267,12 +267,29 @@ Open the file whose path was printed by `init`. At minimum, configure the follow
    `agent-router classifier report`. If the classifier does not respond within `wait_s` (by
    default, the `primary` timeout plus 0.5 seconds), the job starts with `standard`.
 
-   Independent shadow task profiles need no configuration: local rules label jobs that have no
-   caller declaration. To use a cloud extractor instead, set `[task_profile]` with
-   `kind = "openai"`, `url`, `model`, `api_key_env` and `timeout_s`. For OpenCode Go, use
-   `url = "https://opencode.ai/inference/go/openai/v1"`; its API key and model usage are separate
-   from harness sign-in. Extraction is asynchronous and every failure falls back to rules. See
-   [TASK_PROFILE.md](TASK_PROFILE.md) for declaration options, brief handling and privacy.
+   Local rules record a shadow profile at submit. Add one or more OpenAI-compatible extractors
+   using `[[task_profile.extractors]]` and pick their primary by ID in `[task_profile]`.
+   [Task profiles](TASK_PROFILE.md) includes a complete example and provider privacy details.
+
+   Enable shadow cost collection with the following optional settings. Replace the example
+   pool ID and coefficients with values for your configured percent pool. Coefficients are
+   fractions of one pace window per million tokens.
+
+   ```toml
+   [optimizer]
+   enabled = true
+   kappa = 1.0
+   delta = 0.0
+   explore_min_n = 20
+   explore_max_share = 0.2
+   min_token_samples = 3
+
+   [optimizer.pools.example]
+   share_per_mtok_in = 0.01
+   share_per_mtok_out = 0.05
+   ```
+
+   The optimizer defaults to disabled. USD pools use their existing price table and pace limit.
 
 8. **Job timeouts.** A job is stopped at `tasks.default_timeout_s` (default 14400 s, a hard cap),
    or when its harness prints nothing to stdout or stderr for `tasks.idle_timeout_s`

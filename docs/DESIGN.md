@@ -386,21 +386,45 @@ live/offline: accuracy against ground truth (manual `should_tier` ratings, then 
 jobs rated `good`), the tier confusion matrix, the underestimation rate, latency p50/p95, error
 rate, and a before/after split around the last `mode` change.
 
-Task profiles are separate from this tier classifier. A bounded single-worker queue extracts an
-undeclared profile after submit through `[task_profile]` (`kind = "openai"`, `url`, `model`,
-`api_key_env`, `timeout_s`), with at most 6,000 prompt and 3,000 brief characters. OpenCode Go's
-OpenAI-compatible base URL is `https://opencode.ai/inference/go/openai/v1`; requests include a
-stable `x-opencode-session`. No configuration, missing keys, timeout, HTTP or answer errors all
-leave a local `source = "rules"` profile and an extractor error where applicable. Profiling never
-uses the attempt executor and never changes score, tier, route or job acceptance. See
-`docs/TASK_PROFILE.md`.
+Rules profile every job at submission. Each cloud extractor gets its own bounded queue.
+The job detail selects a single profile from the persisted rows by caller declaration,
+successful primary, remaining successful extractors in configuration order, then rules.
+See [Task profiles](TASK_PROFILE.md) for collection limits and report definitions.
 
-`agent-router profile report` aggregates work, skills and source over `task_profiles`, plus
-model-family × work outcomes. Its SQL marks technical failure from the job error or any attempt
-(`executor_error`, `timeout`, `limit`, `no_route`, `gateway_restarted`); those jobs count in the
-technical share but their ratings are excluded from `good_share`. The quality denominator is the
-number of non-technical jobs with a latest explicit rating. Cells below five jobs are marked, and
-jobs without a route use the `unrouted` family.
+## Shadow cost optimizer
+
+With `optimizer.enabled`, the dispatcher records a second choice for each routing decision.
+The live policy continues to run the job. The optimizer considers the same eligible routes.
+Each record carries a reason: `pinned` (the caller pinned the route), `no_route` (the
+policy found no route), `no_cost_model` (no route has a cost estimate), `explore_capped`,
+`same`, `cheaper` or `error`. A route that needs approval is recorded once, when it is
+chosen. Formula version 1 minimizes
+
+```
+cost = lambda * monthly_share / p
+lambda = 2 / (1 + exp(kappa * urgency))
+```
+
+Missing urgency gives a multiplier of one. USD pools use input and output token prices
+per million, model scale and pace-window USD limit. Percent pools use configured shares
+per million input and output tokens. Window shares are multiplied by window length in
+months (30.4 days per month). A missing price, limit, coefficient pair or token estimate
+leaves the route without a cost estimate.
+
+Input and output medians come from successful attempts with both token counts. The first
+group with enough samples wins, in order of route/tier/mode, route, pool and global history.
+Success uses the latest explicit rating (good = 1), otherwise completion counts as good and partial or failed jobs count as bad.
+A job with any technical failure (executor error, timeout, limit, no route, gateway restart)
+is left out of the quality estimate, even if a later attempt succeeded. The initial global
+prior is 0.85. Quality and route rates
+each use ten prior observations, and route/work uses five. The probability floor is the
+actual route's probability minus `delta`. Exploration is limited by the fraction of the
+last 100 selections that had fewer than `explore_min_n` quality samples.
+
+`agent-router report optimizer --json` compares paired cost estimates, raw monthly shares
+by pool, substitutions, coverage and actual outcomes grouped by agreement. Outcomes refer
+only to observed attempts. The history cache loads when the dispatcher starts and refreshes
+on completion, rating and late profile updates.
 
 ## Route report
 
@@ -520,8 +544,8 @@ and `prompt_chars` let exports omit the text), `attempts` (one row per attempt w
 snapshots, log tail, spend source, decision snapshot), `pool_blocks`, `spend`, `ratings` (note kept
 as hash + length only), `classifier_votes`, `task_profiles` (shadow work, skills, scope, source,
 taxonomy and extractor versions, brief status/hash, extractor error and latency), and `settings`
-(atomic flags, panel epoch, export salt). Schema version 13 adds `task_profiles`; purge removes its
-rows with their jobs.
+(atomic flags, panel epoch, export salt). Schema version 13 adds `task_profiles` and
+`optimizer_decisions`. Purge removes both tables' rows with their jobs.
 The `jobs` table also carries the idempotency key of a submit in the columns `request_caller` and
 `request_id`, with a UNIQUE index on the pair: a second job with the same key cannot be inserted,
 and a NULL `request_id` never collides because SQLite treats NULLs as distinct. The key lives as
@@ -749,7 +773,7 @@ wait returns.
 | `statusline.py` | Claude Code status line script (posts rate limits to the gateway) |
 | `task_profile.py` | Task profile schema, caller validation and bounded local brief resolution |
 | `task_profile_extractor.py` | OpenAI-compatible profile extraction and local rules fallback |
-| `task_profile_queue.py` | Single-worker asynchronous profile extraction queue |
+| `task_profile_queue.py` | Independent asynchronous queues for profile extractors |
 | `task_profile_report.py` | Work/skill/source aggregates and family-by-work outcomes |
 | `store.py` | SQLite storage for observations and counter samples |
 | `usage.py` | Usage source protocol and spec, mapping of source points to window observations, staleness rule (`is_stale`) |

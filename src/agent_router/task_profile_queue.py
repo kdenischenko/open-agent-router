@@ -1,13 +1,15 @@
-"""One background worker for shadow task profiles, independent of job executors."""
+"""Bounded background workers for shadow task profiles, independent of job executors."""
 
 from __future__ import annotations
 
+import logging
 import threading
 from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from agent_router.config import Mode, TaskProfileSettings
+from agent_router.config_model import ExtractorSettings
 from agent_router.task_profile import (
     RULES_VERSION,
     Brief,
@@ -27,17 +29,19 @@ class _Work:
     request_kind: str | None
 
 
-class ProfileQueue:
+class _Worker:
     """Bounded asynchronous extraction; overflow still produces a local rules profile."""
 
     def __init__(
         self,
-        settings: TaskProfileSettings,
+        settings: ExtractorSettings,
         *,
         extract: Callable[..., Extraction] = extract_profile,
         backlog: int = PROFILE_BACKLOG,
         start: bool = True,
+        priority: int = 0,
     ) -> None:
+        self._priority = priority
         self._settings = settings
         self._extract = extract
         self._backlog = backlog
@@ -60,7 +64,7 @@ class ProfileQueue:
             work.brief.count,
             work.brief.sha256,
             error,
-            0 if error is not None else None,
+            None,
         )
 
     def submit(
@@ -115,7 +119,18 @@ class ProfileQueue:
     def drain(self) -> list[TaskProfileRecord]:
         with self._cond:
             ready, self._ready = self._ready, []
-            return ready
+        for record in ready:
+            if record.extractor_error:
+                logging.getLogger(__name__).warning(
+                    "profile extractor %s failed for %s: %s",
+                    self._settings.id,
+                    record.job_id,
+                    record.extractor_error,
+                )
+        return [
+            replace(record, extractor_id=self._settings.id, priority=self._priority)
+            for record in ready
+        ]
 
     def _run(self) -> None:
         while True:
@@ -127,7 +142,7 @@ class ProfileQueue:
             with self._cond:
                 if self._closed:
                     return
-                self._cond.wait(timeout=1.0)
+                self._cond.wait_for(lambda: self._closed or self._pending)
 
     def shutdown(self, wait: bool = True, cancel_futures: bool = False) -> None:
         with self._cond:
@@ -136,3 +151,32 @@ class ProfileQueue:
         thread = self._thread
         if wait and thread is not None and thread is not threading.current_thread():
             thread.join()
+
+
+class ProfileQueue:
+    """One bounded worker per configured extractor."""
+
+    def __init__(
+        self,
+        settings: TaskProfileSettings,
+        *,
+        extract=extract_profile,
+        backlog=PROFILE_BACKLOG,
+        start=True,
+    ):
+        ordered = sorted(settings.configured(), key=lambda item: item.id != settings.primary)
+        self.workers = [
+            _Worker(item, extract=extract, backlog=backlog, start=start, priority=i)
+            for i, item in enumerate(ordered)
+        ]
+
+    def submit(self, job_id, prompt, brief, mode, request_kind):
+        for worker in self.workers:
+            worker.submit(job_id, prompt, brief, mode, request_kind)
+
+    def drain(self):
+        return [record for worker in self.workers for record in worker.drain()]
+
+    def shutdown(self, wait=True, cancel_futures=False):
+        for worker in self.workers:
+            worker.shutdown(wait, cancel_futures)

@@ -336,6 +336,8 @@ def test_submit_stores_caller_task_profile_and_resolved_brief(api, rig) -> None:
     assert profile["brief_sha256"] == hashlib.sha256(brief.encode("utf-8")).hexdigest()
     assert profile["extractor_error"] is None
     assert profile["extractor_latency_ms"] is None
+    detail = api.get(f"/api/v1/jobs/{job_id}?verbose=true", headers=cl(rig)).json()
+    assert [r["extractor_id"] for r in detail["task_profiles"]] == ["caller", "rules"]
 
 
 @requires_git
@@ -358,24 +360,25 @@ def test_submit_without_declaration_records_rules_profile_asynchronously(api, ri
 def test_slow_profile_extractor_does_not_delay_submit(api, rig) -> None:
     entered = threading.Event()
     release = threading.Event()
-    extract = rig.dispatcher.profile_executor._extract
+    from agent_router.config import TaskProfileSettings
+    from agent_router.task_profile import TaskProfile
+    from agent_router.task_profile_extractor import Extraction
+    from agent_router.task_profile_queue import ProfileQueue
 
     def slow_extract(**kwargs):
         entered.set()
         assert release.wait(5)
-        return extract(**kwargs)
+        return Extraction(TaskProfile("research", (), None, "extractor"), "test", None, 1)
 
-    rig.dispatcher.profile_executor._extract = slow_extract
+    rig.dispatcher.profile_executor.shutdown()
+    rig.dispatcher.profile_executor = ProfileQueue(
+        TaskProfileSettings(kind="openai"), extract=slow_extract
+    )
     try:
         job_id = post(api, rig, prompt="Research the repository")
         assert entered.wait(1)
     finally:
         release.set()
-    for _ in range(100):
-        rig.dispatcher.tick()
-        if rig.jobs.task_profile(job_id) is not None:
-            break
-        time.sleep(0.01)
     assert rig.jobs.task_profile(job_id).profile.source == "rules"
 
 
