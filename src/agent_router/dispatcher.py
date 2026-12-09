@@ -912,7 +912,7 @@ class Dispatcher(RecoveryMixin):
         job.reason = reason_with_note(choice, decision)
         job_dir = self.home / "jobs" / job.id
         prompt_file = job_dir / "prompt.md"
-        text = with_preamble(job.request.prompt, job.request.mode)
+        text = with_preamble(job.request.prompt, job.request.mode, job.tier)
         try:
             job_dir.mkdir(parents=True, exist_ok=True)
             prompt_file.write_text(text, encoding="utf-8", newline="\n")

@@ -61,6 +61,33 @@ def test_preamble_read_adds_read_only_rule() -> None:
     assert read.endswith("---\nlook around")
 
 
+def _plan_lines(text: str) -> list[str]:
+    block = text.split("Plan of work:\n")[1].split("\n---")[0]
+    return [line for line in block.splitlines() if line.startswith("- ")]
+
+
+def test_preamble_strong_has_no_plan_block() -> None:
+    assert "Plan of work" not in with_preamble("do the thing", "write", "strong")
+
+
+def test_preamble_cheap_gets_the_finest_plan_block() -> None:
+    cheap = with_preamble("do the thing", "write", "cheap")
+    standard = with_preamble("do the thing", "write", "standard")
+    assert cheap.endswith("---\ndo the thing")
+    assert "small model" in cheap and "small model" not in standard
+    # the weakest models get more, finer-grained instructions
+    assert len(_plan_lines(cheap)) > len(_plan_lines(standard))
+    for text in (cheap, standard):
+        assert "numbered list" in text
+        assert "split it into smaller steps" in text
+
+
+def test_preamble_standard_plan_stacks_with_read_only_rule() -> None:
+    text = with_preamble("look around", "read", "standard")
+    assert "Plan of work:" in text and "read-only" in text
+    assert text.endswith("---\nlook around")
+
+
 @pytest.mark.parametrize(
     "text",
     [
