@@ -6,6 +6,7 @@ import os
 import re
 import tomllib
 from collections.abc import Collection, Mapping
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 from importlib import resources
 from pathlib import Path
@@ -14,6 +15,8 @@ from typing import Any
 import platformdirs
 
 from agent_router.config_classifier import (
+    _check_api_key_env,
+    _check_classifier_address,
     _parse_classifier,
 )
 from agent_router.config_model import (
@@ -26,6 +29,7 @@ from agent_router.config_model import (
     HealthSettings,
     Mode,
     ModelSettings,
+    OptimizerSettings,
     Pool,
     PoolUsage,
     Route,
@@ -34,6 +38,7 @@ from agent_router.config_model import (
     SpendSource,
     StatuslineSettings,
     StorageSettings,
+    TaskProfileSettings,
     TaskSettings,
     Tier,
     UpstreamSettings,
@@ -82,6 +87,7 @@ __all__ = [
     "SpendSource",
     "StatuslineSettings",
     "StorageSettings",
+    "TaskProfileSettings",
     "TaskSettings",
     "Tier",
     "TIERS",
@@ -719,6 +725,8 @@ _ROOT_KEYS = frozenset(
         "upstreams",
         "usage",
         "health",
+        "task_profile",
+        "optimizer",
     }
 )
 _SERVER_KEYS = frozenset(
@@ -783,6 +791,93 @@ def _parse_health(value: Any, errors: list[str]) -> HealthSettings:
     )
 
 
+_TASK_PROFILE_KEYS = frozenset({"kind", "url", "model", "timeout_s", "api_key_env"})
+
+
+def _parse_task_profile(value: Any, errors: list[str]) -> TaskProfileSettings:
+    raw = _table(value, "task_profile", errors)
+    if "extractors" in raw or "primary" in raw:
+        _check_keys(raw, {"extractors", "primary"}, "task_profile", errors)
+        entries = raw.get("extractors")
+        if not isinstance(entries, list) or not entries:
+            errors.append("task_profile.extractors: expected a non-empty list")
+            return TaskProfileSettings()
+        extractors = []
+        ids = set()
+        for entry in entries:
+            item = dict(_table(entry, "task_profile.extractors", errors))
+            name = _text(item.pop("id", ""), "task_profile.extractors.id", errors)
+            if not name or name in ids or name in {"rules", "caller"}:
+                errors.append("task_profile.extractors.id: expected a unique non-reserved id")
+            ids.add(name)
+            item.setdefault("kind", "openai")
+            settings = _parse_single_profile(item, errors)
+            if settings.kind != "openai":
+                errors.append("task_profile.extractors.kind: expected openai")
+            extractors.append(replace(settings, id=name))
+        primary = _text(raw.get("primary", extractors[0].id), "task_profile.primary", errors)
+        if primary not in ids:
+            errors.append("task_profile.primary: unknown extractor")
+        return TaskProfileSettings(extractors=tuple(extractors), primary=primary)
+    return _parse_single_profile(raw, errors)
+
+
+def _parse_single_profile(raw: dict, errors: list[str]) -> TaskProfileSettings:
+    _check_keys(raw, _TASK_PROFILE_KEYS, "task_profile", errors)
+    defaults = TaskProfileSettings()
+    kind = _choice(
+        raw.get("kind", defaults.kind),
+        ("none", "openai"),
+        "task_profile.kind",
+        errors,
+        defaults.kind,
+    )
+    url = _text(raw.get("url", defaults.url), "task_profile.url", errors)
+    raw_key_env = raw.get("api_key_env")
+    address_key_env = raw_key_env if isinstance(raw_key_env, str) and raw_key_env else None
+    _check_classifier_address(url, address_key_env, "task_profile.url", errors)
+    api_key_env = _check_api_key_env(raw_key_env, "task_profile.api_key_env", errors)
+    model = _text(raw.get("model", defaults.model), "task_profile.model", errors)
+    timeout_s = _number(
+        raw.get("timeout_s", defaults.timeout_s), "task_profile.timeout_s", errors, 8
+    )
+    if timeout_s <= 0:
+        errors.append("task_profile.timeout_s: must be positive")
+    return TaskProfileSettings(kind, url, model, timeout_s, api_key_env)
+
+
+def _parse_optimizer(value: Any, pool_ids: set[str], errors: list[str]) -> OptimizerSettings:
+    raw = _table(value, "optimizer", errors)
+    defaults = OptimizerSettings()
+    _check_keys(raw, set(vars(defaults)), "optimizer", errors)
+    values = {}
+    for key in ("kappa", "delta", "explore_min_n", "explore_max_share", "min_token_samples"):
+        default = getattr(defaults, key)
+        parse = _integer if isinstance(default, int) else _number
+        number = parse(raw.get(key, default), f"optimizer.{key}", errors, default)
+        if (
+            number < 0
+            or (key in {"delta", "explore_max_share"} and number > 1)
+            or (key == "min_token_samples" and number < 1)
+        ):
+            errors.append(f"optimizer.{key}: out of range")
+        values[key] = number
+    enabled = _boolean(raw.get("enabled", False), "optimizer.enabled", errors, False)
+    coefficients = {}
+    for pool, entry in _table(raw.get("pools"), "optimizer.pools", errors).items():
+        label = f"optimizer.pools.{pool}"
+        if pool not in pool_ids:
+            errors.append(f"{label}: unknown pool")
+        item = _table(entry, label, errors)
+        keys = ("share_per_mtok_in", "share_per_mtok_out")
+        _check_keys(item, set(keys), label, errors)
+        pair = tuple(_number(item.get(k), f"{label}.{k}", errors, 0) for k in keys)
+        if min(pair) < 0:
+            errors.append(f"{label}: coefficients must be non-negative")
+        coefficients[pool] = pair
+    return OptimizerSettings(enabled=enabled, pools=coefficients, **values)
+
+
 def load_config(path: Path) -> Config:
     try:
         with path.open("rb") as stream:
@@ -803,6 +898,8 @@ def load_config(path: Path) -> Config:
     models = _parse_models(raw.get("models"), pool_ids, errors)
     statusline = _parse_statusline(raw.get("statusline"), pools, errors)
     classifier = _parse_classifier(raw.get("classifier"), errors)
+    task_profile = _parse_task_profile(raw.get("task_profile"), errors)
+    optimizer = _parse_optimizer(raw.get("optimizer"), pool_ids, errors)
     storage = _parse_storage(raw.get("storage"), errors)
     usage = _parse_usage(raw.get("usage"), errors)
     health = _parse_health(raw.get("health"), errors)
@@ -851,6 +948,8 @@ def load_config(path: Path) -> Config:
         auto_update=auto_update,
         usage=usage,
         health=health,
+        task_profile=task_profile,
+        optimizer=optimizer,
     )
     from agent_router import registry
 

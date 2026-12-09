@@ -75,6 +75,20 @@ kind = "none"
 # model = "tev1:4b-q4_K_M"
 # timeout_s = 3
 
+# Rules run at submit. Each optional extractor gets a separate background worker.
+# [task_profile]
+# primary = "cloud"
+# [[task_profile.extractors]]
+# id = "cloud"
+# kind = "openai"
+# url = "https://opencode.ai/inference/go/openai/v1"
+# model = "qwen3.8-flash"
+# api_key_env = "OPENCODE_GO_API_KEY"
+# timeout_s = 8
+
+# [optimizer]
+# enabled = true  # record cost comparisons for report optimizer
+
 [storage]
 backend = "sqlite"
 # retention_days = 30  # omit to keep job history forever; purge is manual

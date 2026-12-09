@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Literal
 
 from agent_router.config import TIERS, Config, Mode, SpendSource, TaskSettings, Tier
+from agent_router.task_profile import TaskProfile
 from agent_router.worktree import TreeSnapshot, WorktreeError, repo_root
 
 Status = Literal[
@@ -66,6 +67,7 @@ class JobRequest:
     review_of: str | None = None  # id of the job this review job looks at; requires kind=review
     # idempotency key of the caller: a repeated submit with the same key gets the existing job
     request_id: str | None = None
+    task_profile: TaskProfile | None = None
 
 
 @dataclass

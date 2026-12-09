@@ -184,6 +184,11 @@ Several models can vote side by side: in `shadow` mode they only record votes, a
 of them decide. Configuration examples, what the classifier receives and measured results are
 in [docs/CLASSIFIER.md](https://github.com/kdenischenko/open-agent-router/blob/main/docs/CLASSIFIER.md).
 
+Independent of tier classification, the gateway records a shadow task profile (`work`, skill tags
+and scope) and resolves bounded local Markdown briefs. Local rules and optional parallel OpenAI-compatible extractors profile every job. This is observation
+data and never affects routing. See
+[docs/TASK_PROFILE.md](https://github.com/kdenischenko/open-agent-router/blob/main/docs/TASK_PROFILE.md).
+
 ## Dashboard
 
 <picture>
@@ -288,10 +293,10 @@ option.
 | `calibrate POOL WINDOW PERCENT` | Record the usage your subscription shows; `--resets-at` or `--resets-in 10d` sets the reset of a fixed window, a rolling window takes none (admin token) |
 | `usage refresh [POOL]` | Read the usage sources now and record what they report; without a pool every pool with a source outside `manual` mode is read, and a pool read within the last 60 s is skipped (admin token) |
 | `unblock POOL` | Remove a pool block set after a limit hit (admin token) |
-| `run [TEXT]` | Submit a job and wait up to 100 s; `--no-wait` prints the job id, `-` reads the prompt from stdin; without `--route` the gateway alone picks the route, `--route ROUTE` pins it (excluding pools or preferring routes is rejected with `routing_override`: pin a route instead), `--kind KIND` marks the job as `code`, `review`, `research` or `other`, `--review-of JOB` submits a review kept off the model and pool that wrote the code, `--request-id ID` makes a repeated submit return the existing job |
+| `run [TEXT]` | Submit a job and wait up to 100 s; `--no-wait` prints the job id, `-` reads the prompt from stdin; without `--route` the gateway alone picks the route, `--route ROUTE` pins it (excluding pools or preferring routes is rejected with `routing_override`: pin a route instead), `--kind KIND` marks the job as `code`, `review`, `research` or `other`, `--work`, repeated `--skill` and `--scope` declare a shadow task profile without changing routing, `--review-of JOB` submits a review kept off the model and pool that wrote the code, `--request-id ID` makes a repeated submit return the existing job |
 | `wait JOB_ID` | Wait for a job and print its result; retries for up to 10 s while the gateway restarts |
 | `logs JOB_ID` | Print the live output of the running attempt (route, elapsed time, last sign of life, tail of the attempt log); `--follow` keeps printing new lines until the job ends |
-| `result JOB_ID` | Print the status and result of a job without waiting |
+| `result JOB_ID` | Print the status and result of a job without waiting; `--verbose` includes all shadow profiles |
 | `rate JOB_ID good\|bad\|partial` | Rate a finished job; the last rating wins, a `--note` is stored as hash and length only |
 | `jobs` | List jobs with status, route, tier and creation time, optionally by `--status` |
 | `cancel JOB_ID` | Cancel a queued or running job |
@@ -302,6 +307,8 @@ option.
 | `backup [PATH]` | Copy the gateway database consistently while it is being written; without a path writes `<home>/backups/agent-router-<UTC timestamp>.sqlite`, `--keep N` keeps the newest N timestamp-named backups in the target directory |
 | `classifier report` | Show classifier votes, errors and accuracy against ratings; `--json` adds the tier matrix and latency |
 | `classifier eval --models ID,...` | Replay past prompts through offline classifier models |
+| `profile report` | Compare extractor agreement, errors and latency; show shadow work/skill/source distributions and model-family × work outcomes; good ratings exclude technical failures, cells with fewer than 5 jobs are marked; `--json` prints all aggregates |
+| `report optimizer` | Compare recorded shadow cost choices, quota shares, substitutions and observed outcomes; `--json` prints aggregates |
 | `report routes` | Scorecard with one row per route, tier and mode: job and attempt outcomes, rating shares, duration/token/cost medians (estimates marked `~`); rows with at least 5 jobs are ranked by good share, the rest are listed as unranked; `--since DATE` limits the window, `--json` prints the rows |
 
 Job history is kept forever by default. To bound it, set `retention_days = 30` in `[storage]`,

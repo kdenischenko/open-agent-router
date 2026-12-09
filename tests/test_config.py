@@ -719,6 +719,37 @@ def test_classifier_key_env_with_models_is_rejected(tmp_path: Path, config_modul
     assert "classifier: old form and [[classifier.models]] used together" in messages
 
 
+def test_task_profile_openai_settings_are_loaded(tmp_path: Path, config_module) -> None:
+    text = VALID_CONFIG + (
+        '\n[task_profile]\nkind = "openai"\n'
+        'url = "https://extractor.example.com/v1"\n'
+        'model = "cheap-model"\napi_key_env = "TASK_PROFILE_KEY"\ntimeout_s = 8\n'
+    )
+
+    settings = load_text(tmp_path, config_module, text).task_profile
+
+    assert settings.kind == "openai"
+    assert settings.url == "https://extractor.example.com/v1"
+    assert settings.model == "cheap-model"
+    assert settings.api_key_env == "TASK_PROFILE_KEY"
+    assert settings.timeout_s == 8
+
+
+def test_task_profile_remote_endpoint_requires_https_and_key(tmp_path: Path, config_module) -> None:
+    text = VALID_CONFIG + (
+        '\n[task_profile]\nkind = "openai"\n'
+        'url = "http://extractor.example.com/v1"\nmodel = "cheap-model"\n'
+    )
+
+    messages = error_messages(tmp_path, config_module, text)
+
+    assert "task_profile.url: address must be loopback, or https with api_key_env" in messages
+
+
+def test_task_profile_defaults_to_rules_only(config) -> None:
+    assert config.task_profile.kind == "none"
+
+
 def test_init_template_has_routing_keys(default_config) -> None:
     assert default_config.models["kimi-k3.1-pro"].prefer == ("kimi-code", "opencode-go")
     routes = {route.id: route for route in default_config.routes}

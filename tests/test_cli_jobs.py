@@ -581,6 +581,33 @@ def test_run_sends_options_and_absolute_cwd(
     assert gateway.tokens_used == [gateway.client_token]
 
 
+def test_run_sends_task_profile(runner: CliRunner, gateway: FakeGateway) -> None:
+    result = runner.invoke(
+        cli.app,
+        [
+            "run",
+            "--no-wait",
+            "--work",
+            "fix",
+            "--skill",
+            "python",
+            "--skill",
+            "testing",
+            "--scope",
+            "multi_file",
+            _RUN_PROMPT,
+        ],
+    )
+
+    assert result.exit_code == 0
+    body = gateway.calls[0][2]
+    assert body["task_profile"] == {
+        "work": "fix",
+        "skills": ["python", "testing"],
+        "scope": "multi_file",
+    }
+
+
 def test_run_sends_exclude_pools_as_a_list(runner: CliRunner, gateway: FakeGateway) -> None:
     result = runner.invoke(
         cli.app,

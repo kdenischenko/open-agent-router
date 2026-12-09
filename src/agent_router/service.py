@@ -513,6 +513,9 @@ def build_dispatcher(
 
         flags = SqliteSettings(store) if isinstance(store, SqliteStore) else None
         votes = VoteQueue(config.classifier, now=clock.now, flags=flags)
+    from agent_router.task_profile_queue import ProfileQueue
+
+    profiles = ProfileQueue(config.task_profile)
     return Dispatcher(
         config,
         store,
@@ -525,6 +528,7 @@ def build_dispatcher(
         Path(home),
         tz,
         votes=votes,
+        profiles=profiles,
     )
 
 

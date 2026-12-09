@@ -1,4 +1,4 @@
-"""Job store: the JobStore protocol and a SQLite implementation (schema version 11)."""
+"""Job store: the JobStore protocol and a SQLite implementation (schema version 13)."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import contextlib
 import json
 import re
 import shutil
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -31,6 +31,8 @@ from agent_router.projects import job_project
 from agent_router.route_report import AttemptSample, JobSample
 from agent_router.spend import SpendBucket, SpendEntry, SpendTotal
 from agent_router.store import STORAGE_GROUP, SqliteStore, Store, from_us, plugin_call, to_us
+from agent_router.task_profile import TaskProfile, TaskProfileRecord
+from agent_router.task_profile_report import ProfileSample
 
 _JOB_DIR_NAME = re.compile(r"j_[0-9a-f]{12}")
 
@@ -48,7 +50,25 @@ class GatewayUsage:
 class JobStore(Protocol):
     """The core knows only this protocol."""
 
-    def create(self, job: Job) -> None: ...
+    def create(self, job: Job, task_profile: TaskProfileRecord | None = None) -> None: ...
+
+    def put_task_profile(self, record: TaskProfileRecord) -> None: ...
+
+    def task_profile(self, job_id: str) -> TaskProfileRecord | None: ...
+
+    def task_profile_samples(self) -> builtins.list[ProfileSample]: ...
+
+    def profile_records(self, job_id: str | None = None) -> builtins.list[TaskProfileRecord]: ...
+
+    def record_optimizer(self, job_id: str, n: int, data: dict) -> None: ...
+
+    def optimizer_recent(self) -> builtins.list[bool]: ...
+
+    def optimizer_history(
+        self, job_id: str | None = None, *, before: datetime | None = None
+    ) -> Iterable[Sequence[Any]]: ...
+
+    def optimizer_report_rows(self) -> Iterable[Sequence[Any]]: ...
 
     def get(self, job_id: str) -> Job | None: ...
 
@@ -289,6 +309,36 @@ _SCHEMA_V11 = (
     "CREATE UNIQUE INDEX jobs_request ON jobs (request_caller, request_id)",
 )
 
+_SCHEMA_V13 = (
+    """
+    CREATE TABLE task_profiles (
+        job_id TEXT NOT NULL,
+        work TEXT NOT NULL,
+        skills TEXT NOT NULL,
+        scope TEXT,
+        source TEXT NOT NULL,
+        taxonomy_version TEXT NOT NULL,
+        extractor_version TEXT NOT NULL,
+        brief_resolved TEXT NOT NULL,
+        brief_count INTEGER NOT NULL,
+        brief_sha256 TEXT,
+        extractor_error TEXT,
+        extractor_latency_ms INTEGER,
+        extractor_id TEXT NOT NULL,
+        priority INTEGER NOT NULL,
+        PRIMARY KEY(job_id, extractor_id)
+    )
+    """,
+    """CREATE TABLE optimizer_decisions (
+        seq INTEGER PRIMARY KEY, job_id TEXT NOT NULL, n INTEGER NOT NULL,
+        actual_route TEXT, optimizer_route TEXT, work TEXT, work_source TEXT,
+        reason TEXT NOT NULL, formula_version INTEGER NOT NULL,
+        exploring INTEGER, candidates TEXT NOT NULL
+    )""",
+    "CREATE INDEX optimizer_job ON optimizer_decisions(job_id, n)",
+    "CREATE INDEX task_profiles_work ON task_profiles (work, source)",
+)
+
 
 def _newer(alias: str, condition: str = "") -> str:
     """SQL: an observation of the candidate's window recorded after the candidate."""
@@ -349,6 +399,7 @@ def migrate_jobs_schema(store: Store) -> None:
     store.migrate(10, _SCHEMA_V10)
     store.migrate(11, _SCHEMA_V11)
     store.migrate(12, ["ALTER TABLE observations ADD COLUMN length_s INTEGER"])
+    store.migrate(13, _SCHEMA_V13)
     # a new migration also raises store.LATEST_SCHEMA
 
 
@@ -467,6 +518,15 @@ def _job_data(job: Job) -> str:
             "preferred_routes": list(request.preferred_routes),
             "review_of": request.review_of,
             "request_id": request.request_id,
+            "task_profile": None
+            if request.task_profile is None
+            else {
+                "work": request.task_profile.work,
+                "skills": list(request.task_profile.skills),
+                "scope": request.task_profile.scope,
+                "source": request.task_profile.source,
+                "taxonomy_version": request.task_profile.taxonomy_version,
+            },
         },
         "tier": job.tier,
         "tier_source": job.tier_source,
@@ -515,6 +575,9 @@ def _job(row: Sequence[Any]) -> Job:
             preferred_routes=tuple(request.get("preferred_routes", [])),
             review_of=request.get("review_of"),
             request_id=request.get("request_id"),
+            task_profile=None
+            if request.get("task_profile") is None
+            else TaskProfile(**request["task_profile"]),
         ),
         status=status,
         tier=data["tier"],
@@ -664,6 +727,71 @@ def _vote(row: Sequence[Any]) -> Vote:
     )
 
 
+_PROFILE_ORDER = (
+    "CASE WHEN extractor_id = 'caller' THEN 0 WHEN source = 'extractor' "
+    "AND extractor_error IS NULL THEN 1 WHEN extractor_id = 'rules' THEN 2 ELSE 3 END, priority"
+)
+
+_TASK_PROFILE_COLUMNS = (
+    "job_id, work, skills, scope, source, taxonomy_version, extractor_version,"
+    " brief_resolved, brief_count, brief_sha256, extractor_error, extractor_latency_ms,"
+    " extractor_id, priority"
+)
+
+
+def _task_profile_values(record: TaskProfileRecord) -> tuple[Any, ...]:
+    profile = record.profile
+    return (
+        record.job_id,
+        profile.work,
+        json.dumps(profile.skills, ensure_ascii=False),
+        profile.scope,
+        profile.source,
+        profile.taxonomy_version,
+        record.extractor_version,
+        record.brief_resolved,
+        record.brief_count,
+        record.brief_sha256,
+        record.extractor_error,
+        record.extractor_latency_ms,
+        record.extractor_id,
+        record.priority,
+    )
+
+
+def _put_task_profile(conn: Any, record: TaskProfileRecord) -> None:
+    assignments = ", ".join(
+        f"{name} = excluded.{name}" for name in _TASK_PROFILE_COLUMNS.split(", ")[1:]
+    )
+    conn.execute(
+        f"INSERT INTO task_profiles ({_TASK_PROFILE_COLUMNS})"
+        f" VALUES ({', '.join('?' for _ in range(14))})"
+        f" ON CONFLICT(job_id, extractor_id) DO UPDATE SET {assignments}",
+        _task_profile_values(record),
+    )
+
+
+def _task_profile(row: Sequence[Any]) -> TaskProfileRecord:
+    return TaskProfileRecord(
+        job_id=row[0],
+        profile=TaskProfile(
+            work=row[1],
+            skills=tuple(json.loads(row[2])),
+            scope=row[3],
+            source=row[4],
+            taxonomy_version=row[5],
+        ),
+        extractor_version=row[6],
+        brief_resolved=row[7],
+        brief_count=row[8],
+        brief_sha256=row[9],
+        extractor_error=row[10],
+        extractor_latency_ms=row[11],
+        extractor_id=row[12],
+        priority=row[13],
+    )
+
+
 class SqliteJobStore:
     """Jobs, attempts, spend, and pool blocks in the observation store's SQLite file."""
 
@@ -678,7 +806,7 @@ class SqliteJobStore:
 
     # --- jobs -------------------------------------------------------------------
 
-    def create(self, job: Job) -> None:
+    def create(self, job: Job, task_profile: TaskProfileRecord | None = None) -> None:
         with self._store.transaction() as conn:
             conn.execute(
                 f"INSERT INTO jobs ({self._JOB_COLUMNS}, request_caller, request_id)"
@@ -693,6 +821,92 @@ class SqliteJobStore:
                     job.request.request_id,
                 ),
             )
+            if task_profile is not None:
+                _put_task_profile(conn, task_profile)
+
+    def put_task_profile(self, record: TaskProfileRecord) -> None:
+        with self._store.transaction() as conn:
+            if conn.execute("SELECT 1 FROM jobs WHERE id=?", (record.job_id,)).fetchone():
+                _put_task_profile(conn, record)
+
+    def task_profile(self, job_id: str) -> TaskProfileRecord | None:
+        row = (
+            self._store.connection()
+            .execute(
+                f"SELECT {_TASK_PROFILE_COLUMNS} FROM task_profiles WHERE job_id = ?"
+                f" ORDER BY {_PROFILE_ORDER} LIMIT 1",
+                (job_id,),
+            )
+            .fetchone()
+        )
+        return None if row is None else _task_profile(row)
+
+    def record_optimizer(self, job_id: str, n: int, data: dict) -> None:
+        with self._store.transaction() as conn:
+            conn.execute(
+                "INSERT INTO optimizer_decisions(job_id,n,actual_route,optimizer_route,"
+                "work,work_source,reason,formula_version,exploring,candidates)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (
+                    job_id,
+                    n,
+                    data["actual"],
+                    data["selected"],
+                    data.get("work"),
+                    data.get("work_source"),
+                    data["reason"],
+                    data["version"],
+                    data.get("exploring"),
+                    json.dumps(data["candidates"], allow_nan=False),
+                ),
+            )
+
+    def optimizer_recent(self) -> builtins.list[bool]:
+        rows = self._store.connection().execute(
+            "SELECT exploring FROM optimizer_decisions WHERE optimizer_route IS NOT NULL"
+            " ORDER BY seq DESC LIMIT 100"
+        )
+        return [bool(row[0]) for row in reversed(rows.fetchall())]
+
+    def optimizer_report_rows(self):
+        return self._store.connection().execute(
+            "SELECT d.actual_route,d.optimizer_route,d.reason,d.candidates,j.status,a.outcome,"
+            "(SELECT value FROM ratings WHERE job_id=j.id ORDER BY id DESC LIMIT 1),"
+            "json_extract(j.data, '$.route') FROM optimizer_decisions d "
+            "JOIN jobs j ON j.id=d.job_id "
+            "LEFT JOIN attempts a ON a.job_id=d.job_id AND a.n=d.n AND a.route=d.actual_route "
+            "AND d.seq=(SELECT MAX(last.seq) FROM optimizer_decisions last WHERE "
+            "last.job_id=d.job_id AND last.n=d.n) ORDER BY d.seq"
+        )
+
+    def optimizer_history(self, job_id: str | None = None, *, before: datetime | None = None):
+        query = (
+            "SELECT j.id, j.status, json_extract(j.data,'$.route'), json_extract(j.data,'$.tier'), "
+            "json_extract(j.data,'$.request.mode'), json_extract(j.data,'$.error_code'), "
+            "(SELECT work FROM task_profiles WHERE job_id=j.id "
+            f"ORDER BY {_PROFILE_ORDER} LIMIT 1), "
+            "(SELECT value FROM ratings WHERE job_id=j.id ORDER BY id DESC LIMIT 1), "
+            "a.route,a.pool,a.outcome,a.tokens_in,a.tokens_out,a.n "
+            "FROM jobs j LEFT JOIN attempts a ON a.job_id=j.id WHERE j.finished_at IS NOT NULL"
+        )
+        params = []
+        if job_id is not None:
+            query += " AND j.id=?"
+            params.append(job_id)
+        if before is not None:
+            query += " AND j.finished_at<=?"
+            params.append(to_us(before))
+        return self._store.connection().execute(query, params)
+
+    def profile_records(self, job_id: str | None = None) -> builtins.list[TaskProfileRecord]:
+        query = f"SELECT {_TASK_PROFILE_COLUMNS} FROM task_profiles"
+        params = () if job_id is None else (job_id,)
+        if params:
+            query += " WHERE job_id = ?"
+        rows = self._store.connection().execute(
+            query + f" ORDER BY job_id, {_PROFILE_ORDER}", params
+        )
+        return [_task_profile(row) for row in rows]
 
     def get(self, job_id: str) -> Job | None:
         row = (
@@ -822,7 +1036,13 @@ class SqliteJobStore:
             with self._store.transaction() as conn:
                 rows = conn.execute(query, (moment,)).fetchall()
                 job_ids = [row[0] for row in rows]
-                for table in ("attempts", "ratings", "classifier_votes"):
+                for table in (
+                    "attempts",
+                    "ratings",
+                    "classifier_votes",
+                    "task_profiles",
+                    "optimizer_decisions",
+                ):
                     conn.execute(
                         f"DELETE FROM {table} WHERE job_id IN"
                         " (SELECT id FROM jobs WHERE"
@@ -1100,6 +1320,35 @@ class SqliteJobStore:
                 )
             )
         return result
+
+    def task_profile_samples(self) -> builtins.list[ProfileSample]:
+        rows = self._store.connection().execute(
+            "SELECT p.work, p.skills, p.source, json_extract(j.data, '$.route'),"
+            " j.finished_at IS NOT NULL,"
+            " (SELECT r.value FROM ratings r WHERE r.job_id = j.id"
+            "  ORDER BY r.id DESC LIMIT 1),"
+            " CASE WHEN json_extract(j.data, '$.error_code') IN"
+            "   ('executor_error', 'timeout', 'limit', 'no_route', 'gateway_restarted')"
+            "  OR EXISTS (SELECT 1 FROM attempts a WHERE a.job_id = j.id"
+            "   AND a.outcome IN ('error', 'timeout', 'limit', 'gateway_restarted'))"
+            "  THEN 1 ELSE 0 END"
+            " FROM task_profiles p JOIN jobs j ON j.id = p.job_id"
+            " WHERE p.rowid = (SELECT rowid FROM task_profiles WHERE job_id = j.id"
+            f" ORDER BY {_PROFILE_ORDER} LIMIT 1)"
+            " ORDER BY j.created_at, j.seq"
+        )
+        return [
+            ProfileSample(
+                work=work,
+                skills=tuple(json.loads(skills)),
+                source=source,
+                route=route,
+                terminal=bool(terminal),
+                rating=rating,
+                technical_failure=bool(technical),
+            )
+            for work, skills, source, route, terminal, rating, technical in rows
+        ]
 
     def prompts_since(self, since: datetime) -> builtins.list[tuple[str, str]]:
         rows = self._store.connection().execute(

@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import hashlib
 import json
+import logging
 import sqlite3
 import threading
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
@@ -58,6 +59,12 @@ from agent_router.registry import Counter, load_counter
 from agent_router.service import Gateway, decision_json, worker_loop
 from agent_router.sinks import EventSink, SinkMonitor, attach_sinks
 from agent_router.store import Observation, Store
+from agent_router.task_profile import (
+    ProfileError,
+    TaskProfileRecord,
+    declared_profile,
+    profile_json,
+)
 from agent_router.usage_reader import UnknownPoolError, UsageReader
 
 STOP_WAIT_S = 2.0
@@ -417,6 +424,7 @@ class JobBody(BaseModel):
     prefer_routes: list[Annotated[StrictStr, Field(min_length=1)]] | None = None
     review_of: Annotated[StrictStr, Field(min_length=1)] | None = None
     request_id: StrictStr | None = None  # format checked later: bad_request_id, not bad_request
+    task_profile: dict[str, Any] | None = None
 
 
 class RatingBody(BaseModel):
@@ -462,6 +470,10 @@ def submit_job(gateway: Gateway, body: JobBody) -> Job:
 def submit_job_created(gateway: Gateway, body: JobBody) -> tuple[Job, bool]:
     """Submit a job; the flag tells a new job (201) apart from a replayed one (200)."""
     dispatcher = require_dispatcher(gateway)
+    try:
+        task_profile = None if body.task_profile is None else declared_profile(body.task_profile)
+    except ProfileError as exc:
+        raise ApiError(422, "bad_task_profile", str(exc)) from exc
     request = JobRequest(
         prompt=body.prompt,
         cwd=Path(body.cwd),
@@ -475,6 +487,7 @@ def submit_job_created(gateway: Gateway, body: JobBody) -> tuple[Job, bool]:
         preferred_routes=tuple(body.prefer_routes or []),
         review_of=body.review_of,
         request_id=body.request_id,
+        task_profile=task_profile,
     )
     try:
         return dispatcher.submit_tracked(request)
@@ -483,7 +496,12 @@ def submit_job_created(gateway: Gateway, body: JobBody) -> tuple[Job, bool]:
         raise ApiError(status, exc.code, exc.message) from exc
 
 
-def job_json(job: Job, attempts: Sequence[Attempt], rating: Rating | None = None) -> dict[str, Any]:
+def job_json(
+    job: Job,
+    attempts: Sequence[Attempt],
+    rating: Rating | None = None,
+    task_profile: TaskProfileRecord | None = None,
+) -> dict[str, Any]:
     """Job state and result; the prompt and tokens are not included."""
     tail = next((a.log_tail for a in reversed(attempts) if a.log_tail), None)
     return {
@@ -529,7 +547,31 @@ def job_json(job: Job, attempts: Sequence[Attempt], rating: Rating | None = None
         "finished_at": _iso(job.finished_at),
         "rating": None if rating is None else rating_json(rating),
         "cancel_requested": job.cancel_requested,
+        "task_profile": None if task_profile is None else profile_json(task_profile),
     }
+
+
+def stored_job_json(
+    jobs: Any,
+    job: Job,
+    attempts: Sequence[Attempt],
+    rating: Rating | None = None,
+    *,
+    verbose: bool = False,
+) -> dict[str, Any]:
+    records = []
+    try:
+        if verbose and hasattr(jobs, "profile_records"):
+            records = jobs.profile_records(job.id)
+        else:
+            profile = jobs.task_profile(job.id)
+            records = [profile] if profile else []
+    except Exception:
+        logging.getLogger(__name__).exception("task profiles unavailable: %s", job.id)
+    data = job_json(job, attempts, rating, records[0] if records else None)
+    if verbose:
+        data["task_profiles"] = [profile_json(record) for record in records]
+    return data
 
 
 def rate(gateway: Gateway, job_id: str, body: RatingBody) -> dict[str, Any]:
@@ -556,6 +598,7 @@ def rate(gateway: Gateway, job_id: str, body: RatingBody) -> dict[str, Any]:
         at=gateway.clock.now(),
     )
     dispatcher.jobs.add_rating(rating)
+    dispatcher.refresh_optimizer(job_id)
     gateway.bus.publish(
         "job.rated",
         {
@@ -565,7 +608,7 @@ def rate(gateway: Gateway, job_id: str, body: RatingBody) -> dict[str, Any]:
             "should_tier": rating.should_tier,
         },
     )
-    return job_json(job, dispatcher.jobs.attempts(job_id), rating)
+    return stored_job_json(dispatcher.jobs, job, dispatcher.jobs.attempts(job_id), rating)
 
 
 def _settled(job: Job, now: datetime) -> bool:
@@ -713,7 +756,12 @@ def api_router(gateway: Gateway) -> APIRouter:
             raise not_found(job_id) from exc
         except WrongState as exc:
             raise ApiError(409, "wrong_state", str(exc)) from exc
-        return job_json(job, dispatcher.jobs.attempts(job.id), dispatcher.jobs.last_rating(job.id))
+        return stored_job_json(
+            dispatcher.jobs,
+            job,
+            dispatcher.jobs.attempts(job.id),
+            dispatcher.jobs.last_rating(job.id),
+        )
 
     @router.post("/jobs", status_code=201)
     def post_job(body: JobBody, response: Response, role: Role = client) -> dict[str, Any]:
@@ -734,18 +782,29 @@ def api_router(gateway: Gateway) -> APIRouter:
         found = dispatcher.jobs.list(status, limit)
         return {
             "jobs": [
-                job_json(job, dispatcher.jobs.attempts(job.id), dispatcher.jobs.last_rating(job.id))
+                stored_job_json(
+                    dispatcher.jobs,
+                    job,
+                    dispatcher.jobs.attempts(job.id),
+                    dispatcher.jobs.last_rating(job.id),
+                )
                 for job in found
             ]
         }
 
     @router.get("/jobs/{job_id}")
-    def get_job(job_id: str, role: Role = client) -> dict[str, Any]:
+    def get_job(job_id: str, role: Role = client, verbose: bool = False) -> dict[str, Any]:
         dispatcher = tasks()
         job = dispatcher.jobs.get(job_id)
         if job is None:
             raise not_found(job_id)
-        return job_json(job, dispatcher.jobs.attempts(job_id), dispatcher.jobs.last_rating(job_id))
+        return stored_job_json(
+            dispatcher.jobs,
+            job,
+            dispatcher.jobs.attempts(job_id),
+            dispatcher.jobs.last_rating(job_id),
+            verbose=verbose,
+        )
 
     @router.get("/jobs/{job_id}/progress")
     def get_progress(job_id: str, role: Role = client) -> dict[str, Any]:
@@ -778,11 +837,11 @@ def api_router(gateway: Gateway) -> APIRouter:
                 if _settled(job, dispatcher.clock.now()) or left <= 0:
                     attempts = await run_in_threadpool(dispatcher.jobs.attempts, job_id)
                     rating = await run_in_threadpool(dispatcher.jobs.last_rating, job_id)
-                    return job_json(job, attempts, rating)
+                    return stored_job_json(dispatcher.jobs, job, attempts, rating)
                 if await request.is_disconnected():
                     # uvicorn does not cancel the handler on disconnect: leave on our own
                     rating = await run_in_threadpool(dispatcher.jobs.last_rating, job_id)
-                    return job_json(job, (), rating)
+                    return stored_job_json(dispatcher.jobs, job, (), rating)
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(changed.wait(), min(WAIT_SAFETY_S, left))
 
@@ -923,6 +982,8 @@ def create_app(
                 dispatcher.executor.shutdown(wait=False, cancel_futures=True)
                 if dispatcher.classify_executor is not None:
                     dispatcher.classify_executor.shutdown(wait=False, cancel_futures=True)
+                if dispatcher.profile_executor is not None:
+                    dispatcher.profile_executor.shutdown(wait=False, cancel_futures=True)
             stuck = set(bus.close())
             for index, sink in enumerate(sinks):
                 if f"sink:{config.sinks[index].type}:{index}" not in stuck:
