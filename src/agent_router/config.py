@@ -14,6 +14,8 @@ from typing import Any
 import platformdirs
 
 from agent_router.config_classifier import (
+    _check_api_key_env,
+    _check_classifier_address,
     _parse_classifier,
 )
 from agent_router.config_model import (
@@ -34,6 +36,7 @@ from agent_router.config_model import (
     SpendSource,
     StatuslineSettings,
     StorageSettings,
+    TaskProfileSettings,
     TaskSettings,
     Tier,
     UpstreamSettings,
@@ -82,6 +85,7 @@ __all__ = [
     "SpendSource",
     "StatuslineSettings",
     "StorageSettings",
+    "TaskProfileSettings",
     "TaskSettings",
     "Tier",
     "TIERS",
@@ -719,6 +723,7 @@ _ROOT_KEYS = frozenset(
         "upstreams",
         "usage",
         "health",
+        "task_profile",
     }
 )
 _SERVER_KEYS = frozenset(
@@ -783,6 +788,34 @@ def _parse_health(value: Any, errors: list[str]) -> HealthSettings:
     )
 
 
+_TASK_PROFILE_KEYS = frozenset({"kind", "url", "model", "timeout_s", "api_key_env"})
+
+
+def _parse_task_profile(value: Any, errors: list[str]) -> TaskProfileSettings:
+    raw = _table(value, "task_profile", errors)
+    _check_keys(raw, _TASK_PROFILE_KEYS, "task_profile", errors)
+    defaults = TaskProfileSettings()
+    kind = _choice(
+        raw.get("kind", defaults.kind),
+        ("none", "openai"),
+        "task_profile.kind",
+        errors,
+        defaults.kind,
+    )
+    url = _text(raw.get("url", defaults.url), "task_profile.url", errors)
+    raw_key_env = raw.get("api_key_env")
+    address_key_env = raw_key_env if isinstance(raw_key_env, str) and raw_key_env else None
+    _check_classifier_address(url, address_key_env, "task_profile.url", errors)
+    api_key_env = _check_api_key_env(raw_key_env, "task_profile.api_key_env", errors)
+    model = _text(raw.get("model", defaults.model), "task_profile.model", errors)
+    timeout_s = _number(
+        raw.get("timeout_s", defaults.timeout_s), "task_profile.timeout_s", errors, 8
+    )
+    if timeout_s <= 0:
+        errors.append("task_profile.timeout_s: must be positive")
+    return TaskProfileSettings(kind, url, model, timeout_s, api_key_env)
+
+
 def load_config(path: Path) -> Config:
     try:
         with path.open("rb") as stream:
@@ -803,6 +836,7 @@ def load_config(path: Path) -> Config:
     models = _parse_models(raw.get("models"), pool_ids, errors)
     statusline = _parse_statusline(raw.get("statusline"), pools, errors)
     classifier = _parse_classifier(raw.get("classifier"), errors)
+    task_profile = _parse_task_profile(raw.get("task_profile"), errors)
     storage = _parse_storage(raw.get("storage"), errors)
     usage = _parse_usage(raw.get("usage"), errors)
     health = _parse_health(raw.get("health"), errors)
@@ -851,6 +885,7 @@ def load_config(path: Path) -> Config:
         auto_update=auto_update,
         usage=usage,
         health=health,
+        task_profile=task_profile,
     )
     from agent_router import registry
 

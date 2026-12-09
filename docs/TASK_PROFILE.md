@@ -30,6 +30,36 @@ agent-router run --work fix --skill python --skill testing --scope multi_file \
   "Repair the failing parser tests"
 ```
 
+## Automatic extraction
+
+Without a caller declaration, a single background worker extracts the profile after submit. It has
+its own queue and never occupies or delays a job executor. With no `[task_profile]` configuration,
+local keyword and mode rules produce a `source = "rules"` profile immediately when the worker
+reaches the job. Queue overflow also falls back to rules.
+
+An OpenAI-compatible cloud extractor is configured as follows:
+
+```toml
+[task_profile]
+kind = "openai"
+url = "https://opencode.ai/inference/go/openai/v1"
+model = "qwen3.8-flash"
+api_key_env = "OPENCODE_GO_API_KEY"
+timeout_s = 8
+```
+
+The gateway posts to `{url}/chat/completions` with a strict JSON schema, temperature zero, the
+prompt limited to 6,000 characters and the resolved brief limited to 3,000. The API key is read
+from the named environment variable on every call and is never stored. A stable
+`x-opencode-session: task-profile-<job-id>` header is included, as required by OpenCode Go. Remote
+URLs must use HTTPS and name a key variable; loopback URLs may omit it.
+
+A successful model answer has `source = "extractor"`. Timeout, HTTP failure, malformed JSON, a
+missing key or another extractor failure produces the rules profile instead and records the error
+code (`timeout`, `http_<status>`, `bad_answer`, `no_api_key`, or `unavailable`) plus latency. None
+of these failures rejects or delays the job. The model receives task text, so configure a cloud
+extractor only for jobs whose prompt and brief may be sent to that provider.
+
 ## Local Markdown briefs
 
 When the prompt names local `.md` paths, the gateway resolves them relative to the job directory

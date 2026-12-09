@@ -962,6 +962,8 @@ def create_app(
                 dispatcher.executor.shutdown(wait=False, cancel_futures=True)
                 if dispatcher.classify_executor is not None:
                     dispatcher.classify_executor.shutdown(wait=False, cancel_futures=True)
+                if dispatcher.profile_executor is not None:
+                    dispatcher.profile_executor.shutdown(wait=False, cancel_futures=True)
             stuck = set(bus.close())
             for index, sink in enumerate(sinks):
                 if f"sink:{config.sinks[index].type}:{index}" not in stuck:

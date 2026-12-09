@@ -185,8 +185,10 @@ of them decide. Configuration examples, what the classifier receives and measure
 in [docs/CLASSIFIER.md](https://github.com/kdenischenko/open-agent-router/blob/main/docs/CLASSIFIER.md).
 
 Independent of tier classification, the gateway records a shadow task profile (`work`, skill tags
-and scope) and resolves bounded local Markdown briefs. This is observation data and never affects
-routing. See [docs/TASK_PROFILE.md](https://github.com/kdenischenko/open-agent-router/blob/main/docs/TASK_PROFILE.md).
+and scope) and resolves bounded local Markdown briefs. Undeclared profiles come from local rules or
+an optional asynchronous OpenAI-compatible extractor with a rules fallback. This is observation
+data and never affects routing. See
+[docs/TASK_PROFILE.md](https://github.com/kdenischenko/open-agent-router/blob/main/docs/TASK_PROFILE.md).
 
 ## Dashboard
 

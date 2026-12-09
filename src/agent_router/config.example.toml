@@ -75,6 +75,14 @@ kind = "none"
 # model = "tev1:4b-q4_K_M"
 # timeout_s = 3
 
+# Undeclared shadow task profiles use local rules unless an extractor is configured.
+# [task_profile]
+# kind = "openai"
+# url = "https://opencode.ai/inference/go/openai/v1"
+# model = "qwen3.8-flash"
+# api_key_env = "OPENCODE_GO_API_KEY"
+# timeout_s = 8
+
 [storage]
 backend = "sqlite"
 # retention_days = 30  # omit to keep job history forever; purge is manual

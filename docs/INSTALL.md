@@ -267,6 +267,13 @@ Open the file whose path was printed by `init`. At minimum, configure the follow
    `agent-router classifier report`. If the classifier does not respond within `wait_s` (by
    default, the `primary` timeout plus 0.5 seconds), the job starts with `standard`.
 
+   Independent shadow task profiles need no configuration: local rules label jobs that have no
+   caller declaration. To use a cloud extractor instead, set `[task_profile]` with
+   `kind = "openai"`, `url`, `model`, `api_key_env` and `timeout_s`. For OpenCode Go, use
+   `url = "https://opencode.ai/inference/go/openai/v1"`; its API key and model usage are separate
+   from harness sign-in. Extraction is asynchronous and every failure falls back to rules. See
+   [TASK_PROFILE.md](TASK_PROFILE.md) for declaration options, brief handling and privacy.
+
 8. **Job timeouts.** A job is stopped at `tasks.default_timeout_s` (default 14400 s, a hard cap),
    or when its harness prints nothing to stdout or stderr for `tasks.idle_timeout_s`
    (default 600 s; `0` disables the check). `--timeout` on `run`, or a route's `timeout_s`,

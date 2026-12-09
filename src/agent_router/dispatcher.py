@@ -148,6 +148,7 @@ class Dispatcher(RecoveryMixin):
         image: Callable[[int], str | None] = process_image,
         started: Callable[[int], float | None] = process_started,
         votes: Any = None,
+        profiles: Any = None,
     ) -> None:
         self.config = config
         self.store = store
@@ -164,6 +165,7 @@ class Dispatcher(RecoveryMixin):
         self._image = image
         self._started = started
         self.classify_executor = votes
+        self.profile_executor = profiles
         self._guard_failures: set[str] = set()
         self._lock = threading.RLock()
         self._store_lock = threading.Lock()
@@ -379,6 +381,10 @@ class Dispatcher(RecoveryMixin):
                 # a classifier queue failure must not reject the job
                 with contextlib.suppress(Exception):
                     self.classify_executor.submit(job.id, req.prompt, job.created_at)
+            if self.profile_executor is not None and req.task_profile is None:
+                # profiling is observational: a queue failure never rejects or delays the job
+                with contextlib.suppress(Exception):
+                    self.profile_executor.submit(job.id, req.prompt, brief, req.mode, req.kind)
         return job, True
 
     def _request_replay(self, req: JobRequest) -> Job | None:
@@ -528,6 +534,7 @@ class Dispatcher(RecoveryMixin):
             if self._sealed:
                 return
             self._collect_classified()
+            self._collect_profiles()
             self._collect()
             now = self.clock.now()
             for pool in self.jobs.expire_blocks(now):
@@ -537,6 +544,21 @@ class Dispatcher(RecoveryMixin):
                     self._guard(f"approval:{job.id}", lambda job=job: self._expire(job))
             if not self._stopped:
                 self._start_queued()
+
+    def _collect_profiles(self) -> None:
+        profiles = self.profile_executor
+        if profiles is None:
+            return
+        try:
+            drained = profiles.drain()
+        except Exception:
+            log.exception("profile queue unavailable")
+            return
+        for record in drained:
+            try:
+                self.jobs.put_task_profile(record)
+            except Exception:
+                log.exception("task profile not recorded: %s", record.job_id)
 
     def _collect_classified(self) -> None:
         """Votes from the queue: event log entry, event; the primary vote goes into the job."""

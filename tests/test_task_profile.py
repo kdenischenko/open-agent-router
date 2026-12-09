@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
+import httpx
 import pytest
 
+from agent_router import task_profile
 from agent_router.task_profile import (
     Brief,
     TaskProfile,
@@ -94,3 +99,172 @@ def test_task_profile_store_roundtrip_and_upsert(jobstore) -> None:
 def test_declared_profile_rejects_duplicate_skills() -> None:
     with pytest.raises(ValueError, match="distinct"):
         declared_profile({"work": "fix", "skills": ["python", "python"]})
+
+
+class Response:
+    def __init__(self, content: str, status_code: int = 200) -> None:
+        self.content = content
+        self.status_code = status_code
+
+    def json(self) -> dict[str, Any]:
+        return {"choices": [{"message": {"content": self.content}}]}
+
+
+class Ticks:
+    def __init__(self) -> None:
+        self.value = 0.0
+
+    def __call__(self) -> float:
+        self.value += 0.125
+        return self.value
+
+
+def extractor_settings(**changes: Any) -> SimpleNamespace:
+    values = {
+        "kind": "openai",
+        "url": "https://extractor.example.com/v1",
+        "model": "cheap-model",
+        "timeout_s": 7.0,
+        "api_key_env": "TASK_PROFILE_TEST_KEY",
+    }
+    values.update(changes)
+    return SimpleNamespace(**values)
+
+
+def test_openai_extractor_uses_strict_schema_and_returns_extractor_profile(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TASK_PROFILE_TEST_KEY", "secret")
+    calls: list[tuple[str, dict[str, Any]]] = []
+    content = json.dumps({"work": "fix", "skills": ["python", "testing"], "scope": "single_file"})
+
+    def post(address: str, **kwargs: Any) -> Response:
+        calls.append((address, kwargs))
+        return Response(content)
+
+    result = task_profile.extract_profile(
+        job_id="j_123",
+        prompt="Fix the parser",
+        brief="Follow the parser brief",
+        mode="write",
+        request_kind="code",
+        settings=extractor_settings(),
+        post=post,
+        clock=Ticks(),
+    )
+
+    assert result.profile == TaskProfile("fix", ("python", "testing"), "single_file", "extractor")
+    assert result.error is None
+    assert result.latency_ms == 125
+    assert result.extractor_version == "openai-v1:cheap-model"
+    [(address, request)] = calls
+    assert address == "https://extractor.example.com/v1/chat/completions"
+    assert request["timeout"] == 7.0
+    assert request["headers"] == {
+        "Authorization": "Bearer secret",
+        "x-opencode-session": "task-profile-j_123",
+    }
+    body = request["json"]
+    assert body["response_format"]["json_schema"]["strict"] is True
+    schema = body["response_format"]["json_schema"]["schema"]
+    assert schema["additionalProperties"] is False
+    assert schema["required"] == ["work", "skills", "scope"]
+    assert "Fix the parser" in body["messages"][1]["content"]
+    assert "Follow the parser brief" in body["messages"][1]["content"]
+
+
+@pytest.mark.parametrize("error_kind", ["timeout", "bad_answer", "http_503"])
+def test_openai_extractor_failures_fall_back_to_rules(error_kind: str) -> None:
+    def post(*args: Any, **kwargs: Any) -> Response:
+        if error_kind == "timeout":
+            raise httpx.ReadTimeout("slow")
+        if error_kind == "http_503":
+            return Response("unavailable", 503)
+        return Response("not json")
+
+    result = task_profile.extract_profile(
+        job_id="j_123",
+        prompt="Fix a Python bug and add pytest coverage",
+        brief="",
+        mode="write",
+        request_kind="code",
+        settings=extractor_settings(api_key_env=None),
+        post=post,
+        clock=Ticks(),
+    )
+
+    assert result.error == error_kind
+    assert result.profile.source == "rules"
+    assert result.profile.work == "fix"
+    assert "python" in result.profile.skills
+    assert "testing" in result.profile.skills
+
+
+def test_openai_extractor_without_key_makes_no_request_and_uses_rules(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("TASK_PROFILE_TEST_KEY", raising=False)
+    calls: list[str] = []
+
+    def post(address: str, **kwargs: Any) -> Response:
+        calls.append(address)
+        return Response("{}")
+
+    result = task_profile.extract_profile(
+        job_id="j_123",
+        prompt="Investigate the failure",
+        brief="",
+        mode="read",
+        request_kind=None,
+        settings=extractor_settings(),
+        post=post,
+        clock=Ticks(),
+    )
+
+    assert result.error == "no_api_key"
+    assert result.profile.source == "rules"
+    assert result.profile.work == "research"
+    assert calls == []
+
+
+def test_extractor_without_configuration_uses_rules_without_a_request() -> None:
+    def post(*args: Any, **kwargs: Any) -> Response:
+        raise AssertionError("unexpected request")
+
+    result = task_profile.extract_profile(
+        job_id="j_123",
+        prompt="Write the user guide",
+        brief="",
+        mode="write",
+        request_kind=None,
+        settings=extractor_settings(kind="none", api_key_env=None),
+        post=post,
+        clock=Ticks(),
+    )
+
+    assert result.error is None
+    assert result.profile.source == "rules"
+    assert result.profile.work == "content"
+    assert result.extractor_version == "rules-v1"
+
+
+def test_extractor_limits_prompt_and_brief_input() -> None:
+    seen: list[str] = []
+
+    def post(address: str, **kwargs: Any) -> Response:
+        seen.append(kwargs["json"]["messages"][1]["content"])
+        return Response('{"work":"research","skills":[],"scope":null}')
+
+    result = task_profile.extract_profile(
+        job_id="j_123",
+        prompt="p" * 10_000,
+        brief="b" * 10_000,
+        mode="read",
+        request_kind=None,
+        settings=extractor_settings(api_key_env=None),
+        post=post,
+        clock=Ticks(),
+    )
+
+    assert result.error is None
+    assert len(seen[0]) <= 9_100

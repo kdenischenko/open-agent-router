@@ -240,6 +240,17 @@ class ClassifierSettings:
 
 
 @dataclass(frozen=True)
+class TaskProfileSettings:
+    """Optional cloud extractor; without it every undeclared profile comes from local rules."""
+
+    kind: Literal["none", "openai"] = "none"
+    url: str = "http://127.0.0.1:1234/v1"
+    model: str = "qwen3.8-flash"
+    timeout_s: float = 8
+    api_key_env: str | None = None
+
+
+@dataclass(frozen=True)
 class HealthSettings:
     """Thresholds of the health checks and how often they are re-evaluated in the background."""
 
@@ -315,6 +326,7 @@ class Config:
     auto_update: bool = False
     usage: UsageSettings = field(default_factory=UsageSettings)
     health: HealthSettings = field(default_factory=HealthSettings)
+    task_profile: TaskProfileSettings = field(default_factory=TaskProfileSettings)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "pools", tuple(self.pools))

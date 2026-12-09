@@ -222,3 +222,10 @@ def resolve_brief(
         resolved = "partial"
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest() if complete else None
     return Brief(text, resolved, len(references), digest)
+
+
+def extract_profile(**kwargs: Any) -> Any:
+    """Late import keeps the core profile model independent of classifier backends."""
+    from agent_router.task_profile_extractor import extract_profile as extract
+
+    return extract(**kwargs)

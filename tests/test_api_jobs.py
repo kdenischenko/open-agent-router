@@ -338,6 +338,47 @@ def test_submit_stores_caller_task_profile_and_resolved_brief(api, rig) -> None:
     assert profile["extractor_latency_ms"] is None
 
 
+@requires_git
+def test_submit_without_declaration_records_rules_profile_asynchronously(api, rig) -> None:
+    job_id = post(api, rig, prompt="Fix the Python parser bug")
+
+    for _ in range(100):
+        rig.dispatcher.tick()
+        profile = rig.jobs.task_profile(job_id)
+        if profile is not None:
+            break
+    assert profile is not None
+    assert profile.profile.source == "rules"
+    assert profile.profile.work == "fix"
+    assert "python" in profile.profile.skills
+    assert profile.extractor_version == "rules-v1"
+
+
+@requires_git
+def test_slow_profile_extractor_does_not_delay_submit(api, rig) -> None:
+    entered = threading.Event()
+    release = threading.Event()
+    extract = rig.dispatcher.profile_executor._extract
+
+    def slow_extract(**kwargs):
+        entered.set()
+        assert release.wait(5)
+        return extract(**kwargs)
+
+    rig.dispatcher.profile_executor._extract = slow_extract
+    try:
+        job_id = post(api, rig, prompt="Research the repository")
+        assert entered.wait(1)
+    finally:
+        release.set()
+    for _ in range(100):
+        rig.dispatcher.tick()
+        if rig.jobs.task_profile(job_id) is not None:
+            break
+        time.sleep(0.01)
+    assert rig.jobs.task_profile(job_id).profile.source == "rules"
+
+
 @pytest.mark.parametrize(
     ("profile", "message"),
     [

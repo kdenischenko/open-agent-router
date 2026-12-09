@@ -66,18 +66,22 @@ def get(url: str, **kwargs: Any) -> httpx.Response:
     return httpx.get(url, trust_env=not is_loopback_url(url), **kwargs)
 
 
-def _post(m: ClassifierModel, post: Callable[..., Any], address: str, body: dict[str, Any]) -> Any:
-    if m.api_key_env is None:
-        return post(address, json=body, timeout=m.timeout_s)
-    key = os.environ.get(m.api_key_env)
-    if not key:
-        raise _NoApiKey
-    return post(
-        address,
-        json=body,
-        timeout=m.timeout_s,
-        headers={"Authorization": f"Bearer {key}"},
-    )
+def _post(
+    m: ClassifierModel,
+    post: Callable[..., Any],
+    address: str,
+    body: dict[str, Any],
+    headers: dict[str, str] | None = None,
+) -> Any:
+    request_headers = dict(headers or {})
+    if m.api_key_env is not None:
+        key = os.environ.get(m.api_key_env)
+        if not key:
+            raise _NoApiKey
+        request_headers["Authorization"] = f"Bearer {key}"
+    if request_headers:
+        return post(address, json=body, timeout=m.timeout_s, headers=request_headers)
+    return post(address, json=body, timeout=m.timeout_s)
 
 
 def classify(

@@ -386,6 +386,15 @@ live/offline: accuracy against ground truth (manual `should_tier` ratings, then 
 jobs rated `good`), the tier confusion matrix, the underestimation rate, latency p50/p95, error
 rate, and a before/after split around the last `mode` change.
 
+Task profiles are separate from this tier classifier. A bounded single-worker queue extracts an
+undeclared profile after submit through `[task_profile]` (`kind = "openai"`, `url`, `model`,
+`api_key_env`, `timeout_s`), with at most 6,000 prompt and 3,000 brief characters. OpenCode Go's
+OpenAI-compatible base URL is `https://opencode.ai/inference/go/openai/v1`; requests include a
+stable `x-opencode-session`. No configuration, missing keys, timeout, HTTP or answer errors all
+leave a local `source = "rules"` profile and an extractor error where applicable. Profiling never
+uses the attempt executor and never changes score, tier, route or job acceptance. See
+`docs/TASK_PROFILE.md`.
+
 ## Route report
 
 The route scorecard — `agent-router report routes` and the dashboard's Routes section — is a
