@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1260 900" width="1260" height="900" role="img" aria-labelledby="arch-title arch-desc">
 <title id="arch-title">open-agent-router architecture</title>
-<desc id="arch-desc">An orchestrator agent submits jobs through the agent-router CLI or the MCP server, and you approve and calibrate through the CLI or the web dashboard. The gateway checks tokens, the dispatcher asks the optional tier classifier for a tier and the route policy for a route ranked by pace urgency from the ledger, then the runner starts a coding agent CLI in the job directory. Usage figures come from manual calibration, the Claude Code status line, the scheduled Claude Code /usage command, scheduled Codex usage reads, the OpenCode Go usage API, the opencode stats counter and the harness journal.</desc>
+<desc id="arch-desc">An orchestrator agent submits jobs through the agent-router CLI or the MCP server, and you approve and calibrate through the CLI or the web dashboard. The gateway checks tokens, the dispatcher asks the optional tier classifier for a tier and the route policy for a route ranked by pace urgency from the ledger, then the runner starts a coding agent CLI in the job directory. Usage figures come from manual calibration, the Claude Code status line, the scheduled Claude Code /usage command, scheduled Codex and Kimi Code usage reads, the OpenCode Go usage API, the opencode stats counter and the harness journal.</desc>
 <defs>
 <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#6e7681"/></marker>
 <marker id="arrow-warn" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#f85149"/></marker>
@@ -124,10 +124,15 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
 <text x="1160.0" y="601.0" text-anchor="middle" class="t" fill="#e6edf3">opencode stats</text>
 <text x="1160.0" y="620.0" text-anchor="middle" class="s" fill="#9198a1">cost counter</text>
 </g>
-<g><title>Harness journal — tokens and cost per job</title>
+<g><title>Kimi Code — local server, on a schedule</title>
 <rect x="1080" y="642" width="160" height="52" rx="10" fill="#3a2b06" stroke="#bb8009" stroke-width="1.5"/>
-<text x="1160.0" y="663.0" text-anchor="middle" class="t" fill="#e6edf3">Harness journal</text>
-<text x="1160.0" y="682.0" text-anchor="middle" class="s" fill="#9198a1">tokens and cost per job</text>
+<text x="1160.0" y="663.0" text-anchor="middle" class="t" fill="#e6edf3">Kimi Code</text>
+<text x="1160.0" y="682.0" text-anchor="middle" class="s" fill="#9198a1">local server, on a schedule</text>
+</g>
+<g><title>Harness journal — tokens and cost per job</title>
+<rect x="1080" y="704" width="160" height="52" rx="10" fill="#3a2b06" stroke="#bb8009" stroke-width="1.5"/>
+<text x="1160.0" y="725.0" text-anchor="middle" class="t" fill="#e6edf3">Harness journal</text>
+<text x="1160.0" y="744.0" text-anchor="middle" class="s" fill="#9198a1">tokens and cost per job</text>
 </g>
 <g><title>Coding agent CLIs (harnesses) — claude · kimi · opencode · codex · cline</title>
 <rect x="330" y="800" width="520" height="76" rx="10" fill="#e6edf3" stroke="#e6edf3" stroke-width="1.5"/>
@@ -180,7 +185,7 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
 <path d="M600.0 632.0 L600.0 800.0" fill="none" stroke="#6e7681" stroke-width="1.6" marker-end="url(#arrow)"/>
 <rect x="546.2" y="706" width="107.60000000000001" height="20" rx="10" fill="#0d1117" stroke="#3d444d"/>
 <text x="600" y="720" text-anchor="middle" class="l" fill="#9198a1">argv + prompt</text>
-<path d="M1060 296 L1060 668" stroke="#bb8009" stroke-width="2" fill="none"/>
+<path d="M1060 296 L1060 730" stroke="#bb8009" stroke-width="2" fill="none"/>
 <path d="M1080 296 L1060 296" stroke="#bb8009" stroke-width="2"/>
 <path d="M1080 358 L1060 358" stroke="#bb8009" stroke-width="2"/>
 <path d="M1080 420 L1060 420" stroke="#bb8009" stroke-width="2"/>
@@ -188,6 +193,7 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
 <path d="M1080 544 L1060 544" stroke="#bb8009" stroke-width="2"/>
 <path d="M1080 606 L1060 606" stroke="#bb8009" stroke-width="2"/>
 <path d="M1080 668 L1060 668" stroke="#bb8009" stroke-width="2"/>
+<path d="M1080 730 L1060 730" stroke="#bb8009" stroke-width="2"/>
 <path d="M1060.0 586.0 L1020.0 586.0" fill="none" stroke="#6e7681" stroke-width="1.6" marker-end="url(#arrow)"/>
 <rect x="880" y="790" width="18" height="14" rx="3" fill="#0c2d6b" stroke="#388bfd"/>
 <text x="906" y="802" class="s" fill="#9198a1">entry point</text>

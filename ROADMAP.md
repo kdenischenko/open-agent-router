@@ -15,8 +15,8 @@ place to start.
 ## Harnesses
 
 - **More harnesses and pools**, such as DeepSeek.
-- **Automatic usage collection** for Kimi Code and Cline, so that pools need less manual
-  calibration. The OpenCode Go, Claude Code and ChatGPT plans already have usage sources.
+- **Automatic usage collection** for Cline, so that its pools need less manual calibration. The
+  OpenCode Go, Claude Code, ChatGPT and Kimi Code plans already have usage sources.
 
 ## Routing
 

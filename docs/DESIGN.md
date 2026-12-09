@@ -17,7 +17,7 @@ delegated to a harness.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/architecture-dark.svg">
-  <img src="assets/architecture-light.svg" alt="Architecture: an orchestrator agent reaches the gateway through the CLI or the MCP server and you through the dashboard; inside the gateway the HTTP API checks tokens, the dispatcher keeps the queue and asks the tier classifier and the route policy, the ledger feeds pace and blocks to the policy, and the runner starts a coding agent CLI; usage figures reach the ledger from calibration, the Claude Code status line, scheduled Claude Code /usage reads, the OpenCode Go usage API, the opencode stats counter and the harness journal">
+  <img src="assets/architecture-light.svg" alt="Architecture: an orchestrator agent reaches the gateway through the CLI or the MCP server and you through the dashboard; inside the gateway the HTTP API checks tokens, the dispatcher keeps the queue and asks the tier classifier and the route policy, the ledger feeds pace and blocks to the policy, and the runner starts a coding agent CLI; usage figures reach the ledger from calibration, the Claude Code status line, scheduled Claude Code /usage reads, the OpenCode Go usage API, scheduled Codex and Kimi Code usage reads, the opencode stats counter and the harness journal">
 </picture>
 
 ## Concepts
@@ -728,16 +728,18 @@ wait returns.
 
 | Module | Responsibility |
 |---|---|
+| `activity.py` | Signs of life of a silent harness: CPU time of the process tree and files changed in the working tree |
 | `api.py` | FastAPI app: routes, token checks, host guard, lifespan wiring |
 | `auth.py` | Token files, dashboard session cookies, CSRF tokens |
+| `backup.py` | Consistent SQLite backups, target checks against the live database, retention of timestamped copies |
 | `classifier.py` | facade re-exporting the classifier modules; tier resolution and dashboard snapshot |
 | `classifier_backends.py` | systemone/ollama/openai backend clients, prompts and answer parsing |
 | `classifier_eval.py` | offline evaluation and live-model unloading |
 | `classifier_report.py` | classifier accuracy/latency report |
 | `classifier_votes.py` | vote queue and flag coordination |
-| `cli.py` | `agent-router` root app and the `advice`, `calibrate`, `purge`, `export`, `classifier`, `profile`, `doctor` and `mcp` commands |
+| `cli.py` | `agent-router` root app and the `advice`, `calibrate`, `purge`, `backup`, `export`, `usage`, `classifier`, `profile`, `report`, `doctor` and `mcp` commands |
 | `cli_common.py` | Helpers shared by the CLI command modules (config loading, gateway client, quoting) |
-| `cli_gateway.py` | CLI commands `init`, `serve` and `status` with their helpers |
+| `cli_gateway.py` | CLI commands `init`, `serve`, `status` and `self-update` with their helpers |
 | `cli_jobs.py` | CLI job commands: `run`, `wait`, `logs`, `result`, `rate`, `cancel`, `jobs`, `approve`, `deny`, `unblock` |
 | `client.py` | Minimal stdlib HTTP client used by the CLI |
 | `clock.py` | Clock protocol (system/fake), UTC helpers, local-time formatting |
@@ -745,26 +747,31 @@ wait returns.
 | `config_classifier.py` | Parsing of the `[classifier]` section: single-model form, `[[classifier.models]]`, endpoint address checks |
 | `config_model.py` | Immutable configuration data model: tier/mode/spend literals, settings dataclasses, `Config`, `ConfigError` |
 | `config_values.py` | Generic TOML value checks (keys, tables, scalars) used by the config parsers |
+| `diagnostics.py` | Configuration and runtime-health findings shared by `doctor` and the dashboard |
 | `dispatcher.py` | Job state machine: scheduling, attempts, fallback, blocks |
 | `dispatcher_recovery.py` | Startup recovery: applies recorded outcomes, finishes interrupted attempts as emergencies, reaps orphan processes |
 | `dispatcher_support.py` | Dispatcher helpers without dispatcher state: writer lock keys, output tails, route-choice snapshots |
 | `events.py` | In-process event bus with per-subscriber threads |
 | `export.py` | Redacted JSONL/CSV export of jobs, spend, observations |
+| `health.py` | Health checks from recorded data (classifiers, usage sources, sinks, queue), status tracking for `health.changed` |
 | `jobs.py` | Job/attempt/rating/vote data model, statuses and transitions |
 | `jobstore.py` | SQLite storage for jobs, attempts, ratings, votes, blocks, spend |
 | `ledger.py` | Window state from observations, counters, and spend |
 | `lifecycle.py` | One `serve` process per gateway home: an OS lock on `serve.lock` |
 | `liveness.py` | Liveness of a running harness: the idle limit on silent output and the hard time cap |
 | `mcp_server.py` | MCP tools over stdio and HTTP (`/mcp`) for orchestrators; gateway client API, no admin actions |
+| `optimizer.py` | Shadow cost optimizer: monthly quota shares, smoothed route success, exploration cap, report |
 | `pacing.py` | Expected vs used usage, lag, reserve and block computation |
 | `periods.py` | Window durations and boundary arithmetic |
 | `plugins.py` | Entry-point loading for harnesses, counters, storage, sinks |
 | `policy.py` | Deterministic route filters and ordering |
 | `prices.py` | Price-file parsing and token-based cost estimation |
 | `progress.py` | Live state of a running attempt: bounded log-tail reads and the progress payload |
+| `projects.py` | Project name of a job derived from its directory, including Claude worktrees |
 | `registry.py` | Harness/counter specs, backend resolution, config validation |
 | `route_report.py` | Route scorecard core: rows per route, tier and mode from jobs, attempts, ratings and config quality |
 | `runner.py` | Child-process execution, log capture, timeouts, process-tree kill |
+| `selfupdate.py` | Latest PyPI release check and `uv tool install` update for `self-update` and `server.auto_update` |
 | `service.py` | Gateway composition: snapshot cache, waiters, background loops |
 | `settings_store.py` | Atomic key-value flags over the `settings` table |
 | `sinks.py` | Event sink protocol and the rotating JSONL sink |
@@ -789,6 +796,7 @@ wait returns.
 | `collectors/kimi_code_usage.py` | `kimi-code` usage source: Kimi Code plan quotas from the CLI's local server |
 | `collectors/opencode_go_usage.py` | `opencode-go` usage source: OpenCode Go usage endpoint |
 | `collectors/opencode_stats.py` | `opencode stats` counter sampler |
+| `collectors/response_shape.py` | Redacted logging of the shape of a malformed usage-source answer |
 
 ## Planned
 
