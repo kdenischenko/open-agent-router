@@ -44,55 +44,51 @@ def _shortened(text: str, limit: int) -> str:
 
 def rules_profile(prompt: str, brief: str, mode: Mode, request_kind: str | None) -> TaskProfile:
     text = f"{prompt}\n{brief}".lower()
-    if re.search(r"переделай|исправ|не работает|\bfix\b|bug|ошиб", text):
+    if re.search(r"\bfix\b|bug|error|broken|failing|repair", text):
         work = "fix"
-    elif re.search(r"ревью|review|аудит|проверь наход", text) or request_kind == "review":
+    elif re.search(r"review|audit|assess", text) or request_kind == "review":
         work = "review"
-    elif re.search(r"рефактор|refactor", text):
+    elif re.search(r"refactor", text):
         work = "refactor"
-    elif re.search(r"smoke|проверь апи|connectivity", text):
+    elif re.search(r"smoke|connectivity", text):
         work = "smoke"
-    elif re.search(r"deploy|release|релиз|конфигурац|maintenance|эксплуатац", text):
+    elif re.search(r"deploy|release|configuration|maintenance", text):
         work = "ops"
-    elif re.search(r"user guide|readme|документац|документ|напиши|write.*(?:guide|prose)", text):
+    elif re.search(r"user guide|readme|documentation|write.*(?:guide|prose)", text):
         work = "content"
-    elif re.search(r"исслед|research|анализ|разбер|investigate", text):
+    elif re.search(r"research|analy[sz]e|investigate", text):
         work = "research"
     else:
         work = "implement" if mode == "write" else "research"
     rules = (
         ("python", r"python|pytest|\.py\b"),
         ("kotlin-android", r"kotlin|android|gradle"),
-        ("compose-ui", r"compose|компози"),
+        ("compose-ui", r"compose"),
         ("web-frontend", r"react|javascript|typescript|css|frontend"),
         ("sqlite-sql", r"sqlite|\bsql\b"),
-        ("windows-process", r"windows|process|процесс"),
+        ("windows-process", r"windows|process"),
         ("http-api", r"http|\bapi\b|fastapi|mcp"),
-        ("packaging-release", r"release|релиз|packag|публикац"),
-        ("docs-markdown", r"markdown|\.md\b|документ|readme"),
-        ("ru-writing", r"по-русски|русск"),
-        ("game-design-balance", r"игр|game|баланс"),
-        ("audio-dsp", r"аудио|звук|audio|dsp|lufs"),
-        ("graphics-assets", r"график|иконк|asset|изображ"),
-        ("finance-analysis", r"финанс|портфел|облигац|дивиденд"),
-        ("market-research", r"рынок|market|конкурент"),
-        ("fact-checking", r"факт|fact.check|источник"),
-        ("code-review", r"ревью|review"),
-        ("testing", r"тест|test|pytest"),
-        ("infra-ci", r"\bci\b|deploy|инфра|docker"),
-        ("telegram-bot", r"telegram|телеграм"),
+        ("packaging-release", r"release|packag|publish"),
+        ("docs-markdown", r"markdown|\.md\b|documentation|readme"),
+        ("ru-writing", r"russian"),
+        ("game-design-balance", r"game|balance"),
+        ("audio-dsp", r"audio|sound|dsp|lufs"),
+        ("graphics-assets", r"graphics|icon|asset|image"),
+        ("finance-analysis", r"finance|portfolio|bond|dividend"),
+        ("market-research", r"market|competitor"),
+        ("fact-checking", r"fact|fact.check|source"),
+        ("code-review", r"review"),
+        ("testing", r"test|pytest"),
+        ("infra-ci", r"\bci\b|deploy|infrastructure|docker"),
+        ("telegram-bot", r"telegram"),
         ("garmin-monkeyc", r"garmin|monkey.?c"),
-        ("llm-routing", r"маршрут|router|routing|llm|модел"),
-        ("data-analysis", r"данны|dataset|анализ данны|numpy|pandas"),
-        ("security", r"security|безопас|секрет|token"),
+        ("llm-routing", r"route|router|routing|llm|model"),
+        ("data-analysis", r"data|dataset|numpy|pandas"),
+        ("security", r"security|secret|token"),
         ("git-worktree", r"git.worktree|worktree"),
     )
     skills = tuple(name for name, pattern in rules if re.search(pattern, text))[:6]
-    scope = (
-        "single_file"
-        if re.search(r"only (?:the )?file|только файл|edit only", text)
-        else "multi_file"
-    )
+    scope = "single_file" if re.search(r"only (?:the )?file|edit only", text) else "multi_file"
     if len(re.findall(r"(?:src|app|docs|tests|proto|core)[/\\]", text)) >= 3:
         scope = "multi_module"
     return TaskProfile(work, skills, scope, "rules")

@@ -395,6 +395,13 @@ leave a local `source = "rules"` profile and an extractor error where applicable
 uses the attempt executor and never changes score, tier, route or job acceptance. See
 `docs/TASK_PROFILE.md`.
 
+`agent-router profile report` aggregates work, skills and source over `task_profiles`, plus
+model-family × work outcomes. Its SQL marks technical failure from the job error or any attempt
+(`executor_error`, `timeout`, `limit`, `no_route`, `gateway_restarted`); those jobs count in the
+technical share but their ratings are excluded from `good_share`. The quality denominator is the
+number of non-technical jobs with a latest explicit rating. Cells below five jobs are marked, and
+jobs without a route use the `unrouted` family.
+
 ## Route report
 
 The route scorecard — `agent-router report routes` and the dashboard's Routes section — is a
@@ -704,7 +711,7 @@ wait returns.
 | `classifier_eval.py` | offline evaluation and live-model unloading |
 | `classifier_report.py` | classifier accuracy/latency report |
 | `classifier_votes.py` | vote queue and flag coordination |
-| `cli.py` | `agent-router` root app and the `advice`, `calibrate`, `purge`, `export`, `classifier`, `doctor` and `mcp` commands |
+| `cli.py` | `agent-router` root app and the `advice`, `calibrate`, `purge`, `export`, `classifier`, `profile`, `doctor` and `mcp` commands |
 | `cli_common.py` | Helpers shared by the CLI command modules (config loading, gateway client, quoting) |
 | `cli_gateway.py` | CLI commands `init`, `serve` and `status` with their helpers |
 | `cli_jobs.py` | CLI job commands: `run`, `wait`, `logs`, `result`, `rate`, `cancel`, `jobs`, `approve`, `deny`, `unblock` |
@@ -740,6 +747,10 @@ wait returns.
 | `sinks_webhook.py` | Webhook event sink: JSON or text POST with retries, env-only URL |
 | `spend.py` | Spend records and attempt cost estimation |
 | `statusline.py` | Claude Code status line script (posts rate limits to the gateway) |
+| `task_profile.py` | Task profile schema, caller validation and bounded local brief resolution |
+| `task_profile_extractor.py` | OpenAI-compatible profile extraction and local rules fallback |
+| `task_profile_queue.py` | Single-worker asynchronous profile extraction queue |
+| `task_profile_report.py` | Work/skill/source aggregates and family-by-work outcomes |
 | `store.py` | SQLite storage for observations and counter samples |
 | `usage.py` | Usage source protocol and spec, mapping of source points to window observations, staleness rule (`is_stale`) |
 | `usage_reader.py` | Scheduled and on-demand reads of usage sources into observations, per-pool read health |

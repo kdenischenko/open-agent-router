@@ -72,6 +72,18 @@ def test_brief_limit_marks_partial_and_hashes_stored_text(tmp_path: Path) -> Non
     assert brief.sha256 == hashlib.sha256(brief.text.encode("utf-8")).hexdigest()
 
 
+def test_brief_limit_includes_separators_between_files(tmp_path: Path) -> None:
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "a.md").write_text("a" * 30, encoding="utf-8")
+    (root / "b.md").write_text("b" * 30, encoding="utf-8")
+
+    brief = resolve_brief("a.md b.md", root, root, limit=40)
+
+    assert len(brief.text) == 40
+    assert brief.resolved == "partial"
+
+
 def test_task_profile_store_roundtrip_and_upsert(jobstore) -> None:
     job = make_job("j_profile")
     profile = TaskProfile("fix", ("python", "testing"), "single_file")

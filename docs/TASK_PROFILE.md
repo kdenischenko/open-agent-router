@@ -75,3 +75,21 @@ normal job purge.
 `GET /api/v1/jobs/{id}` and `agent-router result <id> --json` include `task_profile` when it is
 available, or `null` while no profile has been recorded. Existing `kind` remains an independent
 request hint with its original meaning.
+
+## Report
+
+`agent-router profile report` shows distributions of `work`, skills and source, followed by
+outcomes for each model family × work cell. `--json` returns the same aggregates for offline
+analysis.
+
+Each outcome has `n`, `rated_n`, `good_share`, `technical_failures` and
+`technical_failure_share`. Quality and reliability are deliberately separate: `good_share` uses
+only the latest explicit ratings of jobs without a technical failure, while the technical share
+counts `executor_error`, `timeout`, `limit`, `no_route` and `gateway_restarted` across the job and
+its attempts. An earlier failed attempt counts even when a later route completes the job. A bad
+rating attached to a technical failure is not treated as evidence of poor domain quality. Jobs
+without a final route are grouped under `unrouted`, so `no_route` remains visible.
+
+Cells with `n < 5` have `low_sample = true` in JSON and an `(n<5)` marker in text. These are
+observational aggregates, not a model ranking: work mix, route assignment and missing ratings can
+all confound comparisons.

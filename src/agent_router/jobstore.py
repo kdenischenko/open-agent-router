@@ -32,6 +32,7 @@ from agent_router.route_report import AttemptSample, JobSample
 from agent_router.spend import SpendBucket, SpendEntry, SpendTotal
 from agent_router.store import STORAGE_GROUP, SqliteStore, Store, from_us, plugin_call, to_us
 from agent_router.task_profile import TaskProfile, TaskProfileRecord
+from agent_router.task_profile_report import ProfileSample
 
 _JOB_DIR_NAME = re.compile(r"j_[0-9a-f]{12}")
 
@@ -54,6 +55,8 @@ class JobStore(Protocol):
     def put_task_profile(self, record: TaskProfileRecord) -> None: ...
 
     def task_profile(self, job_id: str) -> TaskProfileRecord | None: ...
+
+    def task_profile_samples(self) -> builtins.list[ProfileSample]: ...
 
     def get(self, job_id: str) -> Job | None: ...
 
@@ -1210,6 +1213,33 @@ class SqliteJobStore:
                 )
             )
         return result
+
+    def task_profile_samples(self) -> builtins.list[ProfileSample]:
+        rows = self._store.connection().execute(
+            "SELECT p.work, p.skills, p.source, json_extract(j.data, '$.route'),"
+            " j.finished_at IS NOT NULL,"
+            " (SELECT r.value FROM ratings r WHERE r.job_id = j.id"
+            "  ORDER BY r.id DESC LIMIT 1),"
+            " CASE WHEN json_extract(j.data, '$.error_code') IN"
+            "   ('executor_error', 'timeout', 'limit', 'no_route', 'gateway_restarted')"
+            "  OR EXISTS (SELECT 1 FROM attempts a WHERE a.job_id = j.id"
+            "   AND a.outcome IN ('error', 'timeout', 'limit', 'gateway_restarted'))"
+            "  THEN 1 ELSE 0 END"
+            " FROM task_profiles p JOIN jobs j ON j.id = p.job_id"
+            " ORDER BY j.created_at, j.seq"
+        )
+        return [
+            ProfileSample(
+                work=work,
+                skills=tuple(json.loads(skills)),
+                source=source,
+                route=route,
+                terminal=bool(terminal),
+                rating=rating,
+                technical_failure=bool(technical),
+            )
+            for work, skills, source, route, terminal, rating, technical in rows
+        ]
 
     def prompts_since(self, since: datetime) -> builtins.list[tuple[str, str]]:
         rows = self._store.connection().execute(

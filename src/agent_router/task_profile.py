@@ -202,18 +202,19 @@ def resolve_brief(
             continue
         complete += 1
         section = f"## {reference}\n\n{text}"
+        addition = section if not sections else f"\n\n{section}"
         remaining = limit - used
         if remaining <= 0:
             truncated = True
             break
-        if len(section) > remaining:
-            section = section[:remaining]
+        if len(addition) > remaining:
+            addition = addition[:remaining]
             truncated = True
-        sections.append(section)
-        used += len(section)
+        sections.append(addition)
+        used += len(addition)
         if truncated:
             break
-    text = "\n\n".join(sections)
+    text = "".join(sections)
     if complete == 0:
         resolved: BriefResolved = "none"
     elif complete == len(references) and not truncated:
