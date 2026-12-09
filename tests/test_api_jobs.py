@@ -268,6 +268,7 @@ JOB_FIELDS = {
     "finished_at",
     "rating",
     "cancel_requested",
+    "task_profile",
 }
 
 
@@ -304,6 +305,56 @@ def test_job_json_has_prompt_hash_and_chars(api, rig) -> None:
     job = api.get(f"/api/v1/jobs/{job_id}", headers=cl(rig)).json()
     assert job["prompt_chars"] == len(body["prompt"])
     assert job["prompt_sha256"] == hashlib.sha256(body["prompt"].encode("utf-8")).hexdigest()
+
+
+@requires_git
+def test_submit_stores_caller_task_profile_and_resolved_brief(api, rig) -> None:
+    cwd = rig.plain()
+    (cwd / "docs").mkdir()
+    (cwd / "docs" / "brief.md").write_text("Use the existing storage pattern.", encoding="utf-8")
+    job_id = post(
+        api,
+        rig,
+        prompt="Implement the change described in docs/brief.md",
+        cwd=cwd,
+        task_profile={"work": "implement", "skills": ["python", "testing"], "scope": "multi_file"},
+    )
+
+    response = api.get(f"/api/v1/jobs/{job_id}", headers=cl(rig))
+
+    assert response.status_code == 200
+    profile = response.json()["task_profile"]
+    assert profile["work"] == "implement"
+    assert profile["skills"] == ["python", "testing"]
+    assert profile["scope"] == "multi_file"
+    assert profile["source"] == "caller"
+    assert profile["taxonomy_version"] == "1"
+    assert profile["brief_resolved"] == "all"
+    assert profile["brief_count"] == 1
+    brief = (rig.dispatcher.home / "jobs" / job_id / "brief.md").read_text(encoding="utf-8")
+    assert "Use the existing storage pattern." in brief
+    assert profile["brief_sha256"] == hashlib.sha256(brief.encode("utf-8")).hexdigest()
+    assert profile["extractor_error"] is None
+    assert profile["extractor_latency_ms"] is None
+
+
+@pytest.mark.parametrize(
+    ("profile", "message"),
+    [
+        ({"work": "code", "skills": []}, "work"),
+        ({"work": "fix", "skills": ["Python"]}, "skills"),
+        ({"work": "fix", "skills": ["a"] * 7}, "skills"),
+        ({"work": "fix", "skills": [], "scope": "directory"}, "scope"),
+        ({"work": "fix", "skills": [], "source": "extractor"}, "unknown"),
+    ],
+)
+def test_submit_rejects_invalid_task_profile(api, rig, profile, message) -> None:
+    response = api.post("/api/v1/jobs", json=rig.body(task_profile=profile), headers=cl(rig))
+
+    assert response.status_code == 422
+    error = response.json()["error"]
+    assert error["code"] == "bad_task_profile"
+    assert message in error["message"]
 
 
 @requires_git

@@ -1,0 +1,224 @@
+"""Shadow task profiles, caller declarations, and local Markdown brief resolution."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal
+
+TAXONOMY_VERSION = "1"
+RULES_VERSION = "rules-v1"
+CALLER_VERSION = "caller-v1"
+BRIEF_LIMIT_CHARS = 12_000
+
+WORK_VALUES = (
+    "implement",
+    "fix",
+    "refactor",
+    "review",
+    "research",
+    "content",
+    "ops",
+    "smoke",
+)
+SCOPE_VALUES = ("single_file", "multi_file", "multi_module")
+SOURCE_VALUES = ("caller", "extractor", "rules")
+SKILL_VOCABULARY = (
+    "python",
+    "kotlin-android",
+    "compose-ui",
+    "web-frontend",
+    "sqlite-sql",
+    "windows-process",
+    "http-api",
+    "packaging-release",
+    "docs-markdown",
+    "ru-writing",
+    "game-design-balance",
+    "audio-dsp",
+    "graphics-assets",
+    "finance-analysis",
+    "market-research",
+    "fact-checking",
+    "code-review",
+    "testing",
+    "infra-ci",
+    "telegram-bot",
+    "garmin-monkeyc",
+    "llm-routing",
+    "data-analysis",
+    "security",
+    "git-worktree",
+)
+
+Work = Literal["implement", "fix", "refactor", "review", "research", "content", "ops", "smoke"]
+Scope = Literal["single_file", "multi_file", "multi_module"]
+ProfileSource = Literal["caller", "extractor", "rules"]
+BriefResolved = Literal["all", "partial", "none"]
+
+_SKILL = re.compile(r"[a-z0-9-]{1,32}")
+_BRIEF_REFERENCE = re.compile(
+    r"(?<![\w:/.\-])((?:[A-Za-z]:[\\/]|\.{0,2}[\\/]|/)?"
+    r"(?:[\w@().-]+[\\/])*[\w@().-]+\.md)\b",
+    re.IGNORECASE,
+)
+
+
+class ProfileError(ValueError):
+    """A caller declaration or extractor answer does not match the task profile schema."""
+
+
+@dataclass(frozen=True)
+class TaskProfile:
+    work: Work
+    skills: tuple[str, ...] = ()
+    scope: Scope | None = None
+    source: ProfileSource = "caller"
+    taxonomy_version: str = TAXONOMY_VERSION
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "skills", tuple(self.skills))
+        if self.work not in WORK_VALUES:
+            raise ProfileError(f"task_profile.work: unknown work: {self.work}")
+        if len(self.skills) > 6 or len(set(self.skills)) != len(self.skills):
+            raise ProfileError("task_profile.skills: expected at most 6 distinct tags")
+        for skill in self.skills:
+            if not isinstance(skill, str) or _SKILL.fullmatch(skill) is None:
+                raise ProfileError("task_profile.skills: tags must match [a-z0-9-]{1,32}")
+        if self.scope is not None and self.scope not in SCOPE_VALUES:
+            raise ProfileError(f"task_profile.scope: unknown scope: {self.scope}")
+        if self.source not in SOURCE_VALUES:
+            raise ProfileError(f"task_profile.source: unknown source: {self.source}")
+        if self.taxonomy_version != TAXONOMY_VERSION:
+            raise ProfileError(f"task_profile.taxonomy_version: expected {TAXONOMY_VERSION}")
+
+
+@dataclass(frozen=True)
+class TaskProfileRecord:
+    job_id: str
+    profile: TaskProfile
+    extractor_version: str
+    brief_resolved: BriefResolved
+    brief_count: int
+    brief_sha256: str | None
+    extractor_error: str | None = None
+    extractor_latency_ms: int | None = None
+
+
+@dataclass(frozen=True)
+class Brief:
+    text: str
+    resolved: BriefResolved
+    count: int
+    sha256: str | None
+
+
+def declared_profile(raw: Any, *, source: ProfileSource = "caller") -> TaskProfile:
+    """Validate the public declaration shape and assign its trusted source and version."""
+    if not isinstance(raw, dict):
+        raise ProfileError("task_profile: expected an object")
+    unknown = set(raw) - {"work", "skills", "scope"}
+    if unknown:
+        raise ProfileError(f"task_profile.{sorted(unknown)[0]}: unknown key")
+    skills = raw.get("skills", [])
+    if not isinstance(skills, list):
+        raise ProfileError("task_profile.skills: expected a list of tags")
+    return TaskProfile(
+        work=raw.get("work"),
+        skills=tuple(skills),
+        scope=raw.get("scope"),
+        source=source,
+        taxonomy_version=TAXONOMY_VERSION,
+    )
+
+
+def profile_json(record: TaskProfileRecord) -> dict[str, Any]:
+    profile = record.profile
+    return {
+        "work": profile.work,
+        "skills": list(profile.skills),
+        "scope": profile.scope,
+        "source": profile.source,
+        "taxonomy_version": profile.taxonomy_version,
+        "extractor_version": record.extractor_version,
+        "brief_resolved": record.brief_resolved,
+        "brief_count": record.brief_count,
+        "brief_sha256": record.brief_sha256,
+        "extractor_error": record.extractor_error,
+        "extractor_latency_ms": record.extractor_latency_ms,
+    }
+
+
+def caller_record(job_id: str, profile: TaskProfile, brief: Brief) -> TaskProfileRecord:
+    return TaskProfileRecord(
+        job_id=job_id,
+        profile=profile,
+        extractor_version=CALLER_VERSION,
+        brief_resolved=brief.resolved,
+        brief_count=brief.count,
+        brief_sha256=brief.sha256,
+    )
+
+
+def _inside(path: Path, root: Path) -> bool:
+    try:
+        return os.path.commonpath((str(path), str(root))) == str(root)
+    except (OSError, ValueError):
+        return False
+
+
+def _read_reference(reference: str, cwd: Path, repo_root: Path | None) -> str | None:
+    candidate = Path(reference)
+    roots = (cwd.resolve(),) if repo_root is None else (cwd.resolve(), repo_root.resolve())
+    candidates = (
+        (candidate,) if candidate.is_absolute() else tuple(root / candidate for root in roots)
+    )
+    for item in candidates:
+        try:
+            resolved = item.resolve(strict=True)
+            if not resolved.is_file() or not any(_inside(resolved, root) for root in roots):
+                continue
+            return resolved.read_text(encoding="utf-8")
+        except (OSError, RuntimeError, UnicodeError, ValueError):
+            continue
+    return None
+
+
+def resolve_brief(
+    prompt: str, cwd: Path, repo_root: Path | None, *, limit: int = BRIEF_LIMIT_CHARS
+) -> Brief:
+    """Read referenced local Markdown files without following a path outside the accepted roots."""
+    references = list(dict.fromkeys(match.group(1) for match in _BRIEF_REFERENCE.finditer(prompt)))
+    sections: list[str] = []
+    complete = 0
+    truncated = False
+    used = 0
+    for reference in references:
+        text = _read_reference(reference, cwd, repo_root)
+        if text is None:
+            continue
+        complete += 1
+        section = f"## {reference}\n\n{text}"
+        remaining = limit - used
+        if remaining <= 0:
+            truncated = True
+            break
+        if len(section) > remaining:
+            section = section[:remaining]
+            truncated = True
+        sections.append(section)
+        used += len(section)
+        if truncated:
+            break
+    text = "\n\n".join(sections)
+    if complete == 0:
+        resolved: BriefResolved = "none"
+    elif complete == len(references) and not truncated:
+        resolved = "all"
+    else:
+        resolved = "partial"
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest() if complete else None
+    return Brief(text, resolved, len(references), digest)

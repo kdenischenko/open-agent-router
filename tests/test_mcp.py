@@ -167,6 +167,15 @@ def test_submit_job_posts_the_job() -> None:
     }
 
 
+def test_submit_job_sends_task_profile() -> None:
+    gateway = FakeGateway()
+    profile = {"work": "review", "skills": ["code-review"], "scope": "multi_module"}
+
+    _call(gateway, "submit_job", {"prompt": "p", "cwd": "C:/work/repo", "task_profile": profile})
+
+    assert gateway.calls[0][2]["task_profile"] == profile
+
+
 def test_submit_job_defaults_to_read_and_omits_empty_hints() -> None:
     gateway = FakeGateway()
 

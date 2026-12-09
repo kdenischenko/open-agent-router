@@ -81,6 +81,7 @@ from agent_router.runner import (
 from agent_router.service import SnapshotCache, build_snapshot, review_targets, route_views
 from agent_router.spend import SpendEntry, entry_for_attempt, estimate_attempt_cost
 from agent_router.store import Store
+from agent_router.task_profile import caller_record, resolve_brief
 
 LIMIT_REASON = "limit hit"
 EXPLICIT_REASON = "route set by caller"
@@ -328,6 +329,7 @@ class Dispatcher(RecoveryMixin):
             return self._replayed(existing, req), False
         # filesystem and git checks run outside the lock
         checked = validate_request_directory(req, self.config)
+        brief = resolve_brief(req.prompt, checked.cwd, checked.repo_root)
         if req.review_of is not None and self.jobs.get(req.review_of) is None:
             raise RequestRejected("bad_review_of", f"unknown job: {req.review_of}")
         tier = req.tier or "standard"
@@ -352,7 +354,12 @@ class Dispatcher(RecoveryMixin):
             if self.jobs.count_waiting() >= self.config.tasks.max_queued:
                 raise RequestRejected("queue_full", "queue is full, try again later")
             try:
-                self.jobs.create(job)
+                task_profile = (
+                    None
+                    if req.task_profile is None
+                    else caller_record(job.id, req.task_profile, brief)
+                )
+                self.jobs.create(job, task_profile)
             except sqlite3.IntegrityError:
                 # the constraint is the source of truth: a twin won the race to the insert
                 existing = self._request_replay(req)
@@ -360,6 +367,13 @@ class Dispatcher(RecoveryMixin):
                     raise
                 return self._replayed(existing, req), False
             self._checked_cwds[job.id] = checked.cwd
+            if brief.text:
+                try:
+                    job_dir = self.home / "jobs" / job.id
+                    job_dir.mkdir(parents=True, exist_ok=True)
+                    (job_dir / "brief.md").write_text(brief.text, encoding="utf-8", newline="\n")
+                except OSError:
+                    log.exception("resolved brief not written: %s", job.id)
             self._announce(job, None)
             if self.classify_executor is not None and not self._stopped:
                 # a classifier queue failure must not reject the job
@@ -387,6 +401,7 @@ class Dispatcher(RecoveryMixin):
             and frozenset(stored.excluded_pools) == frozenset(req.excluded_pools)
             and tuple(stored.preferred_routes) == tuple(req.preferred_routes)
             and stored.review_of == req.review_of
+            and stored.task_profile == req.task_profile
         )
         if not same:
             raise RequestRejected(

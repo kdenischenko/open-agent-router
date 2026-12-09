@@ -14,7 +14,7 @@ The server exposes exactly these 9 tools:
 
 | Tool | Purpose |
 |---|---|
-| `submit_job` | Submit a job: prompt, working directory, mode, tier, kind, caller, route, excluded pools, timeout, the reviewed job and an idempotency key |
+| `submit_job` | Submit a job: prompt, working directory, mode, tier, kind, shadow task profile, caller, route, excluded pools, timeout, the reviewed job and an idempotency key |
 | `wait_job` | Wait up to 100 seconds for a job and return a compact result; `verbose=true` returns the full job record |
 | `job_result` | Get a compact job result without waiting; `verbose=true` returns the full job record |
 | `job_progress` | Get live progress of a job: status and, while an attempt runs, its route, elapsed time, last sign of life, time left before the idle and hard-cap limits, and the end of the output |
@@ -55,6 +55,8 @@ full `log_tail`, attempts and timestamps.
   the caller's choice look like the gateway's. Pin `route` instead.
 - `kind` marks what the job is for: `code`, `review`, `research` or `other`. A review does
   not need it set by hand: `review_of` sets `kind=review` itself.
+- `task_profile` optionally declares `work`, 0–6 lowercase skill tags and `scope` for shadow
+  metrics. It is independent of `kind` and never changes routing; invalid values are rejected.
 - `review_of` is the id of a job whose result the new job reviews; `submit_job` then sends
   `kind=review`. The review never runs on the model group or pool that wrote the code — advice
   marks those routes `author of reviewed job`. When nothing else is eligible, the review runs

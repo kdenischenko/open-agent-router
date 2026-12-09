@@ -195,6 +195,22 @@ def run(
         "--timeout",
         help="Job hard time limit in seconds; the idle limit still applies",
     ),
+    work: str | None = typer.Option(
+        None,
+        "--work",
+        help="Shadow task profile: implement, fix, refactor, review, research, content, "
+        "ops or smoke",
+    ),
+    skill: list[str] = typer.Option(
+        [],
+        "--skill",
+        help="Shadow task profile skill tag; repeat up to 6 times",
+    ),
+    scope: str | None = typer.Option(
+        None,
+        "--scope",
+        help="Shadow task profile scope: single_file, multi_file or multi_module",
+    ),
     no_wait: bool = typer.Option(
         False, "--no-wait", help="Print the job id and return without waiting"
     ),
@@ -234,6 +250,11 @@ def run(
             body[name] = value
     if review_of is not None:
         body["kind"] = "review"
+    if work is not None or skill or scope is not None:
+        if work is None:
+            typer.echo("--work is required when --skill or --scope is set", err=True)
+            raise typer.Exit(1)
+        body["task_profile"] = {"work": work, "skills": skill, "scope": scope}
     if exclude_pool:
         body["exclude_pools"] = exclude_pool
     if prefer_route:

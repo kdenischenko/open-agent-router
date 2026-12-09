@@ -8,6 +8,10 @@ All notable changes are documented here. The format follows
 
 ### Added
 
+- Optional shadow task profiles declared through the HTTP API, MCP `submit_job`, and CLI
+  `--work`/`--skill`/`--scope`. Referenced local Markdown briefs are bounded and resolved without
+  leaving the job or repository root; only their status, count and hash go into schema 13, while
+  the bounded text stays in the job directory. Job JSON includes the recorded profile.
 - `server.auto_update` (default `false`): before it starts, `serve` installs the latest PyPI
   release over a `uv tool install` and starts again on it. `agent-router self-update` does the
   same once.

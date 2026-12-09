@@ -502,7 +502,10 @@ One SQLite database (`agent-router.sqlite` in the gateway home; WAL, schema vers
 `counter_samples`, `jobs` (JSON blob per job, including the request with its prompt; `prompt_sha256`
 and `prompt_chars` let exports omit the text), `attempts` (one row per attempt with result, git
 snapshots, log tail, spend source, decision snapshot), `pool_blocks`, `spend`, `ratings` (note kept
-as hash + length only), `classifier_votes`, and `settings` (atomic flags, panel epoch, export salt).
+as hash + length only), `classifier_votes`, `task_profiles` (shadow work, skills, scope, source,
+taxonomy and extractor versions, brief status/hash, extractor error and latency), and `settings`
+(atomic flags, panel epoch, export salt). Schema version 13 adds `task_profiles`; purge removes its
+rows with their jobs.
 The `jobs` table also carries the idempotency key of a submit in the columns `request_caller` and
 `request_id`, with a UNIQUE index on the pair: a second job with the same key cannot be inserted,
 and a NULL `request_id` never collides because SQLite treats NULLs as distinct. The key lives as
@@ -612,7 +615,7 @@ value is rejected `422 bad_request_id`. The pair (caller or empty string, `reque
 idempotency key of the submit, enforced by the UNIQUE index on the `jobs` table — the constraint
 is the source of truth, so two concurrent submits with one key still create one job. The identity
 of a submit is its prompt hash, normalized working directory, mode, tier, kind, route, `timeout_s`,
-`review_of`, the set of `excluded_pools` (unordered, so a permutation replays) and the tuple of
+`task_profile`, `review_of`, the set of `excluded_pools` (unordered, so a permutation replays) and the tuple of
 `preferred_routes` (ordered, so a permutation is a different request). A repeated submit with a
 known key and the same identity returns the existing job with `200` (same `{"job_id", "status"}`
 body, no new job, no announce, no classifier submit), while a new job answers `201`. A key reused

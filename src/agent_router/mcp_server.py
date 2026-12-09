@@ -118,6 +118,11 @@ _REQUEST_ID = Field(
     "second one"
 )
 _KIND = Field(description="Job kind: code, review, research or other; review_of sets kind=review")
+_TASK_PROFILE = Field(
+    description="Optional shadow profile to fill when known: work (implement, fix, refactor, "
+    "review, research, content, ops or smoke), 0-6 lowercase skill tags, and optional scope "
+    "(single_file, multi_file or multi_module); it records task data and never changes routing"
+)
 _ADVICE_ROUTING_OVERRIDE = Field(
     description="Not accepted: any value is rejected with routing_override, because advice "
     "shows the gateway's own choice; pin route on submit_job instead"
@@ -168,6 +173,7 @@ def build_server(gateway: GatewayClient) -> MCPServer:
         exclude_pools: Annotated[list[str] | None, _ROUTING_OVERRIDE] = None,
         prefer_routes: Annotated[list[str] | None, _ROUTING_OVERRIDE] = None,
         kind: Annotated[str | None, _KIND] = None,
+        task_profile: Annotated[dict[str, Any] | None, _TASK_PROFILE] = None,
         review_of: Annotated[str | None, _REVIEW_OF] = None,
         request_id: Annotated[str | None, _REQUEST_ID] = None,
     ) -> dict[str, Any]:
@@ -188,6 +194,8 @@ def build_server(gateway: GatewayClient) -> MCPServer:
             body["prefer_routes"] = prefer_routes
         if kind is not None:
             body["kind"] = kind
+        if task_profile is not None:
+            body["task_profile"] = task_profile
         if review_of is not None:
             body["kind"] = "review"
             body["review_of"] = review_of
