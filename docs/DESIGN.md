@@ -691,10 +691,11 @@ scripting is available.
 
 Besides stdio, the MCP tools are served over Streamable HTTP at `/mcp` on the same
 FastAPI server and port as the REST API (`server.port`), loopback only — one process
-serves the API, the dashboard and the MCP endpoint. The transport is stateless and
-answers with JSON: every request carries its own context, so there is no session state
-to lose on a gateway restart. `server.mcp_http` (default `true`) turns the endpoint
-off; a non-boolean value is a config error.
+serves the API, the dashboard and the MCP endpoint. The transport is stateful and
+answers with JSON: the session retains `clientInfo` from the initialize handshake for
+legacy MCP clients. A gateway restart drops sessions, and clients initialize new ones.
+`server.mcp_http` (default `true`) turns the endpoint off; a non-boolean value is a
+config error.
 
 `server.auto_update` (default `false`) makes `serve` compare its version with the latest
 release on PyPI before it takes the port, while holding the instance lock. Only plain `X.Y.Z`
@@ -718,8 +719,8 @@ tools are added: approving jobs stays a human action.
 Each tool handler calls the gateway's own loopback API with the client token through a
 `GatewayClient` whose port comes from the incoming request via a context variable, so an
 HTTP answer is byte-identical to what the stdio server returns for the same call. The
-stateless transport is what makes this work: each request's handler starts from the
-request task and inherits its context. Tools run in the process-wide worker thread pool
+session task inherits the port from the opening request, and that port remains valid for
+the gateway's lifetime. Tools run in the process-wide worker thread pool
 (40 threads by default) that the API also uses for its blocking routes, so a few dozen
 concurrent `wait_job` calls held for their full 100 s can delay those routes until a
 wait returns.
