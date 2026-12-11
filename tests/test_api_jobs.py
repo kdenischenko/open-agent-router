@@ -85,6 +85,7 @@ def config_text(
         "",
         "[callers]",
         'agent-a = "pool-a"',
+        'kimi-code = ""',
         "",
         "[backends.fake]",
         f"executable = '{Path(sys.executable).as_posix()}'",

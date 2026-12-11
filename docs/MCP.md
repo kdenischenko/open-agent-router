@@ -43,9 +43,10 @@ full `log_tail`, attempts and timestamps.
 - `tier` is `cheap`, `standard` (default) or `strong`. The gateway picks the route
   itself by the remaining subscription limits.
 - `cwd` is an absolute path inside one of the gateway's `tasks.allowed_roots`.
-- `caller` is the name of your own harness as listed in `[callers]` of the gateway
-  config, for example `claude-code`. The gateway then keeps the job off the
-  subscription the orchestrator itself runs on.
+- `caller` is identified from the MCP `clientInfo` for Claude Code, Codex, OpenCode, Cline
+  and Kimi Code; a conflicting `caller` argument is ignored. For an unrecognized MCP client,
+  pass the caller name as listed in `[callers]` of the gateway config. The gateway then keeps
+  the job off the subscription the orchestrator itself runs on.
 - `route` is a route id from `advice`, for example `opencode-cli/glm-5.3`; it pins the job
   to that route, and the job is still rejected if the route cannot serve it. Routing has
   two modes: without `route` the gateway alone picks the route, with `route` the pinned
@@ -218,8 +219,8 @@ These Codex approvals are separate from job approvals on the gateway. Approving 
 gateway is still a human action — the MCP server never approves; see
 [Approvals stay with the human](#approvals-stay-with-the-human).
 
-Tell Codex to pass `caller = "codex"` in `submit_job` and `advice`, so its jobs skip the
-`chatgpt-plus` pool through the `[callers]` mapping. The jobs Codex runs as a harness
+Codex is identified through its MCP `clientInfo`, so its jobs skip the `chatgpt-plus` pool
+through the `[callers]` mapping. The jobs Codex runs as a harness
 (`codex exec` started by the gateway) use `--ignore-user-config`, so they never load this MCP
 server — no recursion.
 

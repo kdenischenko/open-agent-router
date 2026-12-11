@@ -16,6 +16,7 @@ import uvicorn
 from fastapi.testclient import TestClient
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
+from mcp.types import Implementation
 
 from agent_router import mcp_server
 from agent_router.api import create_app
@@ -227,6 +228,33 @@ def test_every_tool_returns_what_stdio_returns(
             assert remote[name][1][0].keys() == local[name][1][0].keys()
             continue
         assert remote[name] == local[name], name
+
+
+def test_http_submit_records_the_mcp_client_as_caller(live, gateway) -> None:
+    async def main():
+        client_info = Implementation(name="kimi-code", version="2.8.1")
+        transport = streamable_http_client(
+            f"{live.url}/mcp", http_client=http_client(gateway.tokens.client)
+        )
+        async with Client(transport, client_info=client_info) as client:
+            result = await client.call_tool(
+                "submit_job",
+                {
+                    "prompt": "test job\nfake: exit 0\n",
+                    "cwd": gateway.cwd(),
+                    "caller": "claude-code",
+                },
+            )
+            assert not result.is_error, result.content
+            return json.loads(result.content[0].text)["job_id"]
+
+    job_id = anyio.run(main)
+    response = httpx.get(
+        f"{live.url}/api/v1/jobs/{job_id}", headers=bearer(gateway.tokens.client), timeout=10
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["caller"] == "kimi-code"
 
 
 def test_changed_field_with_the_same_request_id_is_rejected(live, gateway) -> None:
