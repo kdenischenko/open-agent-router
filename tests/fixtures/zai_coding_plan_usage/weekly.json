@@ -1,0 +1,24 @@
+{
+  "code": 200,
+  "msg": "操作成功",
+  "data": {
+    "limits": [
+      {
+        "type": "TOKENS_LIMIT",
+        "unit": 3,
+        "number": 5,
+        "percentage": 37.5,
+        "nextResetTime": 1795275000000
+      },
+      {
+        "type": "TOKENS_LIMIT",
+        "unit": 6,
+        "number": 1,
+        "percentage": 62,
+        "nextResetTime": 1795867200000
+      }
+    ],
+    "level": "pro"
+  },
+  "success": true
+}

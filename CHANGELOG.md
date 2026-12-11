@@ -6,6 +6,11 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Usage source `zai-coding-plan`: the 5-hour and weekly limits of a Z.AI GLM Coding Plan
+  read from the Z.AI usage API with a coding plan API key.
+
 ### Fixed
 
 - MCP `submit_job` and `advice` identify known harnesses from `clientInfo`, so a conflicting

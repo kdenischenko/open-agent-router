@@ -82,6 +82,7 @@ claude-code = "agent_router.collectors.claude_code_usage:SOURCE"
 codex = "agent_router.collectors.codex_usage:SOURCE"
 kimi-code = "agent_router.collectors.kimi_code_usage:SOURCE"
 opencode-go = "agent_router.collectors.opencode_go_usage:SOURCE"
+zai-coding-plan = "agent_router.collectors.zai_coding_plan_usage:SOURCE"
 
 [dependency-groups]
 dev = ["pytest", "ruff"]

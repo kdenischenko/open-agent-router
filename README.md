@@ -168,6 +168,7 @@ came from (`figure:` in `agent-router status`, the pool card on the dashboard):
 | Claude Code `/usage` | Claude | the signed-in Claude Code CLI, read like the OpenCode Go usage API |
 | Codex app-server | ChatGPT Plus | 5-hour and weekly limits read from the signed-in Codex CLI like the OpenCode Go usage API |
 | Kimi Code local server | Kimi Code | 5-hour and monthly quotas read from the signed-in Kimi Code CLI like the OpenCode Go usage API |
+| Z.AI usage API | Z.AI GLM Coding Plan | 5-hour and weekly limits read with a coding plan API key from a variable named by `api_key_env`, like the OpenCode Go usage API |
 | `opencode stats` counter | `usd` pools | cumulative cost sampled from OpenCode |
 | Harness journal | `usd` pools | cost each job reports or is estimated at, added on top of the last figure |
 

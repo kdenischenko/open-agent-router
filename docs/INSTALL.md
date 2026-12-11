@@ -368,7 +368,8 @@ Open the file whose path was printed by `init`. At minimum, configure the follow
     Every key of `windows` is a field the source reports; its value is a window id of that pool.
     An unmapped field is ignored, two fields cannot map to the same window, and a `source` needs
     at least one mapped window. An unknown `source` still fails with `unknown usage source`. The
-    package ships four usage sources: `opencode-go`, `claude-code`, `codex` and `kimi-code`.
+    package ships five usage sources: `opencode-go`, `claude-code`, `codex`, `kimi-code` and
+    `zai-coding-plan`.
 
     To enable it for the OpenCode Go pool:
 

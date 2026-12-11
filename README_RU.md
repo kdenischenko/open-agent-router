@@ -183,6 +183,7 @@ Claude Code, OpenCode, Kimi Code, Cline и Codex.
 | API расхода OpenCode Go | OpenCode Go | читается каждые `[usage].interval` в режиме `auto` или немедленно командой `agent-router usage refresh` |
 | Claude Code `/usage` | Claude | авторизованный Claude Code CLI, читается так же, как API расхода OpenCode Go |
 | Codex app-server | ChatGPT Plus | пятичасовые и недельные лимиты читаются из авторизованного Codex CLI так же, как из API расхода OpenCode Go |
+| API расхода Z.AI | Z.AI GLM Coding Plan | пятичасовые и недельные лимиты читаются по ключу Coding Plan из переменной `api_key_env` так же, как из API расхода OpenCode Go |
 | Счётчик `opencode stats` | пулы `usd` | совокупная стоимость, периодически считываемая из OpenCode |
 | Журнал harness | пулы `usd` | стоимость, сообщённая или оценённая для каждой задачи, добавляется к последнему значению |
 

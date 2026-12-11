@@ -128,6 +128,10 @@ def test_patterns_catch_samples():
     assert not TOKENS[1].search("task" + "-" + "a" * 24)
     assert SESSION_IDS[0].search("session" + "_0123abcd-ef01-")
     assert SESSION_IDS[1].search("ses" + "_" + "A1" * 12)
+    # a plan file is named at the start of a word; an identifier that merely contains the
+    # same letters, such as the variable of a coding plan key, is not a history reference
+    assert HISTORY_REFS.search("see " + "PLAN_x.md")
+    assert not HISTORY_REFS.search("CODING_" + "PLAN_API_KEY")
 
 
 def test_license_present():
@@ -143,7 +147,7 @@ def test_dependencies_have_lower_bounds():
 
 
 HISTORY_REFS = re.compile(
-    r"\bT\d+\.\d+\b|\bstage\s*\d|SPEC_|PLAN_|(?i:sp" + "ike)|сп" + "айк|" + "эт" + "ап|сп" + "ек"
+    r"\bT\d+\.\d+\b|\bstage\s*\d|SPEC_|\bPLAN_|(?i:sp" + "ike)|сп" + "айк|" + "эт" + "ап|сп" + "ек"
 )
 CYRILLIC = re.compile("[Ѐ-ӿ]")
 NON_ASCII_MARK = "non-ascii on purpose"
