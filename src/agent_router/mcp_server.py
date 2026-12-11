@@ -400,10 +400,9 @@ def http_app(tokens: Tokens) -> tuple[Starlette, StreamableHTTPSessionManager]:
     server = build_server(LoopbackClient(tokens.client))
     sub = server.streamable_http_app(
         streamable_http_path="/mcp",
-        # stateless mode starts each request's handler from the request task, so the
-        # request_port contextvar reaches the tools; a stateful session task would keep
-        # the port of the request that opened it
-        stateless_http=True,
+        # a stateful session retains clientInfo for legacy MCP clients; its task inherits
+        # request_port from the opening request, which stays valid for the gateway's lifetime
+        stateless_http=False,
         json_response=True,
         transport_security=TransportSecuritySettings(
             # HostCheck accepts a loopback name with or without a port, so does this

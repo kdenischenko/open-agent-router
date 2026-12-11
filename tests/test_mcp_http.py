@@ -257,6 +257,57 @@ def test_http_submit_records_the_mcp_client_as_caller(live, gateway) -> None:
     assert response.json()["caller"] == "kimi-code"
 
 
+def test_legacy_http_client_is_caller_after_initialize(live, gateway) -> None:
+    async def main():
+        body = {
+            **INITIALIZE,
+            "params": {
+                **INITIALIZE["params"],
+                "clientInfo": {"name": "kimi-code", "version": "2.8.1"},
+            },
+        }
+        async with http_client(gateway.tokens.client) as client:
+            client.base_url = live.url
+            initialized = await client.post("/mcp", json=body, headers=MCP_HEADERS)
+            assert initialized.status_code == 200, initialized.text
+            headers = {**MCP_HEADERS, "MCP-Protocol-Version": "2025-06-18"}
+            session_id = initialized.headers.get("mcp-session-id")
+            if session_id is not None:
+                headers["MCP-Session-Id"] = session_id
+            notification = await client.post(
+                "/mcp",
+                json={"jsonrpc": "2.0", "method": "notifications/initialized"},
+                headers=headers,
+            )
+            assert notification.status_code == 202, notification.text
+            called = await client.post(
+                "/mcp",
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "submit_job",
+                        "arguments": {
+                            "prompt": "test job\nfake: exit 0\n",
+                            "cwd": gateway.cwd(),
+                            "caller": "agent-a",
+                        },
+                    },
+                },
+                headers=headers,
+            )
+            assert called.status_code == 200, called.text
+            payload = called.json()["result"]["content"][0]["text"]
+            job_id = json.loads(payload)["job_id"]
+            job = await client.get(f"/api/v1/jobs/{job_id}")
+
+        assert job.status_code == 200, job.text
+        assert job.json()["caller"] == "kimi-code"
+
+    anyio.run(main)
+
+
 def test_changed_field_with_the_same_request_id_is_rejected(live, gateway) -> None:
     async def main():
         async with over_http(live, gateway.tokens.client) as client:
