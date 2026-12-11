@@ -9,6 +9,7 @@ from contextvars import ContextVar
 from typing import Annotated, Any
 
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.context import Context
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.server.transport_security import TransportSecuritySettings
@@ -25,6 +26,15 @@ retry_pause = time.sleep  # pause between submit retries; tests monkeypatch it
 
 _UNAVAILABLE = "gateway unavailable: check that agent-router serve is running"
 _REJECTED = "gateway rejected the token"
+
+_CLIENT_CALLERS = {
+    "kimi-code": "kimi-code",
+    "claude-ai": "claude-code",
+    "claude-code": "claude-code",
+    "codex": "codex",
+    "opencode": "opencode",
+    "cline": "cline",
+}
 
 _INSTRUCTIONS = (
     "This server is a client of the local agent-router gateway, which runs coding jobs on AI "
@@ -89,8 +99,9 @@ _CWD = Field(
     "the gateway's tasks.allowed_roots"
 )
 _CALLER = Field(
-    description="Name of your own harness as listed in [callers] of the gateway config, e.g. "
-    "claude-code; the gateway then keeps the job off the subscription you are running on"
+    description="Caller name for an unrecognized MCP client; known harnesses are identified "
+    "from clientInfo instead. The name must be listed in [callers] of the gateway config; "
+    "the gateway then keeps the job off the subscription the caller is running on"
 )
 _ROUTE = Field(
     description="Route id from advice, e.g. opencode-cli/glm-5.3, to pin the job to that route: "
@@ -130,6 +141,14 @@ _ADVICE_ROUTING_OVERRIDE = Field(
 _LIST_VERBOSE = Field(description="Return full job records instead of compact jobs")
 
 
+def _caller(context: Context, declared: str | None) -> str | None:
+    params = context.session.client_params
+    if params is None:
+        return declared
+    name = params.client_info.name.casefold()
+    return next((caller for marker, caller in _CLIENT_CALLERS.items() if marker in name), declared)
+
+
 def build_server(gateway: GatewayClient) -> MCPServer:
     """Build the MCP server over an already-configured gateway client."""
     server = MCPServer(name="agent-router", instructions=_INSTRUCTIONS)
@@ -165,6 +184,7 @@ def build_server(gateway: GatewayClient) -> MCPServer:
     def submit_job(
         prompt: str,
         cwd: Annotated[str, _CWD],
+        context: Context,
         mode: str = "read",
         tier: str | None = None,
         caller: Annotated[str | None, _CALLER] = None,
@@ -179,6 +199,7 @@ def build_server(gateway: GatewayClient) -> MCPServer:
     ) -> dict[str, Any]:
         if review_of is not None and kind not in (None, "review"):
             raise ToolError("review_of requires kind=review")
+        caller = _caller(context, caller)
         body: dict[str, Any] = {"prompt": prompt, "cwd": cwd, "mode": mode}
         if tier is not None:
             body["tier"] = tier
@@ -306,6 +327,7 @@ def build_server(gateway: GatewayClient) -> MCPServer:
 
     @server.tool(description=_ADVICE_DESCRIPTION, structured_output=False)
     def advice(
+        context: Context,
         tier: str = "standard",
         mode: str | None = None,
         caller: Annotated[str | None, _CALLER] = None,
@@ -313,7 +335,11 @@ def build_server(gateway: GatewayClient) -> MCPServer:
         prefer_routes: Annotated[list[str] | None, _ADVICE_ROUTING_OVERRIDE] = None,
         review_of: Annotated[str | None, _REVIEW_OF] = None,
     ) -> dict[str, Any]:
-        params: dict[str, Any] = {"tier": tier, "caller": caller, "mode": mode}
+        params: dict[str, Any] = {
+            "tier": tier,
+            "caller": _caller(context, caller),
+            "mode": mode,
+        }
         if exclude_pools is not None:
             params["exclude_pools"] = exclude_pools
         if prefer_routes is not None:

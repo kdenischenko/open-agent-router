@@ -14,6 +14,7 @@ import anyio
 import pytest
 from mcp import Client
 from mcp.server.mcpserver import MCPServer
+from mcp.types import Implementation
 from typer.testing import CliRunner
 
 from agent_router import cli, cli_common, mcp_server
@@ -116,7 +117,8 @@ def test_submit_job_parameters_say_what_to_pass() -> None:
 
     assert "absolute path" in submit["cwd"]["description"]
     assert "allowed_roots" in submit["cwd"]["description"]
-    assert "your own harness" in submit["caller"]["description"]
+    assert "clientInfo" in submit["caller"]["description"]
+    assert "unrecognized" in submit["caller"]["description"]
     assert "[callers]" in submit["caller"]["description"]
     assert "route id" in submit["route"]["description"].lower()
     assert "advice" in submit["route"]["description"].lower()
@@ -165,6 +167,33 @@ def test_submit_job_posts_the_job() -> None:
         "caller": "claude-code",
         "route": "opencode-cli/glm-5.3",
     }
+
+
+@pytest.mark.parametrize(
+    ("client_name", "expected_caller"),
+    [
+        ("kimi-code (via mcp-remote 0.15.2)", "kimi-code"),
+        ("claude-ai", "claude-code"),
+        ("codex_cli_rs", "codex"),
+        ("opencode", "opencode"),
+        ("cline", "cline"),
+    ],
+)
+def test_submit_job_uses_the_mcp_client_as_caller(client_name: str, expected_caller: str) -> None:
+    gateway = FakeGateway()
+    server = mcp_server.build_server(gateway)
+
+    async def main():
+        client_info = Implementation(name=client_name, version="0.0.0")
+        async with Client(server, client_info=client_info) as client:
+            return await client.call_tool(
+                "submit_job",
+                {"prompt": "p", "cwd": "C:/work/repo", "caller": "wrong"},
+            )
+
+    _payload(anyio.run(main))
+
+    assert gateway.calls[0][2]["caller"] == expected_caller
 
 
 def test_submit_job_sends_task_profile() -> None:
@@ -238,6 +267,20 @@ def test_advice_sends_review_of() -> None:
     method, path, params = gateway.calls[0]
     assert (method, path) == ("GET", "/api/v1/advice")
     assert params["review_of"] == "j_1"
+
+
+def test_advice_uses_the_mcp_client_as_caller() -> None:
+    gateway = FakeGateway()
+    server = mcp_server.build_server(gateway)
+
+    async def main():
+        client_info = Implementation(name="kimi-code", version="2.8.1")
+        async with Client(server, client_info=client_info) as client:
+            return await client.call_tool("advice", {"caller": "claude-code"})
+
+    _payload(anyio.run(main))
+
+    assert gateway.calls[0][2]["caller"] == "kimi-code"
 
 
 def test_advice_sends_exclude_pools() -> None:

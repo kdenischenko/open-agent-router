@@ -6,6 +6,11 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- MCP `submit_job` and `advice` identify known harnesses from `clientInfo`, so a conflicting
+  `caller` argument no longer records or routes a Kimi Code job as another caller.
+
 ## [0.6.0] - 2026-12-09
 
 ### Added
