@@ -21,7 +21,7 @@ PROVIDER = "account:zai-individual-coding-plan"
 READ_SESSION = "sess_00000000-0000-4000-8000-000000000001"
 WRITE_SESSION = "sess_00000000-0000-4000-8000-000000000002"
 OTHER_SESSION = "sess_00000000-0000-4000-8000-000000000004"
-PLAN_TEXT = (
+HANDOVER_PLAN = (
     "Create `y.txt` in the working directory with the text `OK`, then read it back to check."
 )
 DIAGNOSTIC = "ZCode Built-in skipped (not-due)\n"
@@ -249,7 +249,7 @@ def test_parse_read_mode_takes_the_plan_of_a_denied_handover() -> None:
     outcome = adapter().parse(sample("zcode_read_plan_denied.jsonl"), DIAGNOSTIC, 0)
 
     assert outcome.status == "ok"
-    assert outcome.text == PLAN_TEXT
+    assert outcome.text == HANDOVER_PLAN
     assert (outcome.tokens_in, outcome.tokens_out) == (22165, 78)
 
 
