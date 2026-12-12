@@ -104,7 +104,11 @@ keeps it.
 Model availability: when an adapter reports that the route's model is unavailable (OpenCode
 prints `provider.no-route: Model unavailable: <provider>/<model>`; the outcome carries
 `model_unavailable`), a single such failure takes the route out of rotation for
-`tasks.model_unavailable_cooldown_s` (default 1800 s). The exclusion is per route, held in
+`tasks.model_unavailable_cooldown_s` (default 1800 s). ZCode does not report it at all — when
+it does not know the route's model it runs its default model and exits 0 — so an adapter may
+declare `check_model(parsed, model, stdout)`: the dispatcher calls it after a run that parsed
+as ok, and the zcode adapter turns a run on another model into the same `model_unavailable`
+error. The exclusion is per route, held in
 memory by the dispatcher (a restart clears it); the pool and its other routes are not affected,
 and the failure is otherwise an ordinary `error` outcome — a gateway-chosen job is retried on
 the next route, a pinned one fails. A report printed before the harness hangs is honored when
@@ -496,8 +500,9 @@ group), or a file under the working directory changed (the newest mtime of the t
 `.git`, `.venv`, `node_modules`, `__pycache__` and the attempt's own log directory; the walk
 stops after 20000 files). A signal that cannot be read is absent, not an error. The idle error
 then names the last sign of life (`executor showed no progress for 600 s; last activity: files
-640 s ago`). Kimi and codex declare it: kimi prints one JSON line per finished message, so a long
-answer or a running subagent looks like silence, and Codex is silent while the model reasons. The
+640 s ago`). Kimi, codex and zcode declare it: kimi prints one JSON line per finished message,
+so a long answer or a running subagent looks like silence, Codex is silent while the model
+reasons, and ZCode while a tool runs. The
 other adapters use output as their sign of life. The hard cap applies either way.
 
 OpenCode runs with `--standalone` so its session uses a private server in the child process tree;
@@ -528,6 +533,21 @@ Adapters (`adapters/`) build argv/stdin and parse output:
 - **cline** — `cline --json -P <provider> -m <model> [--plan | --auto-approve true] -- <prompt>`;
   read maps to `--plan`, write to `--auto-approve`; the `run_result` event carries tokens and
   cost; spend source `journal`.
+- **zcode** — `ZCode.exe resources\glm\zcode.cjs -p <text> --mode <mode> --output-format
+  stream-json --no-color`: the CLI core of the ZCode desktop app, started with
+  `ELECTRON_RUN_AS_NODE=1` and found next to the executable named in
+  `[backends.zcode] executable` (there is no `zcode` on PATH). The prompt is the argument of
+  `-p`, or goes through `--attach <prompt file>` for a shim or a long prompt. The core has no
+  flag for the model: each job gets a provider config file next to its prompt with the model and
+  reasoning level of the route (`<model>$<level>`), and runs under
+  `USERPROFILE=<gateway home>\zcode-home`, so the plugins, hooks, skills and MCP servers of the
+  user's ZCode setup are not loaded; the sign-in of the ZCode CLI (`ZCODE_CREDENTIALS_FILE`,
+  `ZCODE_CREDENTIAL_SECRET`) is inherited from the gateway's environment. Read maps to `plan`,
+  write to `yolo`. The closing `result` event carries the answer, tokens and session id; when
+  plan mode ends with a denied `ExitPlanMode`, the plan of that tool call is the answer. Spend
+  source `journal`; `quiet_while_working`; `check_model`. `version_command` runs the core's
+  `--version`, because `ZCode.exe --version` would open the desktop app, and `login_env` with
+  `login_hint` let `doctor` and `init` name a missing sign-in.
 
 Every adapter prepends a preamble to the prompt: work only in the given directory, no
 `git commit` / `git push` / history rewriting, no long-running background processes, end with a

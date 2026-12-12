@@ -8,7 +8,7 @@
 # open-agent-router
 
 **Передавайте задачи coding-агентам по подпискам на ИИ, которые вы уже оплачиваете, —
-Claude Code, Kimi Code, OpenCode, Codex, Cline, — а локальный шлюз выберет подписку с наибольшим
+Claude Code, Kimi Code, OpenCode, Codex, Cline, ZCode, — а локальный шлюз выберет подписку с наибольшим
 остатком лимита.**
 
 [![PyPI](https://img.shields.io/pypi/v/open-agent-router.svg)](https://pypi.org/project/open-agent-router/)
@@ -41,7 +41,7 @@ Claude Code, Kimi Code, OpenCode, Codex, Cline, — а локальный шлю
   облачная модель — может назначать уровень за вас.
 
 Проект вам подойдёт, если у вас есть две или более подписки на агентные CLI для
-программирования (например, Claude Code, Kimi Code, OpenCode, Codex или Cline) и агент-оркестратор,
+программирования (например, Claude Code, Kimi Code, OpenCode, Codex, Cline или ZCode) и агент-оркестратор,
 который делегирует задачи другим агентам.
 
 ![Терминал: agent-router advice ранжирует включённые маршруты OpenCode, Kimi Code, Codex и Claude Code по темпу; agent-router status показывает окна Claude Code, ChatGPT Plus и OpenCode Go, автоматически заполненные по расписанию источниками расхода, и окна Kimi Code, заполненные вручную](https://raw.githubusercontent.com/kdenischenko/open-agent-router/main/docs/assets/demo.svg)
@@ -65,8 +65,8 @@ Claude Code, Kimi Code, OpenCode, Codex, Cline, — а локальный шлю
 ## Быстрый старт
 
 Вам нужны Python 3.12, [uv](https://docs.astral.sh/uv/), git и хотя бы один установленный
-harness — CLI агента, который выполняет работу, — например Kimi Code, OpenCode, Codex, Cline или
-Claude Code, с выполненным входом в аккаунт.
+harness — CLI агента, который выполняет работу, — например Kimi Code, OpenCode, Codex, Cline,
+Claude Code или ZCode, с выполненным входом в аккаунт.
 
 ```bash
 uv tool install open-agent-router
@@ -88,8 +88,8 @@ agent-router serve
 `tasks.allowed_roots` (повторите `init --allowed-root`, чтобы разрешить другие каталоги, в том
 числе в существующей конфигурации, затем перезапустите работающий `serve`) и выводит следующие
 шаги. Маршруты включаются для всех harness, которые найдёт `init`, включая
-`claude-cli/sonnet`, кроме Cline и Codex: установите `enabled = true` на `cline/glm-5.3` или
-маршрутах `codex/...` в `config.toml`, чтобы задачи могли их использовать. Задачи запускаются до калибровки пулов;
+`claude-cli/sonnet`, кроме Cline, Codex и ZCode: установите `enabled = true` на `cline/glm-5.3`
+или маршруте `codex/...` либо `zcode/...` в `config.toml`, чтобы задачи могли их использовать. Задачи запускаются до калибровки пулов;
 позже запишите реальный расход с помощью `agent-router calibrate`. Готовые конфигурации для
 типовых настроек находятся в
 [`docs/examples/`](https://github.com/kdenischenko/open-agent-router/tree/main/docs/examples).
@@ -126,8 +126,9 @@ Claude Code выдаёт события JSON во время работы, по�
 его задачам.
 
 Kimi Code выводит по одной строке JSON на каждое завершённое сообщение, поэтому молчит, пока
-модель пишет длинный ответ или работает субагент. Codex также молчит, пока модель рассуждает.
-Для задач kimi и codex активностью также считаются процессорное время дерева процессов harness
+модель пишет длинный ответ или работает субагент. Codex также молчит, пока модель рассуждает,
+а ZCode — пока работает инструмент.
+Для задач kimi, codex и zcode активностью также считаются процессорное время дерева процессов harness
 и изменённые файлы в рабочем каталоге, а остановленная из-за простоя задача сообщает, какой
 признак активности был замечен последним. Жёсткий предел действует в любом случае.
 
@@ -138,7 +139,7 @@ Kimi Code выводит по одной строке JSON на каждое з�
 ## Использование из вашего агента
 
 Агент-оркестратор может работать через шлюз двумя способами. Делегировать задачи через него могут
-Claude Code, OpenCode, Kimi Code, Cline и Codex.
+Claude Code, OpenCode, Kimi Code, Cline, Codex и ZCode.
 
 Первый — MCP-сервер. Зарегистрируйте его в оркестраторе, например командой
 `claude mcp add agent-router -- agent-router mcp`: он предоставляет операции с задачами как
@@ -166,7 +167,7 @@ Claude Code, OpenCode, Kimi Code, Cline и Codex.
 Вы отправляете задачу: промпт, каталог, режим и необязательные подсказки. Шлюз оценивает
 уровень, проверяет оставшиеся лимиты и темп каждого пула, выбирает маршрут, ставит задачу в
 очередь и — для маршрутов с `confirm = true` — ждёт вашего одобрения. Затем он запускает CLI
-агента программирования (*harness*: `claude`, `codex`, `kimi`, `opencode` или `cline`) как дочерний
+агента программирования (*harness*: `claude`, `codex`, `kimi`, `opencode`, `cline` или `zcode`) как дочерний
 процесс в каталоге задачи, записывает расход и возвращает результат. Полная архитектура
 описана в
 [docs/DESIGN.md](https://github.com/kdenischenko/open-agent-router/blob/main/docs/DESIGN.md).
@@ -296,6 +297,15 @@ Claude Code, OpenCode, Kimi Code, Cline и Codex.
 | Cline | `cline` или `cline-cli` | journal | проверено в реальной работе на Windows |
 | Claude Code | `claude` | journal | проверено в реальной работе на Windows |
 | OpenAI Codex | `codex` | journal | проверено в реальной работе на Windows |
+| ZCode | нет в PATH: задайте `[backends.zcode] executable` = `ZCode.exe` | journal | проверено в реальной работе на Windows |
+
+ZCode держит свой CLI внутри десктопного приложения, поэтому команды `zcode` нет и поиск в PATH
+не нужен: укажите в `[backends.zcode] executable` путь к `ZCode.exe` и один раз выполните вход
+через сам CLI — входа, сделанного в десктопном приложении, недостаточно
+([docs/INSTALL.md](https://github.com/kdenischenko/open-agent-router/blob/main/docs/INSTALL.md#11-zcode-zai-glm-coding-plan)).
+Его маршруты работают на Z.AI GLM Coding Plan с моделями `GLM-5.4`, `GLM-5.3` и
+`GLM-5.3-Flash`; уровень рассуждений записывается после `$`: `GLM-5.4$high` — это `GLM-5.4`
+с усиленными размышлениями, `$low` и `$max` — два других уровня.
 
 ## Платформы
 

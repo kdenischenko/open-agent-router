@@ -43,8 +43,8 @@ full `log_tail`, attempts and timestamps.
 - `tier` is `cheap`, `standard` (default) or `strong`. The gateway picks the route
   itself by the remaining subscription limits.
 - `cwd` is an absolute path inside one of the gateway's `tasks.allowed_roots`.
-- `caller` is identified from the MCP `clientInfo` for Claude Code, Codex, OpenCode, Cline
-  and Kimi Code; a conflicting `caller` argument is ignored. For an unrecognized MCP client,
+- `caller` is identified from the MCP `clientInfo` for Claude Code, Codex, OpenCode, Cline,
+  Kimi Code and ZCode; a conflicting `caller` argument is ignored. For an unrecognized MCP client,
   pass the caller name as listed in `[callers]` of the gateway config. The gateway then keeps
   the job off the subscription the orchestrator itself runs on.
 - `route` is a route id from `advice`, for example `opencode-cli/glm-5.3`; it pins the job
@@ -239,6 +239,27 @@ is no ready-made config path to copy. Add this entry in the harness's MCP settin
   }
 }
 ```
+
+### ZCode
+
+ZCode has no `mcp add` command: it reads MCP servers from `~/.agents/mcp.json` (all
+projects) or `.agents/mcp.json` in a project, in the `mcpServers` JSON used above:
+
+```json
+{
+  "mcpServers": {
+    "agent-router": {
+      "command": "agent-router",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+ZCode reports itself as `zcode` in the MCP `clientInfo`, so `[callers]` maps it to its own
+pool (`zcode = "zai-coding-plan"` in the template) and its jobs stay off that subscription.
+Jobs the gateway starts with ZCode run under a profile of the gateway's own, which does not
+load the MCP servers of your user configuration — this one among them.
 
 ## Connecting over HTTP
 

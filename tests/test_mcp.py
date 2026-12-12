@@ -177,6 +177,7 @@ def test_submit_job_posts_the_job() -> None:
         ("codex_cli_rs", "codex"),
         ("opencode", "opencode"),
         ("cline", "cline"),
+        ("zcode", "zcode"),
     ],
 )
 def test_submit_job_uses_the_mcp_client_as_caller(client_name: str, expected_caller: str) -> None:

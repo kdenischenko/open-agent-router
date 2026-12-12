@@ -102,7 +102,7 @@ def fake_harnesses(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(runner_module.shutil, "which", lambda name: None)
 
 
-def test_doctor_table_lists_five_harnesses_with_details(
+def test_doctor_table_lists_six_harnesses_with_details(
     runner: CliRunner, gateway: FakeGateway, fake_harnesses: None
 ) -> None:
     result = runner.invoke(cli.app, ["doctor"])
@@ -120,6 +120,81 @@ def test_doctor_table_lists_five_harnesses_with_details(
     assert "executable" in result.stdout
     assert "opencode 3.0.0" in result.stdout
     assert "opencode-cli/glm-5.3-flash" in result.stdout
+    assert "zcode | no | — | — | —" in result.stdout.splitlines()
+
+
+ZCODE_LOGIN = ("ZCODE_CREDENTIALS_FILE", "ZCODE_CREDENTIAL_SECRET", "ZCODE_CREDENTIAL_SECRET_FILE")
+
+
+@pytest.fixture
+def zcode_installed(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ZCODE_LOGIN:
+        monkeypatch.delenv(name, raising=False)
+    resolve = cli.resolve_executable
+    monkeypatch.setattr(
+        cli,
+        "resolve_executable",
+        lambda name: (
+            ResolvedExecutable(Path("ZCode.exe"), False) if name == "zcode" else resolve(name)
+        ),
+        raising=False,
+    )
+    monkeypatch.setattr(cli, "_version_output", lambda argv, env: "0.18.4", raising=False)
+
+
+def test_doctor_names_the_zcode_core_version(
+    runner: CliRunner, gateway: FakeGateway, zcode_installed: None
+) -> None:
+    result = runner.invoke(cli.app, ["doctor"])
+
+    assert result.exit_code == 0
+    assert "zcode | yes | ZCode.exe (executable) | 0.18.4 | —" in result.stdout.splitlines()
+
+
+def test_doctor_warns_when_zcode_is_not_signed_in(
+    runner: CliRunner, gateway: FakeGateway, zcode_installed: None
+) -> None:
+    result = runner.invoke(cli.app, ["doctor"])
+
+    assert result.exit_code == 0
+    warnings = [line for line in result.stdout.splitlines() if "Warning: harness zcode" in line]
+    assert len(warnings) == 1
+    assert warnings[0] == (
+        "Warning: harness zcode is not signed in for its jobs (ZCODE_CREDENTIALS_FILE not set, "
+        "ZCODE_CREDENTIAL_SECRET or ZCODE_CREDENTIAL_SECRET_FILE not set): "
+        "jobs need the sign-in of the ZCode CLI itself: set ZCODE_CREDENTIALS_FILE and "
+        "ZCODE_CREDENTIAL_SECRET in the environment of the gateway and sign in once "
+        "(docs/INSTALL.md, ZCode)"
+    )
+
+
+@pytest.mark.parametrize("secret", ["ZCODE_CREDENTIAL_SECRET", "ZCODE_CREDENTIAL_SECRET_FILE"])
+def test_doctor_quiet_when_zcode_login_is_in_the_environment(
+    runner: CliRunner,
+    gateway: FakeGateway,
+    zcode_installed: None,
+    monkeypatch: pytest.MonkeyPatch,
+    secret: str,
+) -> None:
+    monkeypatch.setenv("ZCODE_CREDENTIALS_FILE", "credentials.json")
+    monkeypatch.setenv(secret, "placeholder")
+
+    result = runner.invoke(cli.app, ["doctor"])
+
+    assert result.exit_code == 0
+    assert "Warning: harness zcode" not in result.stdout
+
+
+def test_doctor_without_zcode_needs_no_sign_in(
+    runner: CliRunner, gateway: FakeGateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ZCODE_LOGIN:
+        monkeypatch.delenv(name, raising=False)
+
+    result = runner.invoke(cli.app, ["doctor"])
+
+    assert result.exit_code == 0
+    assert "not signed in" not in result.stdout
 
 
 def test_doctor_warns_about_opencode_older_than_archived_flag(
@@ -221,9 +296,15 @@ def test_doctor_version_uses_closed_stdin_timeout_and_no_console_window(
     result = runner.invoke(cli.app, ["doctor"])
 
     assert result.exit_code == 0
-    assert len(calls) == 5  # claude, cline, codex, kimi, opencode
+    assert len(calls) == 6  # claude, cline, codex, kimi, opencode, zcode
     for argv, kwargs in calls:
-        assert argv[1:] == ["--version"]
+        if argv[0] == "zcode":  # ZCode.exe --version would open the desktop app: the core answers
+            core = str(Path("zcode").parent / "resources" / "glm" / "zcode.cjs")
+            assert argv[1:] == [core, "--version"]
+            assert kwargs["env"]["ELECTRON_RUN_AS_NODE"] == "1"
+        else:
+            assert argv[1:] == ["--version"]
+            assert kwargs["env"] is None
         assert kwargs["stdin"] == subprocess.DEVNULL
         assert kwargs["timeout"] == 10
         assert kwargs["capture_output"] is True
@@ -256,6 +337,7 @@ def test_doctor_live_submits_one_read_job_per_harness_and_waits(
         "kimi-cli/k3.1-pro",
         "opencode-cli/glm-5.3-flash",
         "cline/glm-5.3",
+        "zcode/glm-5.4-low",
     ]
     assert all(call[2]["mode"] == "read" for call in posts)
     assert all(call[2]["cwd"] == str(tmp_path) for call in posts)
@@ -266,6 +348,7 @@ def test_doctor_live_submits_one_read_job_per_harness_and_waits(
         "/api/v1/jobs/kimi-cli/k3.1-pro/wait",
         "/api/v1/jobs/opencode-cli/glm-5.3-flash/wait",
         "/api/v1/jobs/cline/glm-5.3/wait",
+        "/api/v1/jobs/zcode/glm-5.4-low/wait",
     ]
     assert all(call[2] == {"timeout": 100} for call in waits)
     assert "kimi-cli/k3.1-pro" in result.stdout
@@ -953,6 +1036,7 @@ def test_doctor_warns_for_every_pool_when_usage_table_is_present(
         "pool claude-pro",
         "pool kimi-code",
         "pool chatgpt-plus",
+        "pool zai-coding-plan",
         "pool opencode-go",
     ]
 

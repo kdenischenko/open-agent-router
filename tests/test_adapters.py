@@ -88,10 +88,10 @@ def test_looks_like_limit_ignores_other_errors(text: str) -> None:
 # --- command assembly -----------------------------------------------------------------
 
 
-def test_registry_has_five_adapters() -> None:
+def test_registry_has_six_adapters() -> None:
     names = {entry.name for entry in metadata.entry_points(group=HARNESS_GROUP)}
-    assert names >= {"kimi", "opencode", "claude", "cline", "codex"}
-    expected = {"kimi", "opencode", "claude", "cline", "codex"}
+    expected = {"kimi", "opencode", "claude", "cline", "codex", "zcode"}
+    assert names >= expected
     assert {name: load_harness(name).adapter.name for name in expected} == {
         name: name for name in expected
     }
@@ -173,33 +173,46 @@ def test_claude_argv_read_and_write() -> None:
     assert read.stdin_text == "TEXT" and write.stdin_text == "TEXT"
 
 
-@pytest.mark.parametrize("name", ["kimi", "opencode", "claude", "codex"])
+@pytest.fixture
+def prompt_file(tmp_path: Path) -> Path:
+    """A prompt file in an existing job directory, as the dispatcher prepares it."""
+    path = tmp_path / "jobs" / "j_1" / "prompt.md"
+    path.parent.mkdir(parents=True)
+    return path
+
+
+@pytest.mark.parametrize("name", ["kimi", "opencode", "claude", "codex", "zcode"])
 @pytest.mark.parametrize("mode", ["read", "write"])
 @pytest.mark.parametrize("exe", [EXE, SHIM], ids=["exe", "shim"])
-def test_prompt_is_never_a_separate_option(name: str, mode: str, exe: ResolvedExecutable) -> None:
-    inv = load_harness(name).adapter.build("--auto", mode, "model", exe, PROMPT_FILE)
+def test_prompt_is_never_a_separate_option(
+    name: str, mode: str, exe: ResolvedExecutable, prompt_file: Path
+) -> None:
+    inv = load_harness(name).adapter.build("--auto", mode, "model", exe, prompt_file)
     for index, arg in enumerate(inv.argv):
         if arg != "--auto":
             continue
         if name == "opencode" and mode == "write" and index == len(inv.argv) - 1:
             continue  # own write-mode flag, not the prompt
-        assert name == "kimi" and inv.argv[index - 1] == "-p" and index == 2
+        # the prompt is the value of -p: right after the executable, or after the ZCode core
+        assert name in ("kimi", "zcode") and inv.argv[index - 1] == "-p"
+        assert index == (3 if name == "zcode" else 2)
 
 
-@pytest.mark.parametrize("name", ["kimi", "opencode", "claude", "codex"])
+@pytest.mark.parametrize("name", ["kimi", "opencode", "claude", "codex", "zcode"])
 @pytest.mark.parametrize("mode", ["read", "write"])
-def test_shim_never_gets_prompt_text_in_argv(name: str, mode: str) -> None:
+def test_shim_never_gets_prompt_text_in_argv(name: str, mode: str, prompt_file: Path) -> None:
     text = with_preamble('dangerous & text "in quotes" %PATH%', mode)
-    inv = load_harness(name).adapter.build(text, mode, "prov/model-1.5", SHIM, PROMPT_FILE)
+    inv = load_harness(name).adapter.build(text, mode, "prov/model-1.5", SHIM, prompt_file)
     assert all(text not in arg and "dangerous" not in arg for arg in inv.argv)
     check_shim_args(inv.argv)  # all shim arguments are safe for cmd.exe
-    if name == "kimi":
-        assert "--add-dir" in inv.argv and inv.stdin_text is None
+    if name in ("kimi", "zcode"):
+        assert "--attach" in inv.argv if name == "zcode" else "--add-dir" in inv.argv
+        assert inv.stdin_text is None
     else:
         assert inv.stdin_text == text
 
 
-@pytest.mark.parametrize("name", ["kimi", "opencode", "claude", "codex"])
+@pytest.mark.parametrize("name", ["kimi", "opencode", "claude", "codex", "zcode"])
 def test_build_without_executable_fails(name: str) -> None:
     with pytest.raises(ValueError):
         load_harness(name).adapter.build(
@@ -209,7 +222,14 @@ def test_build_without_executable_fails(name: str) -> None:
 
 @pytest.mark.parametrize(
     ("name", "expected"),
-    [("claude", True), ("kimi", True), ("opencode", True), ("cline", True), ("codex", True)],
+    [
+        ("claude", True),
+        ("kimi", True),
+        ("opencode", True),
+        ("cline", True),
+        ("codex", True),
+        ("zcode", True),
+    ],
 )
 def test_adapters_declare_progress_reporting(name: str, expected: bool) -> None:
     assert load_harness(name).adapter.reports_progress is expected
@@ -643,13 +663,13 @@ def test_claude_stream_limit_detection(
 # --- shared cases ---------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("name", ["kimi", "opencode", "claude", "codex"])
+@pytest.mark.parametrize("name", ["kimi", "opencode", "claude", "codex", "zcode"])
 def test_empty_output_with_zero_code_is_error(name: str) -> None:
     outcome = load_harness(name).adapter.parse("", "", 0)
     assert outcome.status == "error" and outcome.error == "empty output"
 
 
-@pytest.mark.parametrize("name", ["kimi", "opencode", "claude", "codex"])
+@pytest.mark.parametrize("name", ["kimi", "opencode", "claude", "codex", "zcode"])
 def test_broken_output_is_skipped(name: str) -> None:
     broken = '{"role": "assist\nnot json at all\n[1, 2]\n{"type": "text", "part": 5}\n\n'
     outcome = load_harness(name).adapter.parse(broken, "", 0)
@@ -658,7 +678,7 @@ def test_broken_output_is_skipped(name: str) -> None:
     assert failed.status == "error" and failed.error
 
 
-@pytest.mark.parametrize("name", ["kimi", "opencode", "claude", "codex"])
+@pytest.mark.parametrize("name", ["kimi", "opencode", "claude", "codex", "zcode"])
 def test_no_exit_code_is_error(name: str) -> None:
     outcome = load_harness(name).adapter.parse("", "", None)
     assert outcome.status == "error" and outcome.error == "process did not exit"

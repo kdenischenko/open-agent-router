@@ -73,6 +73,7 @@ opencode = "agent_router.adapters.opencode:HARNESS"
 claude = "agent_router.adapters.claude:HARNESS"
 cline = "agent_router.adapters.cline:HARNESS"
 codex = "agent_router.adapters.codex:HARNESS"
+zcode = "agent_router.adapters.zcode:HARNESS"
 
 [project.entry-points."agent_router.counters"]
 opencode_stats = "agent_router.collectors.opencode_stats:COUNTER"

@@ -10,9 +10,10 @@ allowed_roots = []
 denied_roots = []
 
 [callers]
-# no claude or codex pool here, so those callers are not mapped
+# no claude, codex or zcode pool here, so those callers are not mapped
 claude-code = ""
 codex = ""
+zcode = ""
 kimi-code = "kimi-code"
 opencode = "opencode-go"
 # cline runs on the opencode go plan, so its jobs skip that pool

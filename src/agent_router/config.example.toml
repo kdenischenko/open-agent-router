@@ -42,6 +42,7 @@ kimi-code = "kimi-code"
 opencode = "opencode-go"
 # cline runs on the opencode go plan, so its jobs skip that pool
 cline = "opencode-go"
+zcode = "zai-coding-plan"
 
 [backends.claude]
 executable = ""
@@ -56,6 +57,9 @@ executable = ""
 executable = ""
 
 [backends.opencode]
+executable = ""
+
+[backends.zcode]
 executable = ""
 
 [statusline]
@@ -167,6 +171,30 @@ unit = "percent"
   # [pools.usage]
   # source = "codex"  # read the ChatGPT plan's usage from the Codex CLI
   # windows = { primary = "5h", secondary = "week" }
+
+[[pools]]
+id = "zai-coding-plan"
+title = "Z.AI GLM Coding Plan"
+unit = "percent"
+
+  # the 5-hour credits reset 5 hours after they were used
+  [[pools.windows]]
+  id = "5h"
+  duration = "5h"
+  kind = "rolling"
+  role = "guard"
+
+  # the weekly credits reset every 7 days from the subscription
+  [[pools.windows]]
+  id = "week"
+  duration = "7d"
+  kind = "fixed"
+  role = "pace"
+
+  # [pools.usage]
+  # source = "zai-coding-plan"  # read the plan's usage from the Z.AI usage API
+  # api_key_env = "ZAI_CODING_PLAN_API_KEY"
+  # windows = { five_hour = "5h", weekly = "week" }
 
 [[pools]]
 id = "opencode-go"
@@ -316,6 +344,107 @@ model = "opencode-go/glm-5.3"
 model_key = "glm-5.3"
 tiers = ["standard"]
 quality = 4
+modes = ["read", "write"]
+confirm = true
+enabled = false
+
+# ZCode CLI on the Z.AI GLM Coding Plan: model is "<model>$<reasoning level>" with the levels
+# low, high and max; [backends.zcode] executable must point to ZCode.exe (docs/INSTALL.md)
+[[routes]]
+id = "zcode/glm-5.4-low"
+pool = "zai-coding-plan"
+backend = "zcode"
+model = "GLM-5.4$low"
+tiers = ["standard"]
+quality = 4
+modes = ["read", "write"]
+confirm = true
+enabled = false
+
+[[routes]]
+id = "zcode/glm-5.4-high"
+pool = "zai-coding-plan"
+backend = "zcode"
+model = "GLM-5.4$high"
+tiers = ["standard", "strong"]
+quality = 5
+modes = ["read", "write"]
+confirm = true
+enabled = false
+
+[[routes]]
+id = "zcode/glm-5.4-max"
+pool = "zai-coding-plan"
+backend = "zcode"
+model = "GLM-5.4$max"
+tiers = ["strong"]
+quality = 5
+modes = ["read", "write"]
+confirm = true
+enabled = false
+
+[[routes]]
+id = "zcode/glm-5.3-low"
+pool = "zai-coding-plan"
+backend = "zcode"
+model = "GLM-5.3$low"
+tiers = ["cheap", "standard"]
+quality = 3
+modes = ["read", "write"]
+confirm = true
+enabled = false
+
+[[routes]]
+id = "zcode/glm-5.3-high"
+pool = "zai-coding-plan"
+backend = "zcode"
+model = "GLM-5.3$high"
+tiers = ["standard"]
+quality = 4
+modes = ["read", "write"]
+confirm = true
+enabled = false
+
+[[routes]]
+id = "zcode/glm-5.3-max"
+pool = "zai-coding-plan"
+backend = "zcode"
+model = "GLM-5.3$max"
+tiers = ["standard"]
+quality = 4
+modes = ["read", "write"]
+confirm = true
+enabled = false
+
+[[routes]]
+id = "zcode/glm-5.3-flash-low"
+pool = "zai-coding-plan"
+backend = "zcode"
+model = "GLM-5.3-Flash$low"
+tiers = ["cheap"]
+quality = 2
+modes = ["read", "write"]
+confirm = true
+enabled = false
+
+[[routes]]
+id = "zcode/glm-5.3-flash-high"
+pool = "zai-coding-plan"
+backend = "zcode"
+model = "GLM-5.3-Flash$high"
+tiers = ["cheap"]
+quality = 3
+modes = ["read", "write"]
+confirm = true
+enabled = false
+
+[[routes]]
+id = "zcode/glm-5.3-flash-max"
+pool = "zai-coding-plan"
+backend = "zcode"
+model = "GLM-5.3-Flash$max"
+tiers = ["cheap", "standard"]
+quality = 3
 modes = ["read", "write"]
 confirm = true
 enabled = false

@@ -12,6 +12,7 @@ SKILLS = (
     ROOT / "integrations/cline/agent-router-delegate/SKILL.md",
     ROOT / "integrations/opencode/agent-router-delegate/SKILL.md",
     ROOT / "integrations/codex/agent-router-delegate/SKILL.md",
+    ROOT / "integrations/zcode/agent-router-delegate/SKILL.md",
 )
 
 
@@ -72,6 +73,7 @@ EXPECTED_TARGETS = [
     ("opencode", "$HOME/.config/opencode/skills"),
     ("cline", "$HOME/.cline/skills"),
     ("codex", "$HOME/.agents/skills"),
+    ("zcode", "$HOME/.zcode/skills"),
 ]
 
 

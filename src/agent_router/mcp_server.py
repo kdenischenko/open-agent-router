@@ -34,6 +34,7 @@ _CLIENT_CALLERS = {
     "codex": "codex",
     "opencode": "opencode",
     "cline": "cline",
+    "zcode": "zcode",
 }
 
 _INSTRUCTIONS = (

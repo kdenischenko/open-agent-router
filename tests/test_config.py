@@ -55,13 +55,14 @@ def default_config(tmp_path: Path, config_module):
     return load_text(tmp_path, config_module, text)
 
 
-def test_default_template_loads_four_pools(default_config) -> None:
-    assert len(default_config.pools) == 4
+def test_default_template_loads_five_pools(default_config) -> None:
+    assert len(default_config.pools) == 5
     assert {pool.id for pool in default_config.pools} == {
         "chatgpt-plus",
         "claude-pro",
         "kimi-code",
         "opencode-go",
+        "zai-coding-plan",
     }
 
 
@@ -557,12 +558,41 @@ def test_default_template_has_placeholder_limits(default_config) -> None:
         "kimi-cli/kimi-for-coding",
         "opencode-cli/glm-5.3",
         "opencode-cli/glm-5.3-flash",
+        "zcode/glm-5.3-flash-high",
+        "zcode/glm-5.3-flash-low",
+        "zcode/glm-5.3-flash-max",
+        "zcode/glm-5.3-high",
+        "zcode/glm-5.3-low",
+        "zcode/glm-5.3-max",
+        "zcode/glm-5.4-high",
+        "zcode/glm-5.4-low",
+        "zcode/glm-5.4-max",
     }
     assert routes["kimi-cli/k3.1-pro"].tiers == frozenset({"standard", "strong"})
     assert routes["kimi-cli/k3.1-pro"].model == "kimi-code/k3.1-pro"
     assert routes["opencode-cli/glm-5.3-flash"].tiers == frozenset({"cheap"})
-    assert [routes[name].quality for name in sorted(routes)] == [5, 4, 3, 3, 5, 4, 4, 3, 4, 2]
+    qualities = [5, 4, 3, 3, 5, 4, 4, 3, 4, 2, 3, 2, 3, 4, 3, 4, 5, 4, 5]
+    assert [routes[name].quality for name in sorted(routes)] == qualities
     assert all(route.modes == frozenset({"read", "write"}) for route in routes.values())
+    zai = pools["zai-coding-plan"]
+    assert zai.unit == "percent" and zai.usage.source is None
+    assert [(w.id, str(w.duration), w.kind, w.role) for w in zai.windows] == [
+        ("5h", "5h", "rolling", "guard"),
+        ("week", "7d", "fixed", "pace"),
+    ]
+    zcode = {route.id: route for route in routes.values() if route.backend == "zcode"}
+    assert {name: route.model for name, route in zcode.items()} == {
+        "zcode/glm-5.4-low": "GLM-5.4$low",
+        "zcode/glm-5.4-high": "GLM-5.4$high",
+        "zcode/glm-5.4-max": "GLM-5.4$max",
+        "zcode/glm-5.3-low": "GLM-5.3$low",
+        "zcode/glm-5.3-high": "GLM-5.3$high",
+        "zcode/glm-5.3-max": "GLM-5.3$max",
+        "zcode/glm-5.3-flash-low": "GLM-5.3-Flash$low",
+        "zcode/glm-5.3-flash-high": "GLM-5.3-Flash$high",
+        "zcode/glm-5.3-flash-max": "GLM-5.3-Flash$max",
+    }
+    assert all(not route.enabled and route.pool == "zai-coding-plan" for route in zcode.values())
     assert default_config.port == 8787 and default_config.classifier.kind == "none"
     assert default_config.tasks.allowed_roots == ()
 

@@ -10,6 +10,16 @@ All notable changes are documented here. The format follows
 
 - Usage source `zai-coding-plan`: the 5-hour and weekly limits of a Z.AI GLM Coding Plan
   read from the Z.AI usage API with a coding plan API key.
+- Harness `zcode`: jobs run on the Z.AI GLM Coding Plan through the CLI core of the ZCode
+  desktop app. `[backends.zcode] executable` points to `ZCode.exe`; the nine `zcode/...` routes
+  of the template start disabled and name a model with its reasoning level (`GLM-5.4$high`).
+  Jobs run under a profile of the gateway's own: read jobs in plan mode, write jobs in `yolo`
+  mode. A run on another model than the route's fails instead of passing silently, and `doctor`
+  warns when the sign-in of the ZCode CLI is missing.
+- Adapters can declare `check_model`, `version_command` and `login_env` with `login_hint`;
+  the dispatcher, `doctor` and `init` use them for a harness that needs more than
+  `<exe> --version`.
+- Caller `zcode` in `[callers]` and the delegation skill in `integrations/zcode/`.
 
 ### Fixed
 

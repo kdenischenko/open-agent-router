@@ -17,6 +17,7 @@ kimi-code = ""
 opencode = ""
 codex = ""
 cline = ""
+zcode = ""
 
 [backends.opencode]
 executable = ""

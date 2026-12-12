@@ -8,7 +8,7 @@
 # open-agent-router
 
 **Hand coding-agent jobs to the AI subscriptions you already pay for — Claude Code, Kimi Code,
-OpenCode, Codex, Cline — and let a local gateway pick the one with the most limit left.**
+OpenCode, Codex, Cline, ZCode — and let a local gateway pick the one with the most limit left.**
 
 [![PyPI](https://img.shields.io/pypi/v/open-agent-router.svg)](https://pypi.org/project/open-agent-router/)
 [![CI](https://github.com/kdenischenko/open-agent-router/actions/workflows/ci.yml/badge.svg)](https://github.com/kdenischenko/open-agent-router/actions/workflows/ci.yml)
@@ -40,7 +40,7 @@ gateway that keeps your subscriptions busy without surprises:
   can assign the tier for you.
 
 It is for you if you have two or more subscriptions to agentic coding CLIs (such as Claude Code,
-Kimi Code, OpenCode, Codex or Cline) and an orchestrator agent that delegates jobs to others.
+Kimi Code, OpenCode, Codex, Cline or ZCode) and an orchestrator agent that delegates jobs to others.
 
 ![Terminal: agent-router advice ranks enabled OpenCode, Kimi Code, Codex and Claude Code routes by pace; agent-router status shows Claude Code, ChatGPT Plus and OpenCode Go windows filled automatically by scheduled usage sources and Kimi Code windows filled manually](https://raw.githubusercontent.com/kdenischenko/open-agent-router/main/docs/assets/demo.svg)
 
@@ -61,7 +61,7 @@ Kimi Code, OpenCode, Codex or Cline) and an orchestrator agent that delegates jo
 ## Quick start
 
 You need Python 3.12, [uv](https://docs.astral.sh/uv/), git, and at least one harness CLI
-(Kimi Code, OpenCode, Codex, Cline or Claude Code), installed and signed in.
+(Kimi Code, OpenCode, Codex, Cline, Claude Code or ZCode), installed and signed in.
 
 ```bash
 uv tool install open-agent-router
@@ -81,8 +81,8 @@ The `open-agent-router` package installs the `agent-router` command. `init` crea
 gateway home directory with `config.toml` and two tokens, adds `<directory>` to
 `tasks.allowed_roots` (repeat `init --allowed-root` to allow more directories, also on an
 existing config, then restart a running `serve`) and prints the next steps. Routes are enabled
-for the harnesses `init` finds, including `claude-cli/sonnet`, except Cline and Codex: set
-`enabled = true` on `cline/glm-5.3` or the `codex/...` routes in `config.toml` to use them. Jobs run before you
+for the harnesses `init` finds, including `claude-cli/sonnet`, except Cline, Codex and ZCode: set
+`enabled = true` on `cline/glm-5.3`, a `codex/...` or a `zcode/...` route in `config.toml` to use them. Jobs run before you
 calibrate the pools; record your real usage later with `agent-router calibrate`. Ready-made configs for typical setups are
 in [`docs/examples/`](https://github.com/kdenischenko/open-agent-router/tree/main/docs/examples). Then submit a job from another terminal:
 
@@ -115,10 +115,10 @@ the idle limit still applies. Claude Code emits JSON events while it runs, so th
 applies to its jobs too.
 
 Kimi Code prints one JSON line per finished message, so it is silent while the model writes a
-long answer or a subagent works. Codex is also silent while the model reasons. For kimi and codex
-jobs the CPU time of the harness process tree and the files changed in the working directory count
-as activity too, and a job that is stopped as idle says which sign of life was seen last. The hard
-cap applies either way.
+long answer or a subagent works. Codex is also silent while the model reasons, and ZCode while a
+tool runs. For kimi, codex and zcode jobs the CPU time of the harness process tree and the files
+changed in the working directory count as activity too, and a job that is stopped as idle says
+which sign of life was seen last. The hard cap applies either way.
 
 The full guide — harness sign-in, limit calibration, autostart on Windows and Linux, the web dashboard
 and the delegation skills for orchestrators — is in [docs/INSTALL.md](https://github.com/kdenischenko/open-agent-router/blob/main/docs/INSTALL.md).
@@ -126,7 +126,7 @@ and the delegation skills for orchestrators — is in [docs/INSTALL.md](https://
 ## Use from your agent
 
 An orchestrator agent can work through the gateway in two ways. Claude Code, OpenCode, Kimi Code,
-Cline and Codex can all delegate jobs through it.
+Cline, Codex and ZCode can all delegate jobs through it.
 
 The first is the MCP server. Register it with your orchestrator, for example with
 `claude mcp add agent-router -- agent-router mcp`: it exposes job operations as MCP
@@ -151,7 +151,7 @@ repository and copy the `agent-router-delegate` folder of your harness into its 
 You submit a job: a prompt, a directory, a mode and optional hints. The gateway estimates
 the tier, checks the remaining limits and pace of every pool, picks a route, queues the
 job and — for routes with `confirm = true` — waits until you approve it. It then runs the
-coding agent CLI (the *harness*: `claude`, `codex`, `kimi`, `opencode` or `cline`) as a child process
+coding agent CLI (the *harness*: `claude`, `codex`, `kimi`, `opencode`, `cline` or `zcode`) as a child process
 in the job directory, records the spend and returns the result. See
 [docs/DESIGN.md](https://github.com/kdenischenko/open-agent-router/blob/main/docs/DESIGN.md) for the full architecture.
 
@@ -270,6 +270,14 @@ and remote classifiers read their own configured keys.
 | Cline | `cline` or `cline-cli` | journal | tested live on Windows |
 | Claude Code | `claude` | journal | tested live on Windows |
 | OpenAI Codex | `codex` | journal | tested live on Windows |
+| ZCode | none on PATH: set `[backends.zcode] executable` to `ZCode.exe` | journal | tested live on Windows |
+
+ZCode ships its CLI inside the desktop app, so there is no `zcode` command and no lookup on
+PATH: point `[backends.zcode] executable` at `ZCode.exe`, and sign in once through the CLI
+itself — the sign-in made in the desktop app is not enough ([docs/INSTALL.md](https://github.com/kdenischenko/open-agent-router/blob/main/docs/INSTALL.md#11-zcode-zai-glm-coding-plan)).
+Its routes run on the Z.AI GLM Coding Plan with the models `GLM-5.4`, `GLM-5.3` and
+`GLM-5.3-Flash`, each at the reasoning level written after `$`: `GLM-5.4$high` is `GLM-5.4`
+thinking hard, `$low` and `$max` are the other two levels.
 
 ## Platforms
 

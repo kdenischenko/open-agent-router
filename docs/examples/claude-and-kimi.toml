@@ -12,10 +12,11 @@ denied_roots = []
 [callers]
 claude-code = "claude-pro"
 kimi-code = "kimi-code"
-# no opencode, codex or cline pool here, so those callers are not mapped
+# no opencode, codex, cline or zcode pool here, so those callers are not mapped
 opencode = ""
 codex = ""
 cline = ""
+zcode = ""
 
 [backends.claude]
 executable = ""
