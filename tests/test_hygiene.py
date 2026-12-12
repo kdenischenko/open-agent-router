@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
@@ -49,10 +50,19 @@ def is_public(name: str) -> bool:
     return name.startswith(PUBLIC_DIRS) or name in PUBLIC_ROOT_FILES
 
 
-def tracked_texts() -> list[tuple[str, str]]:
+def tracked_texts(root: Path = ROOT) -> list[tuple[str, str]]:
     done = subprocess.run(
-        ["git", "-c", "core.quotepath=off", "ls-files", "-z"],
-        cwd=ROOT,
+        [
+            "git",
+            "-c",
+            "core.quotepath=off",
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ],
+        cwd=root,
         capture_output=True,
         stdin=subprocess.DEVNULL,
         timeout=60,
@@ -62,7 +72,7 @@ def tracked_texts() -> list[tuple[str, str]]:
     for name in done.stdout.decode("utf-8").split("\0"):
         if not name or not is_public(name):
             continue
-        path = ROOT / name
+        path = root / name
         if not path.is_file():
             continue
         try:
@@ -75,10 +85,69 @@ def tracked_texts() -> list[tuple[str, str]]:
 @pytest.fixture(scope="module")
 def texts() -> list[tuple[str, str]]:
     if shutil.which("git") is None:
-        pytest.skip("git is required to list tracked files")
+        pytest.skip("git is required to list working tree files")
     found = tracked_texts()
     assert found, "git ls-files returned nothing"
     return found
+
+
+@pytest.fixture
+def listing_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    if shutil.which("git") is None:
+        pytest.skip("git is required to list working tree files")
+    for name in list(os.environ):
+        if name.startswith("GIT_"):
+            monkeypatch.delenv(name)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    subprocess.run(
+        ["git", "init", "--quiet"],
+        cwd=tmp_path,
+        capture_output=True,
+        stdin=subprocess.DEVNULL,
+        timeout=60,
+        check=True,
+    )
+    (tmp_path / ".gitignore").write_text("docs/ignored.md\ndocs/ignored/\n", encoding="utf-8")
+    return tmp_path
+
+
+def test_untracked_public_file_is_listed(listing_repo: Path):
+    text = "PL" + "AN_" + "draft\n"
+    path = listing_repo / "docs" / "new.md"
+    path.parent.mkdir()
+    path.write_bytes(text.encode("utf-8"))
+
+    assert ("docs/new.md", text) in tracked_texts(listing_repo)
+
+
+def test_ignored_files_are_not_listed(listing_repo: Path):
+    docs = listing_repo / "docs"
+    ignored_dir = docs / "ignored"
+    ignored_dir.mkdir(parents=True)
+    (docs / "ignored.md").write_text("ignored\n", encoding="utf-8")
+    (ignored_dir / "nested.md").write_text("ignored\n", encoding="utf-8")
+
+    names = {name for name, _ in tracked_texts(listing_repo)}
+    assert "docs/ignored.md" not in names
+    assert "docs/ignored/nested.md" not in names
+
+
+def test_staged_file_is_listed_once(listing_repo: Path):
+    docs = listing_repo / "docs"
+    docs.mkdir()
+    (docs / "staged.md").write_text("clean\n", encoding="utf-8")
+    subprocess.run(
+        ["git", "add", "--", "docs/staged.md"],
+        cwd=listing_repo,
+        capture_output=True,
+        stdin=subprocess.DEVNULL,
+        timeout=60,
+        check=True,
+    )
+
+    names = [name for name, _ in tracked_texts(listing_repo)]
+    assert names.count("docs/staged.md") == 1
 
 
 def find(texts: list[tuple[str, str]], patterns: list[re.Pattern[str]]) -> list[str]:
