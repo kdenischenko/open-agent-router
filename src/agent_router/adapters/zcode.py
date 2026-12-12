@@ -45,7 +45,8 @@ _LIMIT = re.compile(
 _NO_SIGN_IN = "Select a model before sending a message"
 _SIGN_IN_ERROR = (
     "zcode is not signed in for headless runs (ZCode: Select a model before sending a message): "
-    "set ZCODE_CREDENTIALS_FILE and ZCODE_CREDENTIAL_SECRET and sign in once with the ZCode CLI"
+    "set ZCODE_CREDENTIALS_FILE and ZCODE_CREDENTIAL_SECRET in the environment of the gateway "
+    "and sign in once with the ZCode CLI"
 )
 Selection = tuple[str, str, str]
 
@@ -141,7 +142,10 @@ class ZCodeAdapter:
     )
     login_hint = (
         "jobs need the sign-in of the ZCode CLI itself: set ZCODE_CREDENTIALS_FILE and "
-        "ZCODE_CREDENTIAL_SECRET in the environment of the gateway and sign in once "
+        "ZCODE_CREDENTIAL_SECRET in the environment of the gateway and sign in once; the "
+        "gateway's start script or service unit sets them, never the user or machine level "
+        "(the ZCode desktop app inherits them and can no longer sign in); this check reads the "
+        "environment of the command it runs in, so run it through that script "
         "(docs/INSTALL.md, ZCode)"
     )
 

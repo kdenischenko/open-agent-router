@@ -163,7 +163,10 @@ def test_doctor_warns_when_zcode_is_not_signed_in(
         "Warning: harness zcode is not signed in for its jobs (ZCODE_CREDENTIALS_FILE not set, "
         "ZCODE_CREDENTIAL_SECRET or ZCODE_CREDENTIAL_SECRET_FILE not set): "
         "jobs need the sign-in of the ZCode CLI itself: set ZCODE_CREDENTIALS_FILE and "
-        "ZCODE_CREDENTIAL_SECRET in the environment of the gateway and sign in once "
+        "ZCODE_CREDENTIAL_SECRET in the environment of the gateway and sign in once; the "
+        "gateway's start script or service unit sets them, never the user or machine level "
+        "(the ZCode desktop app inherits them and can no longer sign in); this check reads the "
+        "environment of the command it runs in, so run it through that script "
         "(docs/INSTALL.md, ZCode)"
     )
 
