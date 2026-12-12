@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from dataclasses import dataclass
 from datetime import datetime
@@ -88,6 +89,16 @@ class Adapter(Protocol):
     # silent while it works; the runner then counts CPU time and changed files as activity,
     # so such a harness is not stopped as idle while it is still doing something
 
+    # optional: `check_model(parsed, model, stdout) -> RunOutcome` sees a run that parsed as ok
+    # and may reject it; the dispatcher calls it with the route's model, for a harness that can
+    # run another model than the one asked for
+
+    # optional: `version_command(exe) -> (argv, env)` prints the harness version where
+    # `<exe> --version` would not; `doctor` runs it instead of the default command
+
+    # optional: `login_env: tuple[tuple[str, ...], ...]` lists groups of environment variables
+    # of which a job needs one set, and `login_hint: str` says what to do when one is missing
+
 
 def with_preamble(prompt: str, mode: Mode) -> str:
     """Prompt prefixed with executor rules; read mode adds a ban on changing files."""
@@ -128,6 +139,20 @@ def executable(exe: ResolvedExecutable) -> str:
     if exe.path is None:
         raise ValueError("harness executable not found")
     return str(exe.path)
+
+
+def login_warning(name: str, adapter: object) -> str | None:
+    """Why the harness's jobs cannot run for a missing sign-in, or None when all is set."""
+    unset = [
+        f"{' or '.join(group)} not set"
+        for group in getattr(adapter, "login_env", ())
+        if not any(os.environ.get(variable) for variable in group)
+    ]
+    if not unset:
+        return None
+    return (
+        f"harness {name} is not signed in for its jobs ({', '.join(unset)}): {adapter.login_hint}"
+    )
 
 
 def json_lines(stdout: str) -> tuple[list[dict[str, Any]], list[str]]:

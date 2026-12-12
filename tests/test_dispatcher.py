@@ -4103,6 +4103,49 @@ def test_model_unavailable_before_timeout_excludes_route_until_cooldown(make_rig
     assert views_of(rig)["a/main"].available
 
 
+class CheckingAdapter(ScriptAdapter):
+    """`ok:other-model` is a run that used a model other than the one the route asked for."""
+
+    def check_model(self, parsed: RunOutcome, model: str, stdout: str) -> RunOutcome:
+        if parsed.status != "ok" or "other-model" not in stdout:
+            return parsed
+        return replace(
+            parsed,
+            status="error",
+            text="",
+            error="ran another model instead of the route's",
+            model_unavailable=True,
+        )
+
+
+@requires_git
+def test_adapter_check_rejects_a_run_on_another_model_and_cools_the_route_down(make_rig) -> None:
+    rig = make_rig(routes=TWO_ROUTES, model_unavailable_cooldown_s=600)
+    rig.dispatcher.harnesses["fake"] = HarnessSpec("fake", CheckingAdapter(), ("fake",), "journal")
+    rig.runner.add(Step("ok:other-model"))
+    job = rig.submit(rig.plain(), route="a/main")
+    rig.tick(2)
+
+    (attempt,) = rig.attempts(job)
+    assert attempt.outcome == "error"
+    assert attempt.result is not None and attempt.result.model_unavailable
+    assert rig.job(job).status == "failed"
+    assert not views_of(rig)["a/main"].available
+    assert rig.jobs.active_blocks(rig.clock.now()) == {}  # the pool is not blocked
+
+
+@requires_git
+def test_adapter_check_keeps_a_run_on_the_model_of_the_route(make_rig) -> None:
+    rig = make_rig(routes=TWO_ROUTES)
+    rig.dispatcher.harnesses["fake"] = HarnessSpec("fake", CheckingAdapter(), ("fake",), "journal")
+    rig.runner.add(Step("ok:done"))
+    job = rig.submit(rig.plain(), route="a/main")
+    rig.tick(2)
+
+    assert rig.job(job).status == "completed"
+    assert rig.job(job).text == "done"
+
+
 @requires_git
 def test_model_unavailable_retries_on_next_route(make_rig) -> None:
     rig = make_rig(routes=TWO_ROUTES)
