@@ -272,8 +272,8 @@ and remote classifiers read their own configured keys.
 | OpenAI Codex | `codex` | journal | tested live on Windows |
 | ZCode | none on PATH: set `[backends.zcode] executable` to `ZCode.exe` | journal | tested live on Windows |
 
-ZCode ships its CLI inside the desktop app, so there is no `zcode` command and no lookup on
-PATH: point `[backends.zcode] executable` at `ZCode.exe`, and sign in once through the CLI
+ZCode ships its CLI inside the desktop app, which puts no `zcode` command on PATH: point
+`[backends.zcode] executable` at `ZCode.exe`, and sign in once through the CLI
 itself — the sign-in made in the desktop app is not enough ([docs/INSTALL.md](https://github.com/kdenischenko/open-agent-router/blob/main/docs/INSTALL.md#11-zcode-zai-glm-coding-plan)).
 Its routes run on the Z.AI GLM Coding Plan with the models `GLM-5.4`, `GLM-5.3` and
 `GLM-5.3-Flash`, each at the reasoning level written after `$`: `GLM-5.4$high` is `GLM-5.4`

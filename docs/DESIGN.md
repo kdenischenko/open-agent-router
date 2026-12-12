@@ -6,7 +6,7 @@ This document describes how the code works today. It reflects the implementation
 ## Overview
 
 agent-router is a local gateway that distributes coding jobs between AI subscription harnesses
-(Claude Code, Kimi Code, OpenCode, Codex, Cline). An orchestrator (typically one of these same harnesses
+(Claude Code, Kimi Code, OpenCode, Codex, Cline, ZCode). An orchestrator (typically one of these same harnesses
 running the `agent-router-delegate` skill, or a human using the CLI) submits a job: a prompt, a
 working directory, a mode, and optional hints. The gateway classifies the job's difficulty,
 picks a route by a deterministic policy over the remaining subscription quotas, asks for human
@@ -17,7 +17,7 @@ delegated to a harness.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/architecture-dark.svg">
-  <img src="assets/architecture-light.svg" alt="Architecture: an orchestrator agent reaches the gateway through the CLI or the MCP server and you through the dashboard; inside the gateway the HTTP API checks tokens, the dispatcher keeps the queue and asks the tier classifier and the route policy, the ledger feeds pace and blocks to the policy, and the runner starts a coding agent CLI; usage figures reach the ledger from calibration, the Claude Code status line, scheduled Claude Code /usage reads, the OpenCode Go usage API, scheduled Codex and Kimi Code usage reads, the opencode stats counter and the harness journal">
+  <img src="assets/architecture-light.svg" alt="Architecture: an orchestrator agent reaches the gateway through the CLI or the MCP server and you through the dashboard; inside the gateway the HTTP API checks tokens, the dispatcher keeps the queue and asks the tier classifier and the route policy, the ledger feeds pace and blocks to the policy, and the runner starts a coding agent CLI; usage figures reach the ledger from calibration, the Claude Code status line, scheduled Claude Code /usage reads, the OpenCode Go usage API, scheduled Codex and Kimi Code usage reads, the Z.AI usage API, the opencode stats counter and the harness journal">
 </picture>
 
 ## Concepts
@@ -36,7 +36,7 @@ delegated to a harness.
 - **Job** — a unit of work: prompt, working directory, mode, caller, optional pool exclusions,
   and resulting lifecycle.
 - **Harness** (also **executor**) — the agent CLI that runs a job: `claude`, `opencode`,
-  `codex`, `cline` or `kimi`.
+  `codex`, `cline`, `kimi` or `zcode`.
 - **Attempt** — one execution of a job on one route. A job may have several attempts (fallback).
 - **Caller** — who submitted the job; `[callers]` maps a caller name to a pool, and that pool is
   excluded from routing (a caller uses its own subscription directly).
@@ -536,7 +536,7 @@ Adapters (`adapters/`) build argv/stdin and parse output:
 - **zcode** — `ZCode.exe resources\glm\zcode.cjs -p <text> --mode <mode> --output-format
   stream-json --no-color`: the CLI core of the ZCode desktop app, started with
   `ELECTRON_RUN_AS_NODE=1` and found next to the executable named in
-  `[backends.zcode] executable` (there is no `zcode` on PATH). The prompt is the argument of
+  `[backends.zcode] executable` (the desktop app adds no `zcode` to PATH). The prompt is the argument of
   `-p`, or goes through `--attach <prompt file>` for a shim or a long prompt. The core has no
   flag for the model: each job gets a provider config file next to its prompt with the model and
   reasoning level of the route (`<model>$<level>`), and runs under
