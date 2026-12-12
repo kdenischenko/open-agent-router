@@ -821,6 +821,17 @@ def test_init_template_has_routing_keys(default_config) -> None:
     assert default_config.route_spend(sol) == "journal"
 
 
+def test_init_template_groups_a_model_across_harnesses(default_config) -> None:
+    # a review of a job never goes to the model that wrote it, whichever pool served that model
+    groups = {route.id: route.model_group for route in default_config.routes}
+    levels = ("low", "high", "max")
+
+    assert {groups[f"zcode/glm-5.3-{level}"] for level in levels} == {"glm-5.3"}
+    assert {groups[f"zcode/glm-5.4-{level}"] for level in levels} == {"glm-5.4"}
+    assert {groups[f"zcode/glm-5.3-flash-{level}"] for level in levels} == {"glm-5.3-flash"}
+    assert groups["opencode-cli/glm-5.3"] == groups["cline/glm-5.3"] == "glm-5.3"
+
+
 def _usage_text(root: str = "", pool: str = "") -> str:
     text = VALID_CONFIG
     if pool:

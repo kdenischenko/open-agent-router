@@ -921,7 +921,9 @@ of the plan.
    fail at launch. ZCode runs its default model without a word when it does not know the model
    of a route, so the gateway compares the model the run reports with the route: a job that ran
    on another model fails with `zcode ran <model> instead of <model>`, and the route pauses for
-   `tasks.model_unavailable_cooldown_s`.
+   `tasks.model_unavailable_cooldown_s`. The template gives every ZCode route the `model_key` of
+   its model, the same key the OpenCode and Cline routes of that model carry, so a review of a
+   job never goes to the model that wrote it, whichever harness served that model.
 
 4. **Usage.** The `zai-coding-plan` pool can read the 5-hour and weekly limits of the plan from
    the Z.AI usage API. Uncomment these lines under the pool:
