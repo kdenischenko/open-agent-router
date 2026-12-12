@@ -331,6 +331,28 @@ def test_parse_failed_turn_with_plan_code_is_limit() -> None:
     assert outcome.session_id == "sess_00000000-0000-4000-8000-000000000005"
 
 
+def test_parse_failed_turn_with_text_and_zero_exit_is_still_a_failure() -> None:
+    # the core may still print a closing result with text and exit 0 after a failed turn
+    closing = json.dumps({"type": "result", "response": "unfinished text"}) + "\n"
+    plan_failure = sample("zcode_limit.jsonl").rstrip("\n") + "\n" + closing
+    other_failure = (
+        json.dumps(
+            {"type": "turn.failed", "payload": {"error": {"message": "boom", "code": "5000"}}}
+        )
+        + "\n"
+        + closing
+    )
+
+    limited = adapter().parse(plan_failure, DIAGNOSTIC, 0)
+    failed = adapter().parse(other_failure, DIAGNOSTIC, 0)
+
+    assert limited.status == "limit"
+    assert (
+        limited.error == "The coding plan's credits are used up, the limit resets later: code 2056"
+    )
+    assert failed.status == "error" and failed.error == "boom: code 5000"
+
+
 @pytest.mark.parametrize("code", ["20097", "1316", "1319", "1321"])
 def test_parse_plan_codes_are_limit_even_without_words(code: str) -> None:
     stdout = (
@@ -442,11 +464,18 @@ def test_check_model_names_another_level_of_the_same_model() -> None:
     assert checked.error == "zcode ran GLM-5.4$max instead of GLM-5.4$low"
 
 
-def test_check_model_without_a_selection_in_the_output_keeps_the_outcome() -> None:
+def test_check_model_rejects_a_run_that_reports_no_model() -> None:
+    # nothing tells which model did the work, so the run cannot pass as the route's model
     stdout = json.dumps({"type": "result", "sessionId": READ_SESSION, "response": "done"})
-    parsed = adapter().parse(stdout, "", 0)
 
-    assert adapter().check_model(parsed, "GLM-5.4$low", stdout) == parsed
+    checked = adapter().check_model(adapter().parse(stdout, "", 0), "GLM-5.4$low", stdout)
+
+    assert checked == RunOutcome(
+        "error",
+        error="zcode ran an unreported model instead of GLM-5.4$low",
+        session_id=READ_SESSION,
+        model_unavailable=True,
+    )
 
 
 def test_check_model_keeps_an_outcome_that_is_not_ok() -> None:

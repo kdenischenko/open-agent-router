@@ -186,6 +186,7 @@ class ZCodeAdapter:
         tokens_in: int | None = None
         tokens_out: int | None = None
         harness_error: str | None = None
+        turn_failed = False
         for event in events:
             kind = event.get("type")
             payload = event.get("payload")
@@ -199,6 +200,7 @@ class ZCodeAdapter:
                 if payload.get("toolName") == _PLAN_TOOL and isinstance(candidate, str):
                     plan = candidate
             elif kind == _TURN_FAILED:
+                turn_failed = True
                 error = payload.get("error")
                 message = _failure(error) if isinstance(error, dict) else ""
                 if message:
@@ -217,6 +219,9 @@ class ZCodeAdapter:
                         tokens_out = as_int(usage.get("outputTokens"))
         if not text and plan.strip():
             text = plan
+        # a failed turn is never a success, whatever text and exit code follow it
+        if turn_failed and exit_code == 0:
+            exit_code = 1
         # the core prints a provider config diagnostic to stderr on every run, success included
         notes = "\n".join(line for line in stderr.splitlines() if not line.startswith(_DIAGNOSTIC))
         if harness_error is None:
@@ -234,19 +239,23 @@ class ZCodeAdapter:
         )
 
     def check_model(self, parsed: RunOutcome, model: str, stdout: str) -> RunOutcome:
-        """A run on another model than the route's is an error: ZCode falls back silently."""
+        """A run that did not prove to use the route's model is an error: ZCode falls back silently.
+
+        A run that reports no model at all is rejected too: nothing tells which model did the work.
+        """
         if parsed.status != "ok":
             return parsed
         events, _ = json_lines(stdout)
         used = next((run_selection(event) for event in events if run_selection(event)), None)
         expected = parse_model(model)
-        if used is None or used == expected:
+        if used == expected:
             return parsed
+        ran = format_model(used) if used is not None else "an unreported model"
         return replace(
             parsed,
             status="error",
             text="",
-            error=f"zcode ran {format_model(used)} instead of {format_model(expected)}",
+            error=f"zcode ran {ran} instead of {format_model(expected)}",
             model_unavailable=True,
         )
 

@@ -107,8 +107,8 @@ prints `provider.no-route: Model unavailable: <provider>/<model>`; the outcome c
 `tasks.model_unavailable_cooldown_s` (default 1800 s). ZCode does not report it at all — when
 it does not know the route's model it runs its default model and exits 0 — so an adapter may
 declare `check_model(parsed, model, stdout)`: the dispatcher calls it after a run that parsed
-as ok, and the zcode adapter turns a run on another model into the same `model_unavailable`
-error. The exclusion is per route, held in
+as ok, and the zcode adapter turns a run on another model, or on a model the output does not
+name, into the same `model_unavailable` error. The exclusion is per route, held in
 memory by the dispatcher (a restart clears it); the pool and its other routes are not affected,
 and the failure is otherwise an ordinary `error` outcome — a gateway-chosen job is retried on
 the next route, a pinned one fails. A report printed before the harness hangs is honored when
@@ -544,7 +544,8 @@ Adapters (`adapters/`) build argv/stdin and parse output:
   user's ZCode setup are not loaded; the sign-in of the ZCode CLI (`ZCODE_CREDENTIALS_FILE`,
   `ZCODE_CREDENTIAL_SECRET`) is inherited from the gateway's environment. Read maps to `plan`,
   write to `yolo`. The closing `result` event carries the answer, tokens and session id; when
-  plan mode ends with a denied `ExitPlanMode`, the plan of that tool call is the answer. Spend
+  plan mode ends with a denied `ExitPlanMode`, the plan of that tool call is the answer. A
+  `turn.failed` event makes the run a failure whatever text and exit code follow it. Spend
   source `journal`; `quiet_while_working`; `check_model`. `version_command` runs the core's
   `--version`, because `ZCode.exe --version` would open the desktop app, and `login_env` with
   `login_hint` let `doctor` and `init` name a missing sign-in.
