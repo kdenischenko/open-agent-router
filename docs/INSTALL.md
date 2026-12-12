@@ -881,8 +881,12 @@ with the GLM models of the plan.
    headless run sees only a sign-in made by the CLI itself, and a core started on its own cannot
    use the credential store of the desktop app. The CLI then keeps its credentials in a file of
    its own, encrypted with a secret, and both come from the environment: `ZCODE_CREDENTIALS_FILE`
-   (the file) and `ZCODE_CREDENTIAL_SECRET` (the secret). Create them once, as the user that
-   runs the gateway. PowerShell, with the ZCode paths of your machine:
+   (the file) and `ZCODE_CREDENTIAL_SECRET` (the secret). They belong to the gateway alone: set
+   them in the process that runs this sign-in and in the one that starts the gateway, never at
+   user or machine level. The desktop app reads the same two names; started after a user-level
+   variable was set, it inherits the variable, takes that secret for its own store and can no
+   longer sign in (`System credential storage is unavailable`). PowerShell, with the ZCode paths
+   of your machine:
 
    ```powershell
    $zcode = "C:\Program Files\ZCode"
@@ -891,8 +895,6 @@ with the GLM models of the plan.
    $bytes = New-Object byte[] 32
    [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
    $secret = -join ($bytes | ForEach-Object { $_.ToString("x2") })
-   [Environment]::SetEnvironmentVariable("ZCODE_CREDENTIAL_SECRET", $secret, "User")
-   [Environment]::SetEnvironmentVariable("ZCODE_CREDENTIALS_FILE", (Join-Path $dir "credentials.json"), "User")
    $env:ZCODE_CREDENTIAL_SECRET = $secret
    $env:ZCODE_CREDENTIALS_FILE = Join-Path $dir "credentials.json"
    $env:ELECTRON_RUN_AS_NODE = "1"
@@ -907,11 +909,16 @@ with the GLM models of the plan.
    the three `ELECTRON_RUN_AS_NODE` / `ZCODE_BUILTIN_…` variables for every job itself; you set
    them here only because the `login` command runs outside the gateway.
 
+   `$secret` lives in that PowerShell window only: put it where the start of the gateway reads
+   it (Windows Credential Manager, a password manager) before you close the window. It encrypts
+   the credentials file, so a lost secret means a new sign-in.
+
    The gateway does not store the secret or the file path: every job inherits them from the
-   environment of the gateway. Open a new terminal after step 2 (variables set at user level
-   reach only new processes), and start `agent-router serve` there; a service definition needs
-   the same two variables. Never put the secret into `config.toml`, a script or a repository.
-   A job that does not see them fails with `zcode is not signed in for headless runs`.
+   environment of the gateway. A terminal that runs `agent-router serve` needs both variables
+   in that terminal alone; a start script sets them in its own environment, reading the secret
+   from its store, before it runs `serve`; a service definition needs the same two variables.
+   Never put the secret into `config.toml`, a script or a repository. A job that does not see
+   them fails with `zcode is not signed in for headless runs`.
 
 3. **Routes.** `init` finds no ZCode on PATH, so it leaves the nine `zcode/...` routes of the
    template commented out in `config.toml`: uncomment them and set `enabled = true` on the ones
@@ -1028,6 +1035,7 @@ See [TROUBLESHOOTING.md](TROUBLESHOOTING.md) for more failure cases and detailed
 | Code `6`, “request denied” | The directory is outside `allowed_roots`, the route is disabled, or the queue is full |
 | `Live …: failed` | Run the harness manually with the same model: authentication usually has not been completed |
 | `zcode is not signed in for headless runs` | The gateway's environment lacks `ZCODE_CREDENTIALS_FILE` or `ZCODE_CREDENTIAL_SECRET`, or the CLI sign-in was never made: see [ZCode](#11-zcode-zai-glm-coding-plan) |
+| `Warning: harness zcode is not signed in for its jobs` from `doctor`, while jobs run | The check reads the environment of the command itself. When a start script or a service unit gives the variables to the gateway, run `doctor` through it. Do not set the variables at user or machine level to silence the warning: the ZCode desktop app inherits them and its sign-in fails |
 | `zcode ran <model> instead of <model>` | ZCode does not know the model of the route and silently used its default one: correct the model in `[[routes]]` |
 | `status`: “no data” | The window is not calibrated (step 7) |
 | `shim argument contains an unsafe character '#'` | OpenCode is installed as `opencode.cmd` (npm), and a model with effort `#variant` is not passed through `.cmd`. Specify the `.exe` directly: `[backends.opencode] executable = ".../npm/node_modules/@opencode/cli/bin/opencode.exe"` (the path is in the last line of `opencode.cmd`) |
