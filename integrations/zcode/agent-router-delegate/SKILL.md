@@ -63,8 +63,8 @@ delegate decisions that a human must make.
 ## ZCode and the gateway
 
 The gateway maps the caller `zcode` to its own pool (`zcode = "zai-coding-plan"` in the
-template config), so a job submitted from ZCode is kept off the Z.AI plan it runs on. When
-`[callers]` has no entry for `zcode`, pass the caller exactly as it is listed there. If the
+template config), so a job submitted from ZCode is kept off the Z.AI plan it runs on; without
+that entry in `[callers]` it can be sent there. If the
 shell reports that `agent-router` is not found, the command is not on the PATH of ZCode's
 shell: tell the user instead of installing or changing anything yourself.
 
