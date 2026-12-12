@@ -864,9 +864,9 @@ the template); the examples without Claude Code leave `[statusline]` out.
 
 ## 11. ZCode (Z.AI GLM Coding Plan)
 
-ZCode ships its CLI inside the desktop app, so there is no `zcode` command in PATH and the
-gateway does not look for one. Its routes run on the `zai-coding-plan` pool with the GLM models
-of the plan.
+ZCode ships its CLI inside the desktop app, which puts no `zcode` command on PATH: set
+`[backends.zcode] executable` as described below. Its routes run on the `zai-coding-plan` pool
+with the GLM models of the plan.
 
 1. **Executable.** Set `[backends.zcode] executable` to `ZCode.exe`. The gateway starts the CLI
    core it finds next to it, `resources\glm\zcode.cjs`; `agent-router doctor` prints the version
@@ -913,8 +913,9 @@ of the plan.
    the same two variables. Never put the secret into `config.toml`, a script or a repository.
    A job that does not see them fails with `zcode is not signed in for headless runs`.
 
-3. **Routes.** The nine `zcode/...` routes of the template start disabled: set `enabled = true`
-   on the ones to use. A model is `<model>$<reasoning level>`, with the levels `low`, `high`
+3. **Routes.** `init` finds no ZCode on PATH, so it leaves the nine `zcode/...` routes of the
+   template commented out in `config.toml`: uncomment them and set `enabled = true` on the ones
+   to use. A model is `<model>$<reasoning level>`, with the levels `low`, `high`
    and `max`: `GLM-5.4$high`. Without `$level` the model runs at `max`; another account
    provider of ZCode is written in full,
    `account:zai-team-coding-plan/GLM-5.3$low`. A level other than these three makes the job
