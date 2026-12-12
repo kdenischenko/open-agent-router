@@ -284,7 +284,7 @@ a warning or a log, and a bad ready line is reported without the response-shape 
 HTTP body is logged redacted. The source never reads Kimi Code credentials; the CLI uses the
 user's own `kimi login`. The CLI path is `kimi` from `PATH` unless the pool sets `[pools.usage]
 executable`; `doctor` warns when the CLI is missing or older than 2.8.1.
-On `malformed_response`, all four sources log a warning containing only the answer's redacted
+On `malformed_response`, all five sources log a warning containing only the answer's redacted
 shape: raw byte length, JSON key names, value types, string and list lengths, and allowlisted event
 type names. Other strings and all numbers and ids are omitted; unparseable, empty or truncated
 output logs only its byte length and parse failure.
@@ -811,7 +811,7 @@ wait returns.
 | `winjob.py` | Windows job objects: every process an attempt starts stops with the attempt |
 | `worktree.py` | Git snapshots, changed-file detection, path sanitizing |
 | `adapters/base.py` | Adapter protocol, preamble, outcome settling, limit hints |
-| `adapters/{kimi,claude,opencode,codex,cline}.py` | Per-harness argv and output parsing |
+| `adapters/{kimi,claude,opencode,codex,cline,zcode}.py` | Per-harness argv and output parsing |
 | `collectors/claude_statusline.py` | Status-line JSON to observations |
 | `collectors/claude_code_usage.py` | `claude-code` usage source: `/usage` of the Claude Code CLI |
 | `collectors/codex_usage.py` | `codex` usage source: ChatGPT plan limits from the Codex CLI app-server |
@@ -819,6 +819,7 @@ wait returns.
 | `collectors/opencode_go_usage.py` | `opencode-go` usage source: OpenCode Go usage endpoint |
 | `collectors/opencode_stats.py` | `opencode stats` counter sampler |
 | `collectors/response_shape.py` | Redacted logging of the shape of a malformed usage-source answer |
+| `collectors/zai_coding_plan_usage.py` | `zai-coding-plan` usage source: 5-hour and weekly limits from the Z.AI usage API |
 
 ## Planned
 

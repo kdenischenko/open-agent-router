@@ -30,15 +30,26 @@ LENGTHS = {"five_hour": timedelta(hours=5), "weekly": timedelta(days=7)}
 _SUCCESS_CODES = (0, 200)
 
 
+def _finite(value: int | float) -> bool:
+    """Whether a JSON number is finite; an integer too large for a float is not."""
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
 def _reset_time(value: object) -> datetime | None:
     """UTC reset time from epoch milliseconds; a malformed value raises ValueError."""
     if value is None:
         return None
     if isinstance(value, bool) or not isinstance(value, int | float):
         raise ValueError("reset time is not epoch milliseconds")
-    if not math.isfinite(value) or value <= 0:
-        raise ValueError("reset time is not epoch milliseconds")
-    return datetime.fromtimestamp(value / 1000, tz=UTC)
+    try:
+        if not _finite(value) or value <= 0:
+            raise ValueError("reset time is not epoch milliseconds")
+        return datetime.fromtimestamp(value / 1000, tz=UTC)
+    except (OverflowError, OSError):  # the value is beyond what the platform clock can hold
+        raise ValueError("reset time is not epoch milliseconds") from None
 
 
 def _pool_name(limit: Mapping[str, object]) -> str | None:
@@ -62,7 +73,7 @@ def _point(limit: Mapping[str, object]) -> UsagePoint | None:
     percent = limit.get("percentage")
     if isinstance(percent, bool) or not isinstance(percent, int | float):
         return None
-    if not math.isfinite(percent) or not 0 <= percent <= 100:
+    if not _finite(percent) or not 0 <= percent <= 100:
         return None
     try:
         resets_at = _reset_time(limit.get("nextResetTime"))

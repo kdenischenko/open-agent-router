@@ -174,6 +174,23 @@ def test_limit_without_reset_time_is_kept() -> None:
             "nextResetTime": "tomorrow",
         },
         {"type": "TOKENS_LIMIT", "unit": 3, "number": 5, "percentage": 12, "nextResetTime": 0},
+        # numbers too large for a float or for the platform clock skip the pool only
+        {
+            "type": "TOKENS_LIMIT",
+            "unit": 3,
+            "number": 5,
+            "percentage": 12,
+            "nextResetTime": 10**400,
+        },
+        {"type": "TOKENS_LIMIT", "unit": 3, "number": 5, "percentage": 12, "nextResetTime": 10**20},
+        {
+            "type": "TOKENS_LIMIT",
+            "unit": 3,
+            "number": 5,
+            "percentage": 12,
+            "nextResetTime": 253402300800000,
+        },
+        {"type": "TOKENS_LIMIT", "unit": 3, "number": 5, "percentage": 10**400},
         {"type": "UNKNOWN_LIMIT", "unit": 3, "number": 5, "percentage": 12},
         {"type": "TIME_LIMIT", "unit": 3, "number": 5, "percentage": 12},
         {"type": "TOKENS_LIMIT", "unit": 5, "number": 1, "percentage": 12},
