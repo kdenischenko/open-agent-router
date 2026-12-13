@@ -79,8 +79,8 @@ version N, this build supports up to M`, and `export` fails with the same messag
 it runs `uv tool install open-agent-router==<version>` and starts `serve` again with the same
 arguments on the new version. On Windows `agent-router.exe` is locked while it runs, so a
 detached PowerShell waits for the gateway to exit, appends the installation output to
-`serve.log`, and starts the gateway again. The restarted gateway resumes rotation. A failed check (no
-network, `uv` not on PATH, an install that is not a uv tool or a development build) prints
+`serve.log`, and starts the gateway again. The restarted gateway resumes rotation. A failed check
+(no network, `uv` not on PATH, an install that is not a uv tool or a development build) prints
 `auto-update skipped: <reason>` and the gateway starts on the installed version; a failed install
 starts it on the installed version too. The update replaces an install from a local directory
 with the PyPI release. `agent-router self-update` does the same once without starting the
@@ -631,8 +631,11 @@ Set `log_max_bytes` (default `5242880`, or 5 MiB) and `log_backup_count` (defaul
 Set the size to `0` to disable rotation, and keep the backup count at `1` or higher.
 A record larger than the configured size is shortened in the file. On Windows, an open
 reader can temporarily block rotation. The gateway keeps appending and retries on the next
-record. Close the reader to let rotation proceed. A file that grew past the limit while
-rotation was blocked or during an update can remain oversized until its backup expires.
+record. Rotation renames the backups before the active file, so each blocked attempt discards
+the oldest backup while records in the active file are not lost. Close a reader that you no
+longer need: repeated blocked attempts can leave fewer backups than configured, with gaps in
+their numbering. A file that grew past the limit while rotation was blocked or during an update
+can remain oversized until its backup expires.
 
 **Start automatically on Linux with a `systemd --user` unit.** Root is not required. Create
 `~/.config/systemd/user/agent-router.service`:
