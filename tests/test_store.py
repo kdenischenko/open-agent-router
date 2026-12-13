@@ -308,6 +308,15 @@ def test_open_store_sqlite_default(tmp_path):
         store.close()
 
 
+def test_open_store_sqlite_rejects_unknown_option(tmp_path):
+    settings = StorageSettings(options={"retenton_days": 30})
+    with pytest.raises(ConfigError) as caught:
+        open_store(settings, tmp_path)
+    assert caught.value.messages == [
+        'storage: unknown key "retenton_days"; did you mean "retention_days"?'
+    ]
+
+
 def test_open_store_unknown_backend(tmp_path):
     with pytest.raises(ConfigError) as caught:
         open_store(StorageSettings(backend="no-such-backend"), tmp_path)

@@ -20,6 +20,7 @@ from agent_router.config import (
 )
 from agent_router.events import Event, EventBus
 from agent_router.sinks import JsonlSink, SinkMonitor, attach_sinks, open_sink
+from agent_router.sinks_webhook import open_webhook_sink
 
 T0 = datetime(2026, 11, 12, 10, tzinfo=UTC)
 
@@ -305,6 +306,34 @@ def test_jsonl_rejects_invalid_max_bytes(tmp_path: Path, max_bytes: Any) -> None
     settings = SinkSettings(type="jsonl", options={"path": "events.jsonl", "max_bytes": max_bytes})
     with pytest.raises(ConfigError, match="jsonl"):
         open_sink(settings, tmp_path)
+
+
+def test_open_sink_jsonl_rejects_unknown_option(tmp_path: Path) -> None:
+    settings = SinkSettings(type="jsonl", options={"path": "events.jsonl", "max_byte": 30})
+    with pytest.raises(ConfigError) as caught:
+        open_sink(settings, tmp_path)
+    assert caught.value.messages == [
+        'sink "jsonl": unknown key "max_byte"; did you mean "max_bytes"?'
+    ]
+
+
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        (
+            {"url_env": "TEST_WEBHOOK_URL", "timeout": 2},
+            'sink "webhook": unknown key "timeout"; did you mean "timeout_s"?',
+        ),
+        (
+            {"url": "https://example.com"},
+            'sink "webhook": url is not allowed; use url_env',
+        ),
+    ],
+)
+def test_open_webhook_sink_rejects_invalid_option(options, message) -> None:
+    with pytest.raises(ConfigError) as caught:
+        open_webhook_sink(options)
+    assert caught.value.messages == [message]
 
 
 def test_unknown_sink_type_is_config_error(tmp_path: Path) -> None:

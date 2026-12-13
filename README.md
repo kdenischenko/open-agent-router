@@ -311,13 +311,14 @@ option.
 | `report optimizer` | Compare recorded shadow cost choices, quota shares, substitutions and observed outcomes; `--json` prints aggregates |
 | `report routes` | Scorecard with one row per route, tier and mode: job and attempt outcomes, rating shares, duration/token/cost medians (estimates marked `~`); rows with at least 5 jobs are ranked by good share, the rest are listed as unranked; `--since DATE` limits the window, `--json` prints the rows |
 
-Job history is kept forever by default. To bound it, set `retention_days = 30` in `[storage]`,
+SQLite keeps job history forever by default. To bound it, set `retention_days = 30` in `[storage]`,
 then run `agent-router purge`. Age is measured from the job's finish time. Queued, running and
 awaiting-approval jobs are never purged, and `serve` does not purge automatically. Purge also
 removes leftover job directories from earlier failed removals or crashes. Old observations and
 counter samples are removed under the same retention period; the newest observation and newest
 usable reset for each pool window are kept, and samples remain for twice the longest configured
 window duration. Check all counts first with `agent-router purge --dry-run`.
+SQLite rejects misspelled options such as `retenton_days` when loading the configuration.
 
 `doctor --statusline-snippet` prints the settings for the Claude Code status line, which reports
 Claude usage to the gateway; see [docs/INSTALL.md](https://github.com/kdenischenko/open-agent-router/blob/main/docs/INSTALL.md).

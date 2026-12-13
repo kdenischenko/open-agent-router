@@ -9,11 +9,14 @@ import tomllib
 from dataclasses import FrozenInstanceError
 from datetime import timedelta
 from pathlib import Path
-from types import MappingProxyType
+from types import MappingProxyType, SimpleNamespace
 
 import pytest
 
+from agent_router import plugins
 from agent_router.config_model import PoolUsage
+from agent_router.sinks import open_sink
+from agent_router.store import open_store
 from helpers import ALL_HARNESSES
 
 VALID_CONFIG = """\
@@ -309,6 +312,91 @@ backend = {json.dumps(backend)}
     )
     with pytest.raises(config_module.ConfigError):
         load_text(tmp_path, config_module, text)
+
+
+@pytest.mark.parametrize(
+    ("section", "option", "message"),
+    [
+        (
+            "[storage]",
+            "retenton_days",
+            'storage: unknown key "retenton_days"; did you mean "retention_days"?',
+        ),
+        (
+            '[[sinks]]\ntype = "jsonl"',
+            "pat",
+            'sinks[0]: unknown key "pat"; did you mean "path"?',
+        ),
+        (
+            '[[sinks]]\ntype = "webhook"',
+            "timeout",
+            'sinks[0]: unknown key "timeout"; did you mean "timeout_s"?',
+        ),
+        ('[storage]\nbackend = "sqlite"', "xyz", 'storage: unknown key "xyz"'),
+    ],
+)
+def test_builtin_options_reject_unknown_keys(tmp_path, config_module, section, option, message):
+    with pytest.raises(config_module.ConfigError) as caught:
+        load_text(tmp_path, config_module, f"{VALID_CONFIG}\n{section}\n{option} = 30\n")
+    assert caught.value.messages == [message]
+
+
+def test_builtin_options_accept_supported_and_reserved_keys(tmp_path, config_module):
+    reserved = "api = {}\nproxy = {}\nupstream = {}\n"
+    config = load_text(
+        tmp_path,
+        config_module,
+        VALID_CONFIG
+        + "\n[storage]\nretention_days = 30\n"
+        + reserved
+        + '\n[[sinks]]\ntype = "jsonl"\npath = "events.jsonl"\nmax_bytes = 123\n'
+        + reserved
+        + """
+[[sinks]]
+type = "webhook"
+url_env = "TEST_WEBHOOK_URL"
+format = "text"
+events = ["job.done"]
+timeout_s = 2.5
+base_url = "https://example.com"
+"""
+        + reserved,
+    )
+    assert config.storage.retention_days == 30
+    assert config.storage.options == {"api": {}, "proxy": {}, "upstream": {}}
+    for sink in config.sinks:
+        assert {"api", "proxy", "upstream"} <= sink.options.keys()
+
+
+def test_plugin_options_reach_factories(tmp_path, config_module, monkeypatch):
+    options = "arbitrary = 42\napi = {}\nproxy = {}\nupstream = {}\n"
+    config = load_text(
+        tmp_path,
+        config_module,
+        VALID_CONFIG
+        + '\n[storage]\nbackend = "custom"\nretention_days = 30\n'
+        + options
+        + '\n[[sinks]]\ntype = "custom"\n'
+        + options,
+    )
+
+    def factory(options, home):
+        assert home == tmp_path
+        return dict(options)
+
+    def load_plugin(group, name):
+        assert name == "custom"
+        return {
+            "agent_router.storage": SimpleNamespace(open_store=factory),
+            "agent_router.sinks": factory,
+        }[group]
+
+    monkeypatch.setattr(plugins, "load_plugin", load_plugin)
+    expected = tomllib.loads(options)
+    assert config.storage.retention_days == 30
+    assert config.storage.options == expected
+    assert open_store(config.storage, tmp_path) == expected
+    assert open_sink(config.sinks[0], tmp_path) == expected
 
 
 def test_config_errors_are_collected_together(tmp_path: Path, config_module) -> None:

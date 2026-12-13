@@ -567,6 +567,16 @@ not start without it. Delivery bypasses proxies from the environment. A failed d
 `timeout_s`; an event that still cannot be delivered is counted on the sink and dropped without
 raising, so a dead endpoint never blocks the bus.
 
+Configuration loading checks option names in `[storage]` for SQLite and in `[[sinks]]` for JSONL
+and webhook. Unknown keys are reported with their section and a suggestion when a supported
+key is close. An option removed in an upgrade is reported as an unknown key. Remove it or
+correct its name before reloading the configuration.
+
+The `backend` and `type` keys select the implementation. The gateway validates and consumes
+`storage.retention_days` for every backend. Third-party storage and sinks receive the
+remaining options without checking their names. The reserved keys `api`,
+`proxy` and `upstream` are accepted in both sections and have no effect on the built-ins.
+
 The published event types: `job.<status>` for each job status, `attempt.exited`, `job.rated`,
 `classifier.voted`, `pool.blocked`, `pool.unblocked`, `spend.recorded`, `observation.added`,
 `observation.updated`, `counter.sampled`, `usage.read`, `usage.read_failed` and
