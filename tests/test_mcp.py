@@ -322,6 +322,7 @@ def test_concurrent_wait_jobs_leave_workers_for_other_tools() -> None:
 
     async def main() -> tuple[dict[str, float], int]:
         waits_started = anyio.Event()
+        waits_finished = anyio.Event()
         general_capacity = anyio.to_thread.current_default_thread_limiter().total_tokens
         entered = 0
         finished = 0
@@ -336,7 +337,7 @@ def test_concurrent_wait_jobs_leave_workers_for_other_tools() -> None:
                         ready = entered == general_capacity
                     if ready:
                         anyio.from_thread.run_sync(waits_started.set)
-                    release_waits.wait(params["timeout"])
+                    release_waits.wait(60)
                 if path == "/api/v1/jobs":
                     return {"jobs": [JOB]}
                 if path == "/api/v1/health":
@@ -352,13 +353,19 @@ def test_concurrent_wait_jobs_leave_workers_for_other_tools() -> None:
                     "wait_job", {"job_id": "j_1", "timeout_s": wait_timeout}
                 )
                 assert _payload(result)["status"] == "running"
-                finished += 1
+            finished += 1
+            if finished == wait_count:
+                waits_finished.set()
 
         async def probe(name: str, arguments: dict[str, Any]) -> None:
-            async with Client(server) as client:
-                started = time.perf_counter()
-                _payload(await client.call_tool(name, arguments))
-                timings[name] = time.perf_counter() - started
+            try:
+                with anyio.fail_after(response_bound):
+                    async with Client(server) as client:
+                        started = time.perf_counter()
+                        _payload(await client.call_tool(name, arguments))
+                        timings[name] = time.perf_counter() - started
+            except TimeoutError:
+                raise AssertionError(f"{name} did not answer within {response_bound} s") from None
 
         async with anyio.create_task_group() as waits:
             for _ in range(wait_count):
@@ -366,17 +373,20 @@ def test_concurrent_wait_jobs_leave_workers_for_other_tools() -> None:
             try:
                 with anyio.fail_after(15):
                     await waits_started.wait()
-                    async with anyio.create_task_group() as probes:
-                        probes.start_soon(probe, "submit_job", {"prompt": "p", "cwd": "C:/work"})
-                        probes.start_soon(probe, "status", {})
-                        probes.start_soon(probe, "list_jobs", {})
-            finally:
+                async with anyio.create_task_group() as probes:
+                    probes.start_soon(probe, "submit_job", {"prompt": "p", "cwd": "C:/work"})
+                    probes.start_soon(probe, "status", {})
+                    probes.start_soon(probe, "list_jobs", {})
                 still_waiting = wait_count - finished
                 release_waits.set()
+                with anyio.fail_after(15):
+                    await waits_finished.wait()
+            finally:
+                release_waits.set()
+                waits.cancel_scope.cancel()
         return timings, still_waiting
 
     timings, still_waiting = anyio.run(main)
-    print(f"tool latencies (s): {timings}")
     assert max(timings.values()) < response_bound, timings
     assert still_waiting == wait_count
 
