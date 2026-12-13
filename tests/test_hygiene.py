@@ -50,6 +50,22 @@ def is_public(name: str) -> bool:
     return name.startswith(PUBLIC_DIRS) or name in PUBLIC_ROOT_FILES
 
 
+def parse_git_names(raw: bytes) -> list[str]:
+    try:
+        decoded = os.fsdecode(raw)
+    except UnicodeDecodeError:
+        # Windows uses surrogatepass, which rejects undecodable bytes.
+        decoded = raw.decode("utf-8", errors="surrogateescape")
+    return [name for name in decoded.split("\0") if name]
+
+
+def test_parse_git_names_preserves_non_utf8_bytes():
+    assert parse_git_names(b"docs/caf\xe9.md\0src/ok.py\0") == [
+        "docs/caf\udce9.md",
+        "src/ok.py",
+    ]
+
+
 def tracked_texts(root: Path = ROOT) -> list[tuple[str, str]]:
     done = subprocess.run(
         [
@@ -69,8 +85,8 @@ def tracked_texts(root: Path = ROOT) -> list[tuple[str, str]]:
         check=True,
     )
     texts = []
-    for name in done.stdout.decode("utf-8").split("\0"):
-        if not name or not is_public(name):
+    for name in parse_git_names(done.stdout):
+        if not is_public(name):
             continue
         path = root / name
         if not path.is_file():
@@ -100,8 +116,19 @@ def listing_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
             monkeypatch.delenv(name)
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     subprocess.run(
         ["git", "init", "--quiet"],
+        cwd=tmp_path,
+        capture_output=True,
+        stdin=subprocess.DEVNULL,
+        timeout=60,
+        check=True,
+    )
+    excludes = tmp_path / "empty-excludes"
+    excludes.write_bytes(b"")
+    subprocess.run(
+        ["git", "config", "--local", "core.excludesFile", str(excludes)],
         cwd=tmp_path,
         capture_output=True,
         stdin=subprocess.DEVNULL,
@@ -121,16 +148,33 @@ def test_untracked_public_file_is_listed(listing_repo: Path):
     assert ("docs/new.md", text) in tracked_texts(listing_repo)
 
 
+def test_user_ignore_rules_do_not_hide_public_files(
+    listing_repo: Path, monkeypatch: pytest.MonkeyPatch
+):
+    config = listing_repo / "config"
+    git_config = config / "git"
+    git_config.mkdir(parents=True)
+    (git_config / "ignore").write_bytes(b"*.md\n")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(config))
+    docs = listing_repo / "docs"
+    docs.mkdir()
+    (docs / "new.md").write_bytes(b"clean\n")
+
+    assert ("docs/new.md", "clean\n") in tracked_texts(listing_repo)
+
+
 def test_ignored_files_are_not_listed(listing_repo: Path):
     docs = listing_repo / "docs"
     ignored_dir = docs / "ignored"
     ignored_dir.mkdir(parents=True)
     (docs / "ignored.md").write_text("ignored\n", encoding="utf-8")
     (ignored_dir / "nested.md").write_text("ignored\n", encoding="utf-8")
+    (docs / "visible.md").write_bytes(b"visible\n")
 
-    names = {name for name, _ in tracked_texts(listing_repo)}
-    assert "docs/ignored.md" not in names
-    assert "docs/ignored/nested.md" not in names
+    texts = dict(tracked_texts(listing_repo))
+    assert "docs/ignored.md" not in texts
+    assert "docs/ignored/nested.md" not in texts
+    assert texts.get("docs/visible.md") == "visible\n"
 
 
 def test_staged_file_is_listed_once(listing_repo: Path):
