@@ -133,13 +133,21 @@ def _ps_quote(text: str) -> str:
     return "'" + text.replace("'", "''") + "'"
 
 
-def windows_script(update: Update, pid: int, relaunch: Sequence[str] | None) -> str:
+def windows_script(
+    update: Update, pid: int, relaunch: Sequence[str] | None, log_path: Path | None = None
+) -> str:
     """PowerShell that waits for pid to exit, installs the release and starts relaunch."""
+    output = "Write-Output"
+    if log_path is not None:
+        output = (
+            "ForEach-Object { "
+            f'Add-Content -LiteralPath {_ps_quote(str(log_path))} -Encoding UTF8 -Value "$_"; '
+            "Write-Output $_ }"
+        )
     lines = [
         f"Wait-Process -Id {pid} -ErrorAction SilentlyContinue",
-        f"Write-Output 'installing {update.requirement}'",
-        f"& {_ps_quote(update.uv)} tool install {_ps_quote(update.requirement)} 2>&1"
-        " | Write-Output",
+        f"Write-Output 'installing {update.requirement}' | {output}",
+        f"& {_ps_quote(update.uv)} tool install {_ps_quote(update.requirement)} 2>&1 | {output}",
     ]
     if relaunch is not None:
         args = " ".join(_ps_quote(arg) for arg in relaunch)
@@ -154,6 +162,7 @@ def apply(
     update: Update,
     relaunch: Sequence[str] | None,
     *,
+    log_path: Path | None = None,
     popen: Callable[..., object] = subprocess.Popen,
     run: Run = _run,
     execv: Callable[[str, Sequence[str]], object] = os.execv,
@@ -165,7 +174,7 @@ def apply(
     runs now and the process replaces itself with the new version.
     """
     if os.name == "nt":
-        script = windows_script(update, os.getpid(), relaunch)
+        script = windows_script(update, os.getpid(), relaunch, log_path)
         flags = _DETACHED_PROCESS | _CREATE_NEW_PROCESS_GROUP | _CREATE_BREAKAWAY_FROM_JOB
         command = ["powershell", "-NoProfile", "-NonInteractive", "-Command", script]
         try:
