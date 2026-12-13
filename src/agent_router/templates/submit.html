@@ -39,7 +39,7 @@
   <p id="prompt-error" class="field-error"{% if not errors.get('prompt') %} hidden{% endif %}>{{ errors.get('prompt', '') }}</p>
 
   <label for="timeout_s">Timeout, seconds (optional)</label>
-  <input id="timeout_s" name="timeout_s" type="number" min="30" max="7200" step="1" value="{{ values.get('timeout_s', '') }}" aria-describedby="timeout_s-hint{% if errors.get('timeout_s') %} timeout_s-error{% endif %}"{% if errors.get('timeout_s') %} aria-invalid="true"{% endif %}>
+  <input id="timeout_s" name="timeout_s" type="number" min="{{ timeout_min_s }}" max="{{ timeout_max_s }}" step="1" value="{{ values.get('timeout_s', '') }}" aria-describedby="timeout_s-hint{% if errors.get('timeout_s') %} timeout_s-error{% endif %}"{% if errors.get('timeout_s') %} aria-invalid="true"{% endif %}>
   <p id="timeout_s-hint" class="hint">Leave empty to use the route or gateway default.</p>
   <p id="timeout_s-error" class="field-error"{% if not errors.get('timeout_s') %} hidden{% endif %}>{{ errors.get('timeout_s', '') }}</p>
 
