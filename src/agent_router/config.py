@@ -681,11 +681,12 @@ def _parse_storage(value: Any, errors: list[str]) -> StorageSettings:
     from agent_router.store import SQLITE_OPTIONS
 
     raw = _table(value, "storage", errors)
-    backend = _text(raw.get("backend", "sqlite"), "storage.backend", errors, "sqlite")
+    raw_backend = raw.get("backend", "sqlite")
+    backend = _text(raw_backend, "storage.backend", errors, "sqlite")
     if _STORAGE_BACKEND.fullmatch(backend) is None:
         errors.append("storage.backend: only [a-z0-9_-]+ characters are allowed")
     options = {key: item for key, item in raw.items() if key != "backend"}
-    if backend == "sqlite":
+    if raw_backend == "sqlite":
         errors.extend(builtin_option_errors(options, SQLITE_OPTIONS, "storage"))
     retention_days = None
     raw_retention = options.pop("retention_days", None)

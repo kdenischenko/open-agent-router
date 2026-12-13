@@ -341,6 +341,24 @@ def test_builtin_options_reject_unknown_keys(tmp_path, config_module, section, o
     assert caught.value.messages == [message]
 
 
+@pytest.mark.parametrize("backend", ['""', "42"], ids=["empty", "non-string"])
+def test_storage_invalid_backend_reports_only_selector_error(tmp_path, config_module, backend):
+    with pytest.raises(config_module.ConfigError) as caught:
+        load_text(
+            tmp_path, config_module, f"{VALID_CONFIG}\n[storage]\nbackend = {backend}\nxyz = 30\n"
+        )
+    assert caught.value.messages == ["storage.backend: a non-empty string is required"]
+
+
+@pytest.mark.parametrize(
+    "selector", ["", 'type = ""\n', "type = 42\n"], ids=["missing", "empty", "non-string"]
+)
+def test_sink_invalid_type_reports_only_selector_error(tmp_path, config_module, selector):
+    with pytest.raises(config_module.ConfigError) as caught:
+        load_text(tmp_path, config_module, f"{VALID_CONFIG}\n[[sinks]]\n{selector}xyz = 30\n")
+    assert caught.value.messages == ["sinks[0].type: a non-empty string is required"]
+
+
 def test_builtin_options_accept_supported_and_reserved_keys(tmp_path, config_module):
     reserved = "api = {}\nproxy = {}\nupstream = {}\n"
     config = load_text(
