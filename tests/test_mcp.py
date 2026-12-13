@@ -7,7 +7,9 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
+from threading import Event, Lock
 from typing import Any
 
 import anyio
@@ -309,6 +311,74 @@ def test_wait_job_default_timeout() -> None:
     _call(gateway, "wait_job", {"job_id": "j_1"})
 
     assert gateway.calls[0] == ("GET", "/api/v1/jobs/j_1/wait", {"timeout": 100})
+
+
+def test_concurrent_wait_jobs_leave_workers_for_other_tools() -> None:
+    wait_count = 45
+    wait_timeout = 6
+    response_bound = 3
+    release_waits = Event()
+    lock = Lock()
+
+    async def main() -> tuple[dict[str, float], int]:
+        waits_started = anyio.Event()
+        general_capacity = anyio.to_thread.current_default_thread_limiter().total_tokens
+        entered = 0
+        finished = 0
+        timings: dict[str, float] = {}
+
+        class WaitingGateway(FakeGateway):
+            def get(self, path: str, **params: Any) -> dict:
+                nonlocal entered
+                if path == "/api/v1/jobs/j_1/wait":
+                    with lock:
+                        entered += 1
+                        ready = entered == general_capacity
+                    if ready:
+                        anyio.from_thread.run_sync(waits_started.set)
+                    release_waits.wait(params["timeout"])
+                if path == "/api/v1/jobs":
+                    return {"jobs": [JOB]}
+                if path == "/api/v1/health":
+                    return {"status": "ok", "checks": []}
+                return super().get(path, **params)
+
+        server = mcp_server.build_server(WaitingGateway())
+
+        async def wait() -> None:
+            nonlocal finished
+            async with Client(server) as client:
+                result = await client.call_tool(
+                    "wait_job", {"job_id": "j_1", "timeout_s": wait_timeout}
+                )
+                assert _payload(result)["status"] == "running"
+                finished += 1
+
+        async def probe(name: str, arguments: dict[str, Any]) -> None:
+            async with Client(server) as client:
+                started = time.perf_counter()
+                _payload(await client.call_tool(name, arguments))
+                timings[name] = time.perf_counter() - started
+
+        async with anyio.create_task_group() as waits:
+            for _ in range(wait_count):
+                waits.start_soon(wait)
+            try:
+                with anyio.fail_after(15):
+                    await waits_started.wait()
+                    async with anyio.create_task_group() as probes:
+                        probes.start_soon(probe, "submit_job", {"prompt": "p", "cwd": "C:/work"})
+                        probes.start_soon(probe, "status", {})
+                        probes.start_soon(probe, "list_jobs", {})
+            finally:
+                still_waiting = wait_count - finished
+                release_waits.set()
+        return timings, still_waiting
+
+    timings, still_waiting = anyio.run(main)
+    print(f"tool latencies (s): {timings}")
+    assert max(timings.values()) < response_bound, timings
+    assert still_waiting == wait_count
 
 
 def test_wait_job_rejects_a_negative_timeout_without_a_request() -> None:

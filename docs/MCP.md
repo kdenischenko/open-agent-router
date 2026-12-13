@@ -24,6 +24,10 @@ The server exposes exactly these 9 tools:
 | `advice` | Ask which route a tier, mode or caller would take, optionally excluding pools or preferring routes |
 | `status` | Gateway snapshot: pool limits, spend and blocks (job state is in `list_jobs`) |
 
+Concurrent `wait_job` calls have 40 dedicated worker slots. Additional waits queue in
+arrival order, and their gateway timeout starts when a slot becomes available. Other
+tools and API routes use separate worker capacity.
+
 ## Compact job results
 
 By default, `wait_job` and `job_result` return only `id`, `status`, `route`, `text`,
