@@ -391,6 +391,59 @@ def test_concurrent_wait_jobs_leave_workers_for_other_tools() -> None:
     assert still_waiting == wait_count
 
 
+def test_wait_job_pool_matches_general_worker_capacity() -> None:
+    capacity = 2
+    wait_count = 3
+    release_waits = Event()
+    lock = Lock()
+    active = peak = finished = 0
+
+    class WaitingGateway(FakeGateway):
+        def get(self, path: str, **params: Any) -> dict:
+            nonlocal active, peak
+            assert path == "/api/v1/jobs/j_1/wait"
+            with lock:
+                active += 1
+                peak = max(peak, active)
+            try:
+                assert release_waits.wait(60), "waits were not released"
+                return super().get(path, **params)
+            finally:
+                with lock:
+                    active -= 1
+
+    async def main() -> None:
+        anyio.to_thread.current_default_thread_limiter().total_tokens = capacity
+        server = mcp_server.build_server(WaitingGateway())
+
+        async def wait() -> None:
+            nonlocal finished
+            async with Client(server) as client:
+                result = await client.call_tool("wait_job", {"job_id": "j_1", "verbose": True})
+                assert _payload(result) == JOB
+            finished += 1
+
+        async with anyio.create_task_group() as waits:
+            for _ in range(wait_count):
+                waits.start_soon(wait)
+            try:
+                # Hold the gateway calls until every wait is either inside or queued.
+                with anyio.fail_after(15):
+                    while True:
+                        limiter = mcp_server._wait_limiter.get()
+                        queued = limiter.statistics().tasks_waiting if limiter else 0
+                        with lock:
+                            if active + queued == wait_count:
+                                break
+                        await anyio.sleep(0)
+            finally:
+                release_waits.set()
+
+    anyio.run(main)
+    assert finished == wait_count
+    assert peak <= capacity, f"{peak} concurrent gateway waits exceeded capacity {capacity}"
+
+
 def test_wait_job_rejects_a_negative_timeout_without_a_request() -> None:
     gateway = FakeGateway()
 

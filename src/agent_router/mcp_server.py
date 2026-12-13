@@ -29,8 +29,6 @@ retry_pause = time.sleep  # pause between submit retries; tests monkeypatch it
 _UNAVAILABLE = "gateway unavailable: check that agent-router serve is running"
 _REJECTED = "gateway rejected the token"
 
-# Match AnyIO's default worker capacity while reserving the general pool for other work.
-_WAIT_WORKERS = 40
 _wait_limiter = RunVar[CapacityLimiter | None]("mcp_wait_limiter", default=None)
 
 _CLIENT_CALLERS = {
@@ -283,7 +281,7 @@ def build_server(gateway: GatewayClient) -> MCPServer:
 
         limiter = _wait_limiter.get()
         if limiter is None:
-            limiter = CapacityLimiter(_WAIT_WORKERS)
+            limiter = CapacityLimiter(to_thread.current_default_thread_limiter().total_tokens)
             _wait_limiter.set(limiter)
         return await to_thread.run_sync(wait, limiter=limiter)
 

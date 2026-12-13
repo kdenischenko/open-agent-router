@@ -721,8 +721,9 @@ Each tool handler calls the gateway's own loopback API with the client token thr
 HTTP answer is byte-identical to what the stdio server returns for the same call. The
 session task inherits the port from the opening request, and that port remains valid for
 the gateway's lifetime. Blocking API routes and synchronous tools share AnyIO's default
-worker capacity (40 threads). The asynchronous `wait_job` tool uses a separate limiter
-with 40 worker slots per event loop, including the progress lookup for compact results.
+worker capacity. The asynchronous `wait_job` tool uses a separate limiter that takes its
+capacity from the general worker pool on first use in each event loop (40 slots with
+AnyIO's defaults). It also covers the progress lookup for compact results.
 Additional waits queue in arrival order and begin their gateway request when a slot
 becomes available. The 100-second timeout cap applies to the gateway wait after admission.
 
