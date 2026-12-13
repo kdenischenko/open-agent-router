@@ -466,7 +466,9 @@ marker.
 Timeouts: per-job `timeout_s`, else `route.timeout_s`, else `tasks.default_timeout_s`
 (14400 s, a hard cap). A harness that produces no stdout or stderr for `tasks.idle_timeout_s`
 (600 s) is stopped as idle; `0` disables the check. An explicit per-job or route `timeout_s`
-accepts 30 to 14400 seconds inclusive. The idle limit still applies. Each adapter declares
+replaces the hard cap and accepts 30 to 14400 seconds inclusive. Configurations that previously
+loaded with a route `timeout_s` outside this range are now rejected with
+`routes[N].timeout_s: out of range 30..14400`. The idle limit still applies. Each adapter declares
 `reports_progress`: Claude Code, kimi, opencode, codex and cline stream their output (`True`). An
 adapter may also declare which stdout lines count as progress; without that declaration, all output
 counts. OpenCode JSON events with type `retry` do not count as progress, while its other output
