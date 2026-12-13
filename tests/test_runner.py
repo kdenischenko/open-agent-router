@@ -108,7 +108,7 @@ def read(path: Path) -> str:
     return path.read_bytes().decode("utf-8", "replace")
 
 
-def wait_dead(pid: int, seconds: float = 5) -> bool:
+def wait_dead(pid: int, seconds: float) -> bool:
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         if not pid_alive(pid):
@@ -880,7 +880,7 @@ def test_survivor_is_reported(
     finally:
         if pids:
             kill_tree(pids[0])
-            assert wait_dead(pids[0])
+            assert wait_dead(pids[0], wall_clock_bound(5))
 
 
 @pytest.mark.parametrize("readers_hold", [True, False], ids=["held-readers", "held-stdin"])
@@ -1001,7 +1001,7 @@ def test_held_descendant_pipes_close_without_waiting_for_descendant(
     code = (
         "import pathlib, subprocess, sys\n"
         "child = subprocess.Popen("
-        "[sys.executable, '-I', '-c', 'import time; time.sleep(3)'])\n"
+        f"[sys.executable, '-I', '-c', 'import time; time.sleep({wall_clock_bound(3)})'])\n"
         f"pathlib.Path({str(pid_file)!r}).write_text(str(child.pid), encoding='utf-8')\n"
     )
     pumps: list[runner_module._Pump] = []
@@ -1026,7 +1026,7 @@ def test_held_descendant_pipes_close_without_waiting_for_descendant(
             descendant = int(pid_file.read_text(encoding="utf-8"))
             if pid_alive(descendant):
                 os.kill(descendant, 9)
-            assert wait_dead(descendant)
+            assert wait_dead(descendant, wall_clock_bound(5))
 
 
 def test_failure_after_spawn_kills_process(
@@ -1048,7 +1048,7 @@ def test_failure_after_spawn_kills_process(
     finally:
         if pids:
             kill_tree(pids[0])
-            assert wait_dead(pids[0])
+            assert wait_dead(pids[0], wall_clock_bound(5))
 
 
 def test_second_reader_failure_cleans_first(
@@ -1077,7 +1077,7 @@ def test_second_reader_failure_cleans_first(
     finally:
         if pids:
             kill_tree(pids[0])
-            assert wait_dead(pids[0])
+            assert wait_dead(pids[0], wall_clock_bound(5))
 
 
 def test_on_start_failure_kills_process_and_raises(
@@ -1097,7 +1097,7 @@ def test_on_start_failure_kills_process_and_raises(
     finally:
         if pids:
             kill_tree(pids[0])
-            assert wait_dead(pids[0])
+            assert wait_dead(pids[0], wall_clock_bound(5))
 
 
 class _BrokenCancel:
@@ -1135,7 +1135,7 @@ def test_failure_with_survivor_returns_in_bounded_time(
     finally:
         if pids:
             kill_tree(pids[0])
-            assert wait_dead(pids[0])
+            assert wait_dead(pids[0], wall_clock_bound(5))
 
 
 def test_cancel_before_start_does_not_launch(work: Path, logs: Path, tmp_path: Path) -> None:
@@ -1191,9 +1191,9 @@ def test_dead_parent_live_group_is_killed(
         helper.join(30)
         if pids:
             kill_tree(pids[0])
-            assert wait_dead(pids[0])
+            assert wait_dead(pids[0], wall_clock_bound(5))
         if pid_file.exists():
-            assert wait_dead(int(pid_file.read_text(encoding="utf-8")))
+            assert wait_dead(int(pid_file.read_text(encoding="utf-8")), wall_clock_bound(5))
 
 
 def wait_pid_file(path: Path, seconds: float, cancel: threading.Event | None = None) -> int | None:
@@ -1234,9 +1234,9 @@ def test_posix_kill_tree_kills_whole_group(
         assert wait_dead(child_pid, wall_clock_bound(5))
     finally:
         kill_tree(proc.pid)
-        assert wait_dead(proc.pid)
+        assert wait_dead(proc.pid, wall_clock_bound(5))
         if child_pid is not None:
-            assert wait_dead(child_pid)
+            assert wait_dead(child_pid, wall_clock_bound(5))
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX")
@@ -1262,9 +1262,9 @@ def test_posix_timeout_kills_child_processes(
     finally:
         if pids:
             kill_tree(pids[0])
-            assert wait_dead(pids[0])
+            assert wait_dead(pids[0], wall_clock_bound(5))
         if child_pid is not None:
-            assert wait_dead(child_pid)
+            assert wait_dead(child_pid, wall_clock_bound(5))
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX")
@@ -1301,14 +1301,16 @@ def test_posix_cancel_kills_child_processes(
         helper.join(30)
         if pids:
             kill_tree(pids[0])
-            assert wait_dead(pids[0])
+            assert wait_dead(pids[0], wall_clock_bound(5))
         if child_pids:
-            assert wait_dead(child_pids[0])
+            assert wait_dead(child_pids[0], wall_clock_bound(5))
         assert not helper.is_alive()
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX")
-def test_posix_harness_runs_in_own_group(work: Path, logs: Path) -> None:
+def test_posix_harness_runs_in_own_group(
+    work: Path, logs: Path, wall_clock_bound: Callable[[float], float]
+) -> None:
     pids: list[int] = []
     inv = Invocation((sys.executable, "-c", "import os; print(os.getpgid(0))"))
     try:
@@ -1318,7 +1320,7 @@ def test_posix_harness_runs_in_own_group(work: Path, logs: Path) -> None:
     finally:
         if pids:
             kill_tree(pids[0])
-            assert wait_dead(pids[0])
+            assert wait_dead(pids[0], wall_clock_bound(5))
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX")
@@ -1335,11 +1337,13 @@ def test_posix_kill_tree_of_dead_pid_is_quiet(wall_clock_bound: Callable[[float]
         kill_tree(proc.pid)
     finally:
         kill_tree(proc.pid)
-        assert wait_dead(proc.pid)
+        assert wait_dead(proc.pid, wall_clock_bound(5))
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX")
-def test_posix_cwd_with_space_and_cyrillic(logs: Path, tmp_path: Path) -> None:
+def test_posix_cwd_with_space_and_cyrillic(
+    logs: Path, tmp_path: Path, wall_clock_bound: Callable[[float], float]
+) -> None:
     work = tmp_path / "каталог с пробелом"  # non-ascii on purpose
     work.mkdir()
     marker = work / "метка.txt"  # non-ascii on purpose
@@ -1351,7 +1355,7 @@ def test_posix_cwd_with_space_and_cyrillic(logs: Path, tmp_path: Path) -> None:
     finally:
         if pids:
             kill_tree(pids[0])
-            assert wait_dead(pids[0])
+            assert wait_dead(pids[0], wall_clock_bound(5))
 
 
 def test_posix_kill_tree_signals_group_not_pid(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1433,7 +1437,7 @@ def test_windows_orphaned_grandchild_is_stopped_on_cancel(
         if grandchild:
             if pid_alive(grandchild[0]):
                 kill_tree(grandchild[0])
-            assert wait_dead(grandchild[0])
+            assert wait_dead(grandchild[0], wall_clock_bound(5))
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="job objects are Windows-specific")
@@ -1457,7 +1461,7 @@ def test_windows_grandchild_does_not_outlive_the_harness(
         if grandchild:
             if pid_alive(grandchild[0]):
                 kill_tree(grandchild[0])
-            assert wait_dead(grandchild[0])
+            assert wait_dead(grandchild[0], wall_clock_bound(5))
 
 
 class FakeJob:
@@ -1639,7 +1643,7 @@ def test_job_is_closed_after_a_runner_failure(
     finally:
         if pids:
             kill_tree(pids[0])
-            assert wait_dead(pids[0])
+            assert wait_dead(pids[0], wall_clock_bound(5))
 
 
 def test_job_survivor_check_reads_the_job(monkeypatch: pytest.MonkeyPatch) -> None:
