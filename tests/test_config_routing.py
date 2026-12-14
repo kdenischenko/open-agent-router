@@ -71,6 +71,7 @@ def minimal_config_text() -> str:
         '[backends.cline]\nexecutable = ""\n\n',
         'model_key = "kimi-k3.1-pro"\n',
         'model_key = "glm-5.3"\n',
+        'model_key = "glm-5.3-flash"\n',
     ):
         assert line in text
         text = text.replace(line, "", 1)

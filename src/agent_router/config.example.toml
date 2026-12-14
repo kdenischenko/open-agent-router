@@ -319,6 +319,7 @@ id = "opencode-cli/glm-5.3-flash"
 pool = "opencode-go"
 backend = "opencode"
 model = "opencode-go/glm-5.3-flash"
+model_key = "glm-5.3-flash"
 tiers = ["cheap"]
 quality = 2
 modes = ["read", "write"]

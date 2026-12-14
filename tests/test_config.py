@@ -1002,6 +1002,7 @@ def test_init_template_groups_a_model_across_harnesses(default_config) -> None:
     assert {groups[f"zcode/glm-5.3-{level}"] for level in levels} == {"glm-5.3"}
     assert {groups[f"zcode/glm-5.4-{level}"] for level in levels} == {"glm-5.4"}
     assert {groups[f"zcode/glm-5.3-flash-{level}"] for level in levels} == {"glm-5.3-flash"}
+    assert groups["opencode-cli/glm-5.3-flash"] == "glm-5.3-flash"
     assert groups["opencode-cli/glm-5.3"] == groups["cline/glm-5.3"] == "glm-5.3"
 
 
