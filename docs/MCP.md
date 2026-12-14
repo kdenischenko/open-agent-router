@@ -27,14 +27,16 @@ The server exposes exactly these 9 tools:
 ## Compact job results
 
 By default, `wait_job` and `job_result` return only `id`, `status`, `route`, `text`,
-`changed_files` and `error`; the full `log_tail` and other diagnostic fields are left out. For a
-job whose status is `failed`, the compact result also includes the last 20 lines of `log_tail`.
+`changed_files`, `changed_files_total` and `error`. The `changed_files` list contains at most
+the first 20 entries, and `changed_files_total` gives the full count. Both fields are `null`
+when the job has no changed-file list. For a job whose status is `failed`, the compact result
+also includes the last 20 lines of `log_tail`.
 A compact `wait_job` that returns while the job is still `running` also includes a short
 `progress` summary of the running attempt: route, elapsed seconds, last sign of life and the
 last output line; `job_progress` returns the full live progress including the output tail.
 
 Pass `verbose=true` to either tool to return the complete gateway job record, including the
-full `log_tail`, attempts and timestamps.
+full `changed_files` list, `log_tail`, attempts and timestamps.
 
 ## Job modes and tiers
 
