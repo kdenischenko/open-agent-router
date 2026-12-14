@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import shutil
@@ -40,6 +41,7 @@ from agent_router.jobstore import open_jobstore
 from agent_router.lifecycle import InstanceLocked, instance_lock
 from agent_router.registry import HARNESS_GROUP, load_harness
 from agent_router.runner import resolve_executable
+from agent_router.serve_logging import MESSAGES, open_serve_log, serve_logging
 from agent_router.store import open_store
 
 
@@ -351,7 +353,30 @@ def serve(
 ) -> None:
     """Run the gateway on 127.0.0.1."""
     home = home_dir()
-    config = _config(home)
+    try:
+        handler = open_serve_log(home)
+    except OSError as exc:
+        typer.echo(f"failed to open gateway log: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    with serve_logging(handler):
+        config = _config(home, echo=_serve_echo)
+        handler.maxBytes = config.log_max_bytes
+        handler.backupCount = config.log_backup_count
+        try:
+            _serve_with_update(home, config, port)
+        except typer.Exit:
+            raise
+        except Exception:
+            MESSAGES.exception("gateway failed")
+            raise
+
+
+def _serve_echo(message: str, *, err: bool = False) -> None:
+    typer.echo(message, err=err)
+    MESSAGES.log(logging.ERROR if err else logging.INFO, message)
+
+
+def _serve_with_update(home: Path, config: Config, port: int | None) -> None:
     update: selfupdate.Update | None = None
     try:
         with instance_lock(home):
@@ -360,33 +385,33 @@ def serve(
             if update is None:
                 _serve(home, config, port)
     except InstanceLocked as exc:
-        typer.echo(str(exc), err=True)
+        _serve_echo(str(exc), err=True)
         raise typer.Exit(1) from exc
     except OSError as exc:
-        typer.echo(f"failed to lock gateway home directory: {exc}", err=True)
+        _serve_echo(f"failed to lock gateway home directory: {exc}", err=True)
         raise typer.Exit(1) from exc
     if update is not None:
         # the lock is released: the restarted gateway takes it again
         relaunch = ["serve"] if port is None else ["serve", "--port", str(port)]
         try:
-            selfupdate.apply(update, relaunch)
-        except selfupdate.UpdateError as exc:
-            typer.echo(f"auto-update failed: {exc}; starting {update.current}", err=True)
+            selfupdate.apply(update, relaunch, log_path=home / "serve.log")
+        except (selfupdate.UpdateError, OSError) as exc:
+            _serve_echo(f"auto-update failed: {exc}; starting {update.current}", err=True)
             os.environ[selfupdate.SKIP_ENV] = "1"
-            serve(port)
+            _serve_with_update(home, config, port)
             return
-        typer.echo(f"restarting on {update.latest} after the install")
+        _serve_echo(f"restarting on {update.latest} after the install")
 
 
 def _pending_update() -> selfupdate.Update | None:
-    """The release serve should install before it starts; problems only print a warning."""
+    """The release serve should install before it starts."""
     try:
         update = selfupdate.check()
     except selfupdate.UpdateError as exc:
-        typer.echo(f"auto-update skipped: {exc}", err=True)
+        _serve_echo(f"auto-update skipped: {exc}", err=True)
         return None
     if update is not None:
-        typer.echo(f"updating agent-router {update.current} -> {update.latest}")
+        _serve_echo(f"updating agent-router {update.current} -> {update.latest}")
     return update
 
 
@@ -425,21 +450,21 @@ def _serve(home: Path, config: Config, port: int | None) -> None:
     try:
         tokens = ensure_tokens(home)
     except TokenFileError as exc:
-        typer.echo(str(exc))
+        _serve_echo(str(exc))
         raise typer.Exit(1) from exc
     except OSError as exc:
-        typer.echo(f"failed to prepare gateway home directory: {exc}")
+        _serve_echo(f"failed to prepare gateway home directory: {exc}")
         raise typer.Exit(1) from exc
     try:
         store = open_store(config.storage, home)
     except (ConfigError, OSError, sqlite3.Error) as exc:
-        typer.echo(f"failed to open the store: {exc}")
+        _serve_echo(f"failed to open the store: {exc}")
         raise typer.Exit(1) from exc
     try:
         jobs = open_jobstore(config.storage, home, store)
     except (ConfigError, OSError, sqlite3.Error) as exc:
         store.close()
-        typer.echo(f"failed to open the store: {exc}")
+        _serve_echo(f"failed to open the store: {exc}")
         raise typer.Exit(1) from exc
     clock = SystemClock()
     bus = EventBus(clock)
@@ -458,25 +483,25 @@ def _serve(home: Path, config: Config, port: int | None) -> None:
     )
     if port is not None and port != config.port:
         # client commands and init read server.port, not the --port of this process
-        typer.echo(
+        _serve_echo(
             f"listening on port {port}, not server.port {config.port}: set "
             f"AGENT_ROUTER_URL=http://127.0.0.1:{port} for client commands; "
             f"dashboard: http://127.0.0.1:{port}/"
         )
     listen_port = config.port if port is None else port
     try:
-        uvicorn.run(application, host="127.0.0.1", port=listen_port)
+        uvicorn.run(application, host="127.0.0.1", port=listen_port, log_config=None)
     except SystemExit as exc:
         if exc.code in (0, None):
             raise
         # uvicorn has logged the raw error and exits with 3, which reads as "job failed" here
         if _port_in_use(listen_port):
-            typer.echo(
+            _serve_echo(
                 f"port {listen_port} on 127.0.0.1 is in use: stop the program that holds it "
                 "or run agent-router serve --port <free port>"
             )
         else:
-            typer.echo("gateway failed to start: see the error above")
+            _serve_echo("gateway failed to start: see the error above")
         raise typer.Exit(1) from exc
 
 

@@ -23,15 +23,15 @@ def make_client(base_url: str, token: str) -> GatewayClient:
     return GatewayClient(base_url, token)
 
 
-def _config(home: Path, *, err: bool = False) -> Config:
+def _config(home: Path, *, err: bool = False, echo: Callable[..., None] = typer.echo) -> Config:
     path = home / "config.toml"
     if not path.exists():
-        typer.echo(f"no config at {path}: run agent-router init first", err=err)
+        echo(f"no config at {path}: run agent-router init first", err=err)
         raise typer.Exit(1)
     try:
         return load_config(path)
     except (ConfigError, OSError) as exc:
-        typer.echo(f"config error: {exc}", err=err)
+        echo(f"config error: {exc}", err=err)
         raise typer.Exit(1) from exc
 
 
