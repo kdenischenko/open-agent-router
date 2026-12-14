@@ -300,8 +300,8 @@ Claude Code, OpenCode, Kimi Code, Cline, Codex и ZCode.
 | OpenAI Codex | `codex` | journal | проверено в реальной работе на Windows |
 | ZCode | нет в PATH: задайте `[backends.zcode] executable` = `ZCode.exe` | journal | проверено в реальной работе на Windows |
 
-ZCode держит свой CLI внутри десктопного приложения, поэтому команды `zcode` нет и поиск в PATH
-не нужен: укажите в `[backends.zcode] executable` путь к `ZCode.exe` и один раз выполните вход
+ZCode держит свой CLI внутри десктопного приложения, которое не добавляет команду `zcode` в PATH:
+укажите в `[backends.zcode] executable` путь к `ZCode.exe` и один раз выполните вход
 через сам CLI — входа, сделанного в десктопном приложении, недостаточно
 ([docs/INSTALL.md](https://github.com/kdenischenko/open-agent-router/blob/main/docs/INSTALL.md#11-zcode-zai-glm-coding-plan)).
 Его маршруты работают на Z.AI GLM Coding Plan с моделями `GLM-5.4`, `GLM-5.3` и
