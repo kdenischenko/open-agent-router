@@ -9,11 +9,14 @@ import tomllib
 from dataclasses import FrozenInstanceError
 from datetime import timedelta
 from pathlib import Path
-from types import MappingProxyType
+from types import MappingProxyType, SimpleNamespace
 
 import pytest
 
+from agent_router import plugins
 from agent_router.config_model import PoolUsage
+from agent_router.sinks import open_sink
+from agent_router.store import open_store
 from helpers import ALL_HARNESSES
 
 VALID_CONFIG = """\
@@ -319,6 +322,152 @@ backend = {json.dumps(backend)}
     )
     with pytest.raises(config_module.ConfigError):
         load_text(tmp_path, config_module, text)
+
+
+@pytest.mark.parametrize(
+    ("section", "option", "message"),
+    [
+        (
+            "[storage]",
+            "retenton_days",
+            'storage: unknown key "retenton_days"; did you mean "retention_days"?',
+        ),
+        (
+            '[[sinks]]\ntype = "jsonl"',
+            "pat",
+            'sinks[0]: unknown key "pat"; did you mean "path"?',
+        ),
+        (
+            '[[sinks]]\ntype = "webhook"',
+            "timeout",
+            'sinks[0]: unknown key "timeout"; did you mean "timeout_s"?',
+        ),
+        ('[storage]\nbackend = "sqlite"', "xyz", 'storage: unknown key "xyz"'),
+    ],
+)
+def test_builtin_options_reject_unknown_keys(tmp_path, config_module, section, option, message):
+    with pytest.raises(config_module.ConfigError) as caught:
+        load_text(tmp_path, config_module, f"{VALID_CONFIG}\n{section}\n{option} = 30\n")
+    assert caught.value.messages == [message]
+
+
+@pytest.mark.parametrize("backend", ['""', "42"], ids=["empty", "non-string"])
+def test_storage_invalid_backend_reports_only_selector_error(tmp_path, config_module, backend):
+    with pytest.raises(config_module.ConfigError) as caught:
+        load_text(
+            tmp_path, config_module, f"{VALID_CONFIG}\n[storage]\nbackend = {backend}\nxyz = 30\n"
+        )
+    assert caught.value.messages == ["storage.backend: a non-empty string is required"]
+
+
+@pytest.mark.parametrize(
+    "selector", ["", 'type = ""\n', "type = 42\n"], ids=["missing", "empty", "non-string"]
+)
+def test_sink_invalid_type_reports_only_selector_error(tmp_path, config_module, selector):
+    with pytest.raises(config_module.ConfigError) as caught:
+        load_text(tmp_path, config_module, f"{VALID_CONFIG}\n[[sinks]]\n{selector}xyz = 30\n")
+    assert caught.value.messages == ["sinks[0].type: a non-empty string is required"]
+
+
+def test_builtin_options_reject_reserved_keys(tmp_path, config_module):
+    reserved = "upstream = {}\napi = {}\nproxy = {}\n"
+    with pytest.raises(config_module.ConfigError) as caught:
+        load_text(
+            tmp_path,
+            config_module,
+            VALID_CONFIG
+            + "\n[storage]\nretention_days = 30\n"
+            + reserved
+            + '\n[[sinks]]\ntype = "jsonl"\npath = "events.jsonl"\n'
+            + reserved
+            + '\n[[sinks]]\ntype = "webhook"\nurl_env = "TEST_WEBHOOK_URL"\n'
+            + reserved,
+        )
+    assert caught.value.messages == [
+        'storage: key "upstream" is reserved and not implemented',
+        'storage: key "api" is reserved and not implemented',
+        'storage: key "proxy" is reserved and not implemented',
+        'sinks[0]: key "upstream" is reserved and not implemented',
+        'sinks[0]: key "api" is reserved and not implemented',
+        'sinks[0]: key "proxy" is reserved and not implemented',
+        'sinks[1]: key "upstream" is reserved and not implemented',
+        'sinks[1]: key "api" is reserved and not implemented',
+        'sinks[1]: key "proxy" is reserved and not implemented',
+    ]
+
+
+def test_builtin_options_are_loaded(tmp_path, config_module):
+    config = load_text(
+        tmp_path,
+        config_module,
+        VALID_CONFIG
+        + """
+[storage]
+retention_days = 30
+
+[[sinks]]
+type = "jsonl"
+path = "events.jsonl"
+max_bytes = 123
+
+[[sinks]]
+type = "webhook"
+url_env = "TEST_WEBHOOK_URL"
+format = "text"
+events = ["job.done"]
+timeout_s = 2.5
+base_url = "https://example.com"
+""",
+    )
+
+    assert config.storage.retention_days == 30
+    assert config.storage.options == {}
+    jsonl, webhook = config.sinks
+    assert jsonl.type == "jsonl"
+    assert jsonl.options == {"path": "events.jsonl", "max_bytes": 123}
+    assert webhook.type == "webhook"
+    assert webhook.options == {
+        "url_env": "TEST_WEBHOOK_URL",
+        "format": "text",
+        "events": ["job.done"],
+        "timeout_s": 2.5,
+        "base_url": "https://example.com",
+    }
+
+
+def test_builtin_options_accept_supported_reserved_name(config_module):
+    assert config_module.builtin_option_errors(["api"], frozenset({"api"}), "storage") == []
+
+
+def test_plugin_options_reach_factories(tmp_path, config_module, monkeypatch):
+    options = "arbitrary = 42\napi = {}\nproxy = {}\nupstream = {}\n"
+    config = load_text(
+        tmp_path,
+        config_module,
+        VALID_CONFIG
+        + '\n[storage]\nbackend = "custom"\nretention_days = 30\n'
+        + options
+        + '\n[[sinks]]\ntype = "custom"\n'
+        + options,
+    )
+
+    def factory(options, home):
+        assert home == tmp_path
+        return dict(options)
+
+    def load_plugin(group, name):
+        assert name == "custom"
+        return {
+            "agent_router.storage": SimpleNamespace(open_store=factory),
+            "agent_router.sinks": factory,
+        }[group]
+
+    monkeypatch.setattr(plugins, "load_plugin", load_plugin)
+    expected = tomllib.loads(options)
+    assert config.storage.retention_days == 30
+    assert config.storage.options == expected
+    assert open_store(config.storage, tmp_path) == expected
+    assert open_sink(config.sinks[0], tmp_path) == expected
 
 
 def test_config_errors_are_collected_together(tmp_path: Path, config_module) -> None:

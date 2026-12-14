@@ -15,8 +15,10 @@ from typing import Any, Protocol
 from agent_router import plugins
 from agent_router.clock import to_utc
 from agent_router.config import ConfigError, StorageSettings
+from agent_router.config_values import builtin_option_errors
 
 STORAGE_GROUP = "agent_router.storage"
+SQLITE_OPTIONS = frozenset({"retention_days"})
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
@@ -464,6 +466,8 @@ def plugin_call(group: str, name: str, function: str, *args: Any) -> Any:
 def open_store(settings: StorageSettings, home: Path) -> Store:
     """Open the store from settings: built-in SQLite or a named third-party backend."""
     if settings.backend == "sqlite":
+        if errors := builtin_option_errors(settings.options, SQLITE_OPTIONS, "storage"):
+            raise ConfigError(errors)
         return SqliteStore(Path(home) / "agent-router.sqlite")
     options: Mapping[str, Any] = settings.options
     return plugin_call(STORAGE_GROUP, settings.backend, "open_store", options, Path(home))

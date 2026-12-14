@@ -3,10 +3,28 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Iterable
+from difflib import get_close_matches
 from pathlib import Path
 from typing import Any
 
 _CMD_UNSAFE = frozenset('&|^%"\r\n')
+_RESERVED_OPTIONS = frozenset({"api", "proxy", "upstream"})
+
+
+def builtin_option_errors(keys: Iterable[str], allowed: frozenset[str], label: str) -> list[str]:
+    errors = []
+    for key in keys:
+        if key in allowed:
+            continue
+        if key in _RESERVED_OPTIONS:
+            errors.append(f'{label}: key "{key}" is reserved and not implemented')
+            continue
+        message = f'{label}: unknown key "{key}"'
+        if matches := get_close_matches(key, allowed, n=1):
+            message += f'; did you mean "{matches[0]}"?'
+        errors.append(message)
+    return errors
 
 
 def _check_keys(

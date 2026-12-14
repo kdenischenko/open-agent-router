@@ -12,6 +12,10 @@ All notable changes are documented here. The format follows
 
 ### Fixed
 
+- Configuration loading rejects unknown SQLite, JSONL and webhook options and suggests close
+  matches. The reserved keys `api`, `proxy` and `upstream` have an error message of their own.
+  A configuration that lists them under these built-ins no longer loads. The keys had no
+  effect, so removing them changes nothing.
 - Gateway startup and Uvicorn output now go to a size-rotated `serve.log` alongside console output.
 - MCP compact job results list at most 20 changed files, with the full count in
   `changed_files_total`.

@@ -65,6 +65,7 @@ from agent_router.config_values import (
     _table,
     _tables,
     _text,
+    builtin_option_errors,
 )
 from agent_router.periods import Duration, parse_duration, parse_span
 from agent_router.prices import PriceTable, load_prices
@@ -681,35 +682,42 @@ def _parse_statusline(
 
 
 def _parse_storage(value: Any, errors: list[str]) -> StorageSettings:
+    from agent_router.store import SQLITE_OPTIONS
+
     raw = _table(value, "storage", errors)
-    backend = _text(raw.get("backend", "sqlite"), "storage.backend", errors, "sqlite")
+    raw_backend = raw.get("backend", "sqlite")
+    backend = _text(raw_backend, "storage.backend", errors, "sqlite")
     if _STORAGE_BACKEND.fullmatch(backend) is None:
         errors.append("storage.backend: only [a-z0-9_-]+ characters are allowed")
+    options = {key: item for key, item in raw.items() if key != "backend"}
+    if raw_backend == "sqlite":
+        errors.extend(builtin_option_errors(options, SQLITE_OPTIONS, "storage"))
     retention_days = None
-    if raw.get("retention_days") is not None:
-        retention_days = _integer(raw["retention_days"], "storage.retention_days", errors, 1)
+    raw_retention = options.pop("retention_days", None)
+    if raw_retention is not None:
+        retention_days = _integer(raw_retention, "storage.retention_days", errors, 1)
         if retention_days < 1:
             errors.append("storage.retention_days: must be at least 1")
     return StorageSettings(
         backend=backend,
         retention_days=retention_days,
-        options={
-            key: item for key, item in raw.items() if key not in {"backend", "retention_days"}
-        },
+        options=options,
     )
 
 
 def _parse_sinks(value: Any, errors: list[str]) -> tuple[SinkSettings, ...]:
+    from agent_router.sinks import JSONL_OPTIONS
+    from agent_router.sinks_webhook import WEBHOOK_OPTIONS
+
+    builtin_options = {"jsonl": JSONL_OPTIONS, "webhook": WEBHOOK_OPTIONS}
     sinks: list[SinkSettings] = []
     for index, raw in enumerate(_tables(value, "sinks", errors)):
         label = f"sinks[{index}]"
         sink_type = _text(raw.get("type"), f"{label}.type", errors)
-        sinks.append(
-            SinkSettings(
-                type=sink_type,
-                options={key: item for key, item in raw.items() if key != "type"},
-            )
-        )
+        options = {key: item for key, item in raw.items() if key != "type"}
+        if sink_type in builtin_options:
+            errors.extend(builtin_option_errors(options, builtin_options[sink_type], label))
+        sinks.append(SinkSettings(type=sink_type, options=options))
     return tuple(sinks)
 
 
