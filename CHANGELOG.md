@@ -6,9 +6,14 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Per-job and route timeouts now accept 30 to 14400 seconds inclusive.
+
 ### Fixed
 
 - Gateway startup and Uvicorn output now go to a size-rotated `serve.log` alongside console output.
+- MCP `wait_job` uses separate worker capacity so concurrent waits leave other tools and API routes responsive.
 - MCP `submit_job` and `advice` identify known harnesses from `clientInfo`, so a conflicting
   `caller` argument no longer records or routes a Kimi Code job as another caller. Stateful
   HTTP sessions retain that identity after the legacy MCP initialize handshake.

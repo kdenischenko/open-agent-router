@@ -8,10 +8,12 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import types
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from functools import cache, partial
 from pathlib import Path
 
 import pytest
@@ -38,11 +40,75 @@ def harness(*scenario: str, stdin_text: str | None = None) -> Invocation:
     return Invocation((sys.executable, HARNESS, "--scenario", *scenario), stdin_text=stdin_text)
 
 
+_FAST_STARTUP_S = 0.25
+_BUSY_STARTUP_S = 0.5
+_SHORT_LIMIT_S = 5.0
+_STARTUP_LIMIT_S = 60.0
+
+
+def _timing_scale(startup_s: float) -> float | None:
+    if startup_s > _BUSY_STARTUP_S:
+        return None
+    return max(1.0, startup_s / _FAST_STARTUP_S)
+
+
+def _timing_limits(
+    startup_s: float,
+    timeout_s: float,
+    idle_timeout_s: float | None,
+    exit_grace_s: float,
+) -> tuple[float, float | None, float] | None:
+    scale = _timing_scale(startup_s)
+    if scale is None:
+        return None
+
+    def scaled(limit: float) -> float:
+        return limit * scale if limit <= _SHORT_LIMIT_S else limit
+
+    return (
+        scaled(timeout_s),
+        None if idle_timeout_s is None else scaled(idle_timeout_s),
+        scaled(exit_grace_s),
+    )
+
+
+@cache
+def _harness_startup_s() -> float:
+    with tempfile.TemporaryDirectory() as directory:
+        work = Path(directory)
+        result = LocalRunner().run(
+            harness("exit", "0"), work, _STARTUP_LIMIT_S, work / "logs", threading.Event()
+        )
+    if result.timed_out:
+        return max(_STARTUP_LIMIT_S, result.duration_s)
+    assert result.exit_code == 0
+    return result.duration_s
+
+
+def _skip_if_busy(startup_s: float) -> None:
+    pytest.skip(
+        f"machine too busy for timing test: interpreter start-up took {startup_s:.2f} seconds"
+    )
+
+
+def timing_harness(*scenario: str) -> Invocation:
+    scale = _timing_scale(_harness_startup_s())
+    if scale is None:
+        _skip_if_busy(_harness_startup_s())
+    scaled = list(scenario)
+    if scaled[0] == "tick":
+        scaled[2] = str(float(scaled[2]) * scale)
+    elif scaled[0] in ("quiet-busy", "work-silently"):
+        index = 1 if scaled[0] == "quiet-busy" else 2
+        scaled[index] = str(float(scaled[index]) * scale)
+    return harness(*scaled)
+
+
 def read(path: Path) -> str:
     return path.read_bytes().decode("utf-8", "replace")
 
 
-def wait_dead(pid: int, seconds: float = 5) -> bool:
+def wait_dead(pid: int, seconds: float) -> bool:
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         if not pid_alive(pid):
@@ -63,9 +129,71 @@ def logs(tmp_path: Path) -> Path:
     return tmp_path / "журнал задачи"  # non-ascii on purpose
 
 
+@pytest.fixture(scope="module")
+def _timing_startup() -> float:
+    """Measure before test-local process fakes are installed"""
+    return _harness_startup_s()
+
+
+def _wall_clock_bound(seconds: float, *, startup_s: float) -> float:
+    scale = _timing_scale(startup_s)
+    if scale is None:
+        _skip_if_busy(startup_s)
+    return seconds * scale
+
+
+@pytest.fixture
+def wall_clock_bound(_timing_startup: float) -> Callable[[float], float]:
+    bound = partial(_wall_clock_bound, startup_s=_timing_startup)
+    # Skip before the test starts any processes or helper threads.
+    bound(1)
+    return bound
+
+
 def run(inv: Invocation, work: Path, logs: Path, timeout_s: float = 60, **kwargs):
     cancel = kwargs.pop("cancel", threading.Event())
+    idle_timeout_s = kwargs.get("idle_timeout_s")
+    exit_grace_s = kwargs.get("exit_grace_s", 60)
+    if timeout_s <= _SHORT_LIMIT_S or idle_timeout_s is not None or exit_grace_s <= _SHORT_LIMIT_S:
+        startup_s = _harness_startup_s()
+        limits = _timing_limits(startup_s, timeout_s, idle_timeout_s, exit_grace_s)
+        if limits is None:
+            _skip_if_busy(startup_s)
+        timeout_s, idle_timeout_s, exit_grace_s = limits
+        if idle_timeout_s is not None:
+            kwargs["idle_timeout_s"] = idle_timeout_s
+        if "exit_grace_s" in kwargs:
+            kwargs["exit_grace_s"] = exit_grace_s
     return LocalRunner().run(inv, work, timeout_s, logs, cancel, **kwargs)
+
+
+def test_timing_limits_stay_at_their_base_values_on_a_fast_machine() -> None:
+    assert _timing_limits(0.1, timeout_s=1, idle_timeout_s=0.5, exit_grace_s=1) == (1, 0.5, 1)
+    assert _timing_limits(0.25, timeout_s=60, idle_timeout_s=1, exit_grace_s=60) == (60, 1, 60)
+
+
+def test_timing_limits_scale_short_limits_without_raising_safety_caps() -> None:
+    assert _timing_limits(0.4, timeout_s=3, idle_timeout_s=0.5, exit_grace_s=1) == pytest.approx(
+        (4.8, 0.8, 1.6)
+    )
+    assert _timing_limits(0.4, timeout_s=60, idle_timeout_s=1, exit_grace_s=60) == (
+        60,
+        1.6,
+        60,
+    )
+
+
+def test_timing_limits_request_a_skip_when_startup_is_too_slow() -> None:
+    assert _timing_limits(0.5, timeout_s=1, idle_timeout_s=1, exit_grace_s=1) == (2, 2, 2)
+    assert _timing_limits(0.51, timeout_s=1, idle_timeout_s=1, exit_grace_s=1) is None
+
+
+def test_wall_clock_bounds_scale_or_skip_with_the_measured_startup() -> None:
+    assert _wall_clock_bound(5, startup_s=0.25) == 5
+    assert _wall_clock_bound(2, startup_s=0.5) == 4
+    assert _wall_clock_bound(10, startup_s=0.4) == 16
+    with pytest.raises(pytest.skip.Exception, match="machine too busy for timing test"):
+        _wall_clock_bound(5, startup_s=0.51)
 
 
 def test_success_writes_stdout_and_stderr_files(work: Path, logs: Path) -> None:
@@ -87,16 +215,20 @@ def test_nonzero_exit_code(work: Path, logs: Path) -> None:
     assert not result.timed_out and not result.cancelled
 
 
-def test_timeout_kills_child_process_too(work: Path, logs: Path, tmp_path: Path) -> None:
+def test_timeout_kills_child_process_too(
+    work: Path, logs: Path, tmp_path: Path, wall_clock_bound: Callable[[float], float]
+) -> None:
     pid_file = tmp_path / "child.pid"
     result = run(harness("child-sleep", "120", str(pid_file)), work, logs, timeout_s=1)
     assert result.timed_out and not result.cancelled
     assert not result.idle
     child = int(pid_file.read_text(encoding="utf-8"))
-    assert wait_dead(child, 5)
+    assert wait_dead(child, wall_clock_bound(5))
 
 
-def test_silent_harness_is_stopped_as_idle(work: Path, logs: Path) -> None:
+def test_silent_harness_is_stopped_as_idle(
+    work: Path, logs: Path, wall_clock_bound: Callable[[float], float]
+) -> None:
     pids: list[int] = []
     result = run(
         harness("sleep", "120"),
@@ -107,18 +239,22 @@ def test_silent_harness_is_stopped_as_idle(work: Path, logs: Path) -> None:
         on_start=pids.append,
     )
     assert result.timed_out and result.idle and not result.cancelled
-    assert result.duration_s < 10  # the hard cap of 60 s was never reached
-    assert pids and wait_dead(pids[0], 5)
+    assert result.duration_s < wall_clock_bound(10)  # the hard cap of 60 s was never reached
+    assert pids and wait_dead(pids[0], wall_clock_bound(5))
 
 
-def test_ticking_harness_outlives_idle_limit(work: Path, logs: Path) -> None:
-    result = run(harness("tick", "8", "0.3"), work, logs, timeout_s=60, idle_timeout_s=1)
+def test_ticking_harness_outlives_idle_limit(
+    work: Path, logs: Path, _timing_startup: float
+) -> None:
+    result = run(timing_harness("tick", "8", "0.3"), work, logs, timeout_s=60, idle_timeout_s=1)
     assert result.exit_code == 0
     assert not result.timed_out and not result.idle
     assert read(result.stdout_path).splitlines()[-1] == "ok:done"
 
 
-def test_opencode_retries_do_not_reset_idle_limit(work: Path, logs: Path) -> None:
+def test_opencode_retries_do_not_reset_idle_limit(
+    work: Path, logs: Path, _timing_startup: float
+) -> None:
     result = run(
         harness("retry", "20", "0.3"),
         work,
@@ -132,9 +268,11 @@ def test_opencode_retries_do_not_reset_idle_limit(work: Path, logs: Path) -> Non
     assert lines and all(json.loads(line)["type"] == "retry" for line in lines)
 
 
-def test_opencode_progress_lines_reset_idle_limit(work: Path, logs: Path) -> None:
+def test_opencode_progress_lines_reset_idle_limit(
+    work: Path, logs: Path, _timing_startup: float
+) -> None:
     result = run(
-        harness("tick", "8", "0.3"),
+        timing_harness("tick", "8", "0.3"),
         work,
         logs,
         timeout_s=60,
@@ -146,20 +284,22 @@ def test_opencode_progress_lines_reset_idle_limit(work: Path, logs: Path) -> Non
     assert read(result.stdout_path).splitlines()[-1] == "ok:done"
 
 
-def test_stderr_ticks_count_as_progress(work: Path, logs: Path) -> None:
-    result = run(harness("tick", "8", "0.3", "stderr"), work, logs, timeout_s=60, idle_timeout_s=1)
+def test_stderr_ticks_count_as_progress(work: Path, logs: Path, _timing_startup: float) -> None:
+    result = run(
+        timing_harness("tick", "8", "0.3", "stderr"), work, logs, timeout_s=60, idle_timeout_s=1
+    )
     assert result.exit_code == 0
     assert not result.timed_out and not result.idle
     assert "tick 8" in read(result.stderr_path)
 
 
 def test_silent_harness_with_file_changes_is_not_idle_when_quiet(
-    work: Path, logs: Path, monkeypatch: pytest.MonkeyPatch
+    work: Path, logs: Path, monkeypatch: pytest.MonkeyPatch, _timing_startup: float
 ) -> None:
     """A harness that works without printing keeps the attempt alive when the adapter says so."""
     monkeypatch.setattr(runner_module, "ACTIVITY_SAMPLE_S", 0.1)
     result = run(
-        harness("work-silently", str(work / "work.txt"), "1.2"),
+        timing_harness("work-silently", str(work / "work.txt"), "1.2"),
         work,
         logs,
         timeout_s=30,
@@ -173,7 +313,10 @@ def test_silent_harness_with_file_changes_is_not_idle_when_quiet(
 
 
 def test_silent_harness_with_file_changes_is_idle_when_not_quiet(
-    work: Path, logs: Path, monkeypatch: pytest.MonkeyPatch
+    work: Path,
+    logs: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    wall_clock_bound: Callable[[float], float],
 ) -> None:
     monkeypatch.setattr(runner_module, "ACTIVITY_SAMPLE_S", 0.1)
     result = run(
@@ -185,19 +328,19 @@ def test_silent_harness_with_file_changes_is_idle_when_not_quiet(
         quiet_while_working=False,
     )
     assert result.idle and result.timed_out
-    assert result.duration_s < 10  # the hard cap of 30 s was never reached
+    assert result.duration_s < wall_clock_bound(10)  # the hard cap of 30 s was never reached
 
 
 @pytest.mark.skipif(
     sys.platform not in ("win32", "linux"), reason="the CPU signal is read on Windows and Linux"
 )
 def test_quiet_harness_reports_the_last_activity_signal(
-    work: Path, logs: Path, monkeypatch: pytest.MonkeyPatch
+    work: Path, logs: Path, monkeypatch: pytest.MonkeyPatch, _timing_startup: float
 ) -> None:
     """A harness that burns CPU without printing is not stopped as idle."""
     monkeypatch.setattr(runner_module, "ACTIVITY_SAMPLE_S", 0.1)
     result = run(
-        harness("quiet-busy", "2"),
+        timing_harness("quiet-busy", "2"),
         work,
         logs,
         timeout_s=30,
@@ -211,7 +354,7 @@ def test_quiet_harness_reports_the_last_activity_signal(
 
 
 def test_quiet_harness_without_signals_has_no_signal(
-    work: Path, logs: Path, monkeypatch: pytest.MonkeyPatch
+    work: Path, logs: Path, monkeypatch: pytest.MonkeyPatch, _timing_startup: float
 ) -> None:
     monkeypatch.setattr(runner_module, "ACTIVITY_SAMPLE_S", 0.1)
     result = run(
@@ -227,7 +370,7 @@ def test_quiet_harness_without_signals_has_no_signal(
 
 
 def test_job_cpu_time_counts_as_activity(
-    work: Path, logs: Path, monkeypatch: pytest.MonkeyPatch
+    work: Path, logs: Path, monkeypatch: pytest.MonkeyPatch, _timing_startup: float
 ) -> None:
     """The CPU time of the job object is a sign of life for a silent harness."""
     monkeypatch.setattr(runner_module, "ACTIVITY_SAMPLE_S", 0.1)
@@ -324,7 +467,7 @@ def test_line_after_overlong_line_is_progress(
     assert _pump_activity(tmp_path, chunks, monkeypatch) == 1
 
 
-def test_final_line_hang_is_forced_not_idle(work: Path, logs: Path) -> None:
+def test_final_line_hang_is_forced_not_idle(work: Path, logs: Path, _timing_startup: float) -> None:
     result = run(
         harness("final-then-hang", "FINAL-LINE"),
         work,
@@ -339,7 +482,9 @@ def test_final_line_hang_is_forced_not_idle(work: Path, logs: Path) -> None:
     assert result.exit_code == 0
 
 
-def test_cancel_by_event(work: Path, logs: Path) -> None:
+def test_cancel_by_event(
+    work: Path, logs: Path, wall_clock_bound: Callable[[float], float]
+) -> None:
     cancel = threading.Event()
     started = threading.Event()
     pids: list[int] = []
@@ -349,7 +494,7 @@ def test_cancel_by_event(work: Path, logs: Path) -> None:
         started.set()
 
     def cancel_later() -> None:
-        started.wait(30)
+        started.wait(wall_clock_bound(30))
         cancel.set()
 
     helper = threading.Thread(target=cancel_later)
@@ -359,7 +504,7 @@ def test_cancel_by_event(work: Path, logs: Path) -> None:
     finally:
         helper.join()
     assert result.cancelled and not result.timed_out
-    assert wait_dead(pids[0], 5)
+    assert wait_dead(pids[0], wall_clock_bound(5))
 
 
 def test_big_output_is_truncated(work: Path, logs: Path) -> None:
@@ -384,7 +529,9 @@ def test_stdin_is_closed_without_text(work: Path, logs: Path) -> None:
     assert read(result.stdout_path) == "eof\n"
 
 
-def test_final_line_then_hang_is_forced_success(work: Path, logs: Path) -> None:
+def test_final_line_then_hang_is_forced_success(
+    work: Path, logs: Path, _timing_startup: float
+) -> None:
     result = run(
         harness("final-then-hang", "FINAL-LINE"),
         work,
@@ -704,7 +851,12 @@ def test_live_parent_is_survivor(monkeypatch: pytest.MonkeyPatch, platform: str)
     assert killed == []
 
 
-def test_survivor_is_reported(work: Path, logs: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_survivor_is_reported(
+    work: Path,
+    logs: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    wall_clock_bound: Callable[[float], float],
+) -> None:
     cancel = threading.Event()
     pids: list[int] = []
 
@@ -724,11 +876,11 @@ def test_survivor_is_reported(work: Path, logs: Path, monkeypatch: pytest.Monkey
         assert result.survived is True
         assert result.cancelled is True
         assert result.exit_code is None
-        assert time.monotonic() - started < 5
+        assert time.monotonic() - started < wall_clock_bound(5)
     finally:
         if pids:
             kill_tree(pids[0])
-            assert wait_dead(pids[0])
+            assert wait_dead(pids[0], wall_clock_bound(5))
 
 
 @pytest.mark.parametrize("readers_hold", [True, False], ids=["held-readers", "held-stdin"])
@@ -839,13 +991,17 @@ def test_close_pipe_closes_raw_stream_without_buffered_close() -> None:
 
 
 def test_held_descendant_pipes_close_without_waiting_for_descendant(
-    work: Path, logs: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    work: Path,
+    logs: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    wall_clock_bound: Callable[[float], float],
 ) -> None:
     pid_file = tmp_path / "descendant.pid"
     code = (
         "import pathlib, subprocess, sys\n"
         "child = subprocess.Popen("
-        "[sys.executable, '-I', '-c', 'import time; time.sleep(3)'])\n"
+        f"[sys.executable, '-I', '-c', 'import time; time.sleep({wall_clock_bound(3)})'])\n"
         f"pathlib.Path({str(pid_file)!r}).write_text(str(child.pid), encoding='utf-8')\n"
     )
     pumps: list[runner_module._Pump] = []
@@ -862,7 +1018,7 @@ def test_held_descendant_pipes_close_without_waiting_for_descendant(
     started = time.monotonic()
     try:
         run(Invocation((sys.executable, "-I", "-c", code)), work, logs)
-        assert time.monotonic() - started < 2
+        assert time.monotonic() - started < wall_clock_bound(2)
         assert len(pumps) == 2
         assert all(not pump.is_alive() for pump in pumps)
     finally:
@@ -870,11 +1026,14 @@ def test_held_descendant_pipes_close_without_waiting_for_descendant(
             descendant = int(pid_file.read_text(encoding="utf-8"))
             if pid_alive(descendant):
                 os.kill(descendant, 9)
-            assert wait_dead(descendant)
+            assert wait_dead(descendant, wall_clock_bound(5))
 
 
 def test_failure_after_spawn_kills_process(
-    work: Path, logs: Path, monkeypatch: pytest.MonkeyPatch
+    work: Path,
+    logs: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    wall_clock_bound: Callable[[float], float],
 ) -> None:
     def fail_start(_self) -> None:
         raise RuntimeError("reader thread not started")
@@ -885,15 +1044,18 @@ def test_failure_after_spawn_kills_process(
     try:
         with pytest.raises(RuntimeError, match="reader thread not started"):
             run(silent, work, logs, on_start=pids.append)
-        assert pids and wait_dead(pids[0])
+        assert pids and wait_dead(pids[0], wall_clock_bound(5))
     finally:
         if pids:
             kill_tree(pids[0])
-            assert wait_dead(pids[0])
+            assert wait_dead(pids[0], wall_clock_bound(5))
 
 
 def test_second_reader_failure_cleans_first(
-    work: Path, logs: Path, monkeypatch: pytest.MonkeyPatch
+    work: Path,
+    logs: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    wall_clock_bound: Callable[[float], float],
 ) -> None:
     real_start = runner_module._Pump.start
     readers: list[runner_module._Pump] = []
@@ -910,15 +1072,17 @@ def test_second_reader_failure_cleans_first(
     try:
         with pytest.raises(RuntimeError, match="second reader not started"):
             run(silent, work, logs, on_start=pids.append)
-        assert pids and wait_dead(pids[0])
+        assert pids and wait_dead(pids[0], wall_clock_bound(5))
         assert readers and readers[0].is_alive() is False
     finally:
         if pids:
             kill_tree(pids[0])
-            assert wait_dead(pids[0])
+            assert wait_dead(pids[0], wall_clock_bound(5))
 
 
-def test_on_start_failure_kills_process_and_raises(work: Path, logs: Path) -> None:
+def test_on_start_failure_kills_process_and_raises(
+    work: Path, logs: Path, wall_clock_bound: Callable[[float], float]
+) -> None:
     pids: list[int] = []
 
     def fail_on_start(pid: int) -> None:
@@ -929,11 +1093,11 @@ def test_on_start_failure_kills_process_and_raises(work: Path, logs: Path) -> No
     try:
         with pytest.raises(RuntimeError, match="PID not recorded"):
             run(silent, work, logs, on_start=fail_on_start)
-        assert pids and wait_dead(pids[0])
+        assert pids and wait_dead(pids[0], wall_clock_bound(5))
     finally:
         if pids:
             kill_tree(pids[0])
-            assert wait_dead(pids[0])
+            assert wait_dead(pids[0], wall_clock_bound(5))
 
 
 class _BrokenCancel:
@@ -950,7 +1114,10 @@ class _BrokenCancel:
 
 
 def test_failure_with_survivor_returns_in_bounded_time(
-    work: Path, logs: Path, monkeypatch: pytest.MonkeyPatch
+    work: Path,
+    logs: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    wall_clock_bound: Callable[[float], float],
 ) -> None:
     # process survived the kill and holds the pipe: cleanup does not wait for a busy reader
     silent = Invocation((sys.executable, "-c", "import time; time.sleep(20)"))
@@ -964,11 +1131,11 @@ def test_failure_with_survivor_returns_in_bounded_time(
             patch.setattr(LocalRunner, "_kill", staticmethod(lambda proc, job=None: None))
             with pytest.raises(RuntimeError, match="failure in the wait loop"):
                 run(silent, work, logs, cancel=_BrokenCancel(), on_start=pids.append)
-        assert time.monotonic() - started < 5
+        assert time.monotonic() - started < wall_clock_bound(5)
     finally:
         if pids:
             kill_tree(pids[0])
-            assert wait_dead(pids[0])
+            assert wait_dead(pids[0], wall_clock_bound(5))
 
 
 def test_cancel_before_start_does_not_launch(work: Path, logs: Path, tmp_path: Path) -> None:
@@ -985,7 +1152,11 @@ def test_cancel_before_start_does_not_launch(work: Path, logs: Path, tmp_path: P
 
 @pytest.mark.skipif(sys.platform == "win32", reason="process group is checked on POSIX")
 def test_dead_parent_live_group_is_killed(
-    work: Path, logs: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    work: Path,
+    logs: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    wall_clock_bound: Callable[[float], float],
 ) -> None:
     monkeypatch.setattr(runner_module, "KILL_WAIT_S", 0.2)
     monkeypatch.setattr(runner_module, "_READER_WAIT_S", 0.2)
@@ -995,7 +1166,7 @@ def test_dead_parent_live_group_is_killed(
     pids: list[int] = []
 
     def cancel_when_child_started() -> None:
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + wall_clock_bound(30)
         while not pid_file.exists() and time.monotonic() < deadline:
             if cancel.wait(0.05):
                 return
@@ -1014,19 +1185,19 @@ def test_dead_parent_live_group_is_killed(
         assert result.survived is False
         assert result.cancelled is True
         assert result.exit_code is not None  # parent's exit code is preserved
-        assert wait_dead(int(pid_file.read_text(encoding="utf-8")))
+        assert wait_dead(int(pid_file.read_text(encoding="utf-8")), wall_clock_bound(5))
     finally:
         cancel.set()
         helper.join(30)
         if pids:
             kill_tree(pids[0])
-            assert wait_dead(pids[0])
+            assert wait_dead(pids[0], wall_clock_bound(5))
         if pid_file.exists():
-            assert wait_dead(int(pid_file.read_text(encoding="utf-8")))
+            assert wait_dead(int(pid_file.read_text(encoding="utf-8")), wall_clock_bound(5))
 
 
-def wait_pid_file(path: Path, cancel: threading.Event | None = None) -> int | None:
-    deadline = time.monotonic() + 30
+def wait_pid_file(path: Path, seconds: float, cancel: threading.Event | None = None) -> int | None:
+    deadline = time.monotonic() + seconds
     waiter = threading.Event()
     while time.monotonic() < deadline:
         try:
@@ -1041,7 +1212,9 @@ def wait_pid_file(path: Path, cancel: threading.Event | None = None) -> int | No
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX")
-def test_posix_kill_tree_kills_whole_group(tmp_path: Path) -> None:
+def test_posix_kill_tree_kills_whole_group(
+    tmp_path: Path, wall_clock_bound: Callable[[float], float]
+) -> None:
     pid_file = tmp_path / "child.pid"
     inv = harness("child-sleep", "120", str(pid_file))
     proc = subprocess.Popen(
@@ -1054,20 +1227,22 @@ def test_posix_kill_tree_kills_whole_group(tmp_path: Path) -> None:
     )
     child_pid: int | None = None
     try:
-        child_pid = wait_pid_file(pid_file)
+        child_pid = wait_pid_file(pid_file, wall_clock_bound(30))
         assert child_pid is not None
         kill_tree(proc.pid)
-        assert wait_dead(proc.pid)
-        assert wait_dead(child_pid)
+        assert wait_dead(proc.pid, wall_clock_bound(5))
+        assert wait_dead(child_pid, wall_clock_bound(5))
     finally:
         kill_tree(proc.pid)
-        assert wait_dead(proc.pid)
+        assert wait_dead(proc.pid, wall_clock_bound(5))
         if child_pid is not None:
-            assert wait_dead(child_pid)
+            assert wait_dead(child_pid, wall_clock_bound(5))
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX")
-def test_posix_timeout_kills_child_processes(work: Path, logs: Path, tmp_path: Path) -> None:
+def test_posix_timeout_kills_child_processes(
+    work: Path, logs: Path, tmp_path: Path, wall_clock_bound: Callable[[float], float]
+) -> None:
     pid_file = tmp_path / "child.pid"
     pids: list[int] = []
     child_pid: int | None = None
@@ -1079,28 +1254,30 @@ def test_posix_timeout_kills_child_processes(work: Path, logs: Path, tmp_path: P
             timeout_s=5,
             on_start=pids.append,
         )
-        child_pid = wait_pid_file(pid_file)
+        child_pid = wait_pid_file(pid_file, wall_clock_bound(30))
         assert child_pid is not None
         assert result.timed_out is True
         assert result.survived is False
-        assert wait_dead(child_pid)
+        assert wait_dead(child_pid, wall_clock_bound(5))
     finally:
         if pids:
             kill_tree(pids[0])
-            assert wait_dead(pids[0])
+            assert wait_dead(pids[0], wall_clock_bound(5))
         if child_pid is not None:
-            assert wait_dead(child_pid)
+            assert wait_dead(child_pid, wall_clock_bound(5))
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX")
-def test_posix_cancel_kills_child_processes(work: Path, logs: Path, tmp_path: Path) -> None:
+def test_posix_cancel_kills_child_processes(
+    work: Path, logs: Path, tmp_path: Path, wall_clock_bound: Callable[[float], float]
+) -> None:
     pid_file = tmp_path / "child.pid"
     cancel = threading.Event()
     pids: list[int] = []
     child_pids: list[int] = []
 
     def cancel_when_child_started() -> None:
-        child_pid = wait_pid_file(pid_file, cancel)
+        child_pid = wait_pid_file(pid_file, wall_clock_bound(30), cancel)
         if child_pid is not None:
             child_pids.append(child_pid)
             cancel.set()
@@ -1118,20 +1295,22 @@ def test_posix_cancel_kills_child_processes(work: Path, logs: Path, tmp_path: Pa
         assert result.cancelled is True
         assert result.survived is False
         assert child_pids
-        assert wait_dead(child_pids[0])
+        assert wait_dead(child_pids[0], wall_clock_bound(5))
     finally:
         cancel.set()
         helper.join(30)
         if pids:
             kill_tree(pids[0])
-            assert wait_dead(pids[0])
+            assert wait_dead(pids[0], wall_clock_bound(5))
         if child_pids:
-            assert wait_dead(child_pids[0])
+            assert wait_dead(child_pids[0], wall_clock_bound(5))
         assert not helper.is_alive()
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX")
-def test_posix_harness_runs_in_own_group(work: Path, logs: Path) -> None:
+def test_posix_harness_runs_in_own_group(
+    work: Path, logs: Path, wall_clock_bound: Callable[[float], float]
+) -> None:
     pids: list[int] = []
     inv = Invocation((sys.executable, "-c", "import os; print(os.getpgid(0))"))
     try:
@@ -1141,11 +1320,11 @@ def test_posix_harness_runs_in_own_group(work: Path, logs: Path) -> None:
     finally:
         if pids:
             kill_tree(pids[0])
-            assert wait_dead(pids[0])
+            assert wait_dead(pids[0], wall_clock_bound(5))
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX")
-def test_posix_kill_tree_of_dead_pid_is_quiet() -> None:
+def test_posix_kill_tree_of_dead_pid_is_quiet(wall_clock_bound: Callable[[float], float]) -> None:
     proc = subprocess.Popen(
         [sys.executable, "-c", "pass"],
         stdin=subprocess.DEVNULL,
@@ -1154,15 +1333,17 @@ def test_posix_kill_tree_of_dead_pid_is_quiet() -> None:
         start_new_session=True,
     )
     try:
-        proc.wait(timeout=30)
+        proc.wait(timeout=wall_clock_bound(30))
         kill_tree(proc.pid)
     finally:
         kill_tree(proc.pid)
-        assert wait_dead(proc.pid)
+        assert wait_dead(proc.pid, wall_clock_bound(5))
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX")
-def test_posix_cwd_with_space_and_cyrillic(logs: Path, tmp_path: Path) -> None:
+def test_posix_cwd_with_space_and_cyrillic(
+    logs: Path, tmp_path: Path, wall_clock_bound: Callable[[float], float]
+) -> None:
     work = tmp_path / "каталог с пробелом"  # non-ascii on purpose
     work.mkdir()
     marker = work / "метка.txt"  # non-ascii on purpose
@@ -1174,7 +1355,7 @@ def test_posix_cwd_with_space_and_cyrillic(logs: Path, tmp_path: Path) -> None:
     finally:
         if pids:
             kill_tree(pids[0])
-            assert wait_dead(pids[0])
+            assert wait_dead(pids[0], wall_clock_bound(5))
 
 
 def test_posix_kill_tree_signals_group_not_pid(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1224,14 +1405,17 @@ def test_taskkill_wait_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.skipif(sys.platform != "win32", reason="job objects are Windows-specific")
 def test_windows_orphaned_grandchild_is_stopped_on_cancel(
-    work: Path, logs: Path, tmp_path: Path
+    work: Path,
+    logs: Path,
+    tmp_path: Path,
+    wall_clock_bound: Callable[[float], float],
 ) -> None:
     pid_file = tmp_path / "grandchild.pid"
     cancel = threading.Event()
     grandchild: list[int] = []
 
     def cancel_when_grandchild_started() -> None:
-        pid = wait_pid_file(pid_file, cancel)
+        pid = wait_pid_file(pid_file, wall_clock_bound(30), cancel)
         if pid is not None:
             grandchild.append(pid)
             cancel.set()
@@ -1244,7 +1428,7 @@ def test_windows_orphaned_grandchild_is_stopped_on_cancel(
         )
         assert result.cancelled is True
         assert result.survived is False
-        assert grandchild and wait_dead(grandchild[0], 10)
+        assert grandchild and wait_dead(grandchild[0], wall_clock_bound(10))
     finally:
         cancel.set()
         helper.join(30)
@@ -1253,12 +1437,15 @@ def test_windows_orphaned_grandchild_is_stopped_on_cancel(
         if grandchild:
             if pid_alive(grandchild[0]):
                 kill_tree(grandchild[0])
-            assert wait_dead(grandchild[0])
+            assert wait_dead(grandchild[0], wall_clock_bound(5))
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="job objects are Windows-specific")
 def test_windows_grandchild_does_not_outlive_the_harness(
-    work: Path, logs: Path, tmp_path: Path
+    work: Path,
+    logs: Path,
+    tmp_path: Path,
+    wall_clock_bound: Callable[[float], float],
 ) -> None:
     pid_file = tmp_path / "grandchild.pid"
     grandchild: list[int] = []
@@ -1267,14 +1454,14 @@ def test_windows_grandchild_does_not_outlive_the_harness(
         assert result.exit_code == 0 and not result.timed_out and not result.cancelled
         assert result.survived is False
         grandchild.append(int(pid_file.read_text(encoding="utf-8")))
-        assert wait_dead(grandchild[0], 10)
+        assert wait_dead(grandchild[0], wall_clock_bound(10))
     finally:
         if not grandchild and pid_file.exists():
             grandchild.append(int(pid_file.read_text(encoding="utf-8")))
         if grandchild:
             if pid_alive(grandchild[0]):
                 kill_tree(grandchild[0])
-            assert wait_dead(grandchild[0])
+            assert wait_dead(grandchild[0], wall_clock_bound(5))
 
 
 class FakeJob:
@@ -1351,7 +1538,10 @@ def test_windows_job_is_assigned_before_the_process_runs(
 
 
 def test_job_stops_the_tree_on_timeout(
-    work: Path, logs: Path, monkeypatch: pytest.MonkeyPatch
+    work: Path,
+    logs: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    wall_clock_bound: Callable[[float], float],
 ) -> None:
     job = with_job(monkeypatch)
     pids: list[int] = []
@@ -1361,11 +1551,14 @@ def test_job_stops_the_tree_on_timeout(
     assert job.assigned == pids
     assert job.terminated >= 1
     assert job.closed is True
-    assert wait_dead(pids[0])
+    assert wait_dead(pids[0], wall_clock_bound(5))
 
 
 def test_job_stops_the_tree_on_cancel(
-    work: Path, logs: Path, monkeypatch: pytest.MonkeyPatch
+    work: Path,
+    logs: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    wall_clock_bound: Callable[[float], float],
 ) -> None:
     job = with_job(monkeypatch)
     cancel = threading.Event()
@@ -1379,7 +1572,7 @@ def test_job_stops_the_tree_on_cancel(
     assert result.cancelled and not result.timed_out
     assert result.survived is False
     assert job.terminated >= 1 and job.closed is True
-    assert wait_dead(pids[0])
+    assert wait_dead(pids[0], wall_clock_bound(5))
 
 
 def test_job_is_terminated_after_the_harness_exits(
@@ -1403,14 +1596,19 @@ def test_leftover_process_in_the_job_is_a_survivor(
 
 
 def test_job_assign_failure_falls_back_to_the_tree_kill(
-    work: Path, logs: Path, monkeypatch: pytest.MonkeyPatch
+    work: Path,
+    logs: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    wall_clock_bound: Callable[[float], float],
 ) -> None:
     job = with_job(monkeypatch, assign=False)
     pids: list[int] = []
     result = run(harness("sleep", "120"), work, logs, timeout_s=1, on_start=pids.append)
     assert result.timed_out and result.survived is False
     assert job.terminated == 0 and job.closed is True
-    assert wait_dead(pids[0])  # the taskkill fallback still stopped the process
+    assert wait_dead(
+        pids[0], wall_clock_bound(5)
+    )  # the taskkill fallback still stopped the process
 
 
 def test_job_is_closed_when_the_launch_fails(
@@ -1424,7 +1622,10 @@ def test_job_is_closed_when_the_launch_fails(
 
 
 def test_job_is_closed_after_a_runner_failure(
-    work: Path, logs: Path, monkeypatch: pytest.MonkeyPatch
+    work: Path,
+    logs: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    wall_clock_bound: Callable[[float], float],
 ) -> None:
     job = with_job(monkeypatch)
 
@@ -1438,11 +1639,11 @@ def test_job_is_closed_after_a_runner_failure(
         with pytest.raises(RuntimeError, match="reader thread not started"):
             run(silent, work, logs, on_start=pids.append)
         assert job.closed is True
-        assert pids and wait_dead(pids[0])
+        assert pids and wait_dead(pids[0], wall_clock_bound(5))
     finally:
         if pids:
             kill_tree(pids[0])
-            assert wait_dead(pids[0])
+            assert wait_dead(pids[0], wall_clock_bound(5))
 
 
 def test_job_survivor_check_reads_the_job(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1482,10 +1683,10 @@ def test_process_started_of_own_process() -> None:
     assert abs(first - second) <= runner_module.PROC_START_TOLERANCE_S
 
 
-def test_process_started_of_missing_pid_is_none() -> None:
+def test_process_started_of_missing_pid_is_none(wall_clock_bound: Callable[[float], float]) -> None:
     child = subprocess.Popen([sys.executable, "-c", "pass"])
-    child.wait(30)
-    assert wait_dead(child.pid)
+    child.wait(wall_clock_bound(30))
+    assert wait_dead(child.pid, wall_clock_bound(5))
     # process has exited, but the Popen handle is still open (on Windows the PID then looks "open")
     assert runner_module.process_started(child.pid) is None
     assert runner_module.process_started(2**22 + 12345) is None

@@ -13,6 +13,7 @@ from typer.testing import CliRunner
 from agent_router import cli, cli_common, cli_jobs
 from agent_router.client import GatewayError, GatewayUnavailable
 from agent_router.clock import format_local
+from helpers import requires_git
 
 _RUN_PROMPT = "сделай задачу"  # non-ascii on purpose
 _STDIN_PROMPT = "текст из stdin\n"  # non-ascii on purpose
@@ -535,6 +536,18 @@ def test_unprocessable_request_returns_six(runner: CliRunner, gateway: FakeGatew
 
     assert result.exit_code == 6
     assert "empty prompt" in result.stderr
+
+
+@requires_git
+def test_run_timeout_bounds(runner, monkeypatch, home, submit_gateway, timeout_boundary):
+    timeout, accepted = timeout_boundary
+    monkeypatch.setattr(cli_common, "make_client", lambda *_: submit_gateway)
+    result = runner.invoke(
+        cli.app, ["run", "--cwd", str(home), "--timeout", str(timeout), "--no-wait", "job"]
+    )
+    assert result.exit_code == (0 if accepted else 6), result.output
+    if not accepted:
+        assert "timeout_s out of range 30..14400" in result.stderr
 
 
 def test_run_sends_options_and_absolute_cwd(

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
@@ -9,8 +10,11 @@ from fastapi.testclient import TestClient
 
 from agent_router.api import create_app
 from agent_router.auth import ensure_tokens
+from agent_router.client import GatewayClient
 from agent_router.clock import FakeClock
 from agent_router.events import EventBus
+from agent_router.jobstore import open_jobstore
+from agent_router.service import build_dispatcher
 from helpers import BASE_URL, JOBSTORE_FACTORIES, STORE_FACTORIES, full_config_text, write_config
 
 
@@ -59,6 +63,23 @@ def app(config, store, clock, tokens, home, bus):
 def client(app):
     with TestClient(app, base_url=BASE_URL) as instance:
         yield instance
+
+
+@pytest.fixture
+def submit_gateway(config, store, clock, tokens, home, bus):
+    config = replace(config, tasks=replace(config.tasks, allowed_roots=(home.resolve(),)))
+    jobs = open_jobstore(config.storage, home, store)
+    dispatcher = build_dispatcher(config, store, jobs, bus, clock, home, UTC)
+    app = create_app(
+        config, store, clock, tokens, home=home, bus=bus, dispatcher=dispatcher, background=False
+    )
+    with TestClient(app, base_url=BASE_URL) as client:
+        yield GatewayClient(BASE_URL, tokens.client, client=client)
+
+
+@pytest.fixture(params=[(29, False), (30, True), (14400, True), (14401, False)])
+def timeout_boundary(request):
+    return request.param
 
 
 @pytest.fixture(params=sorted(JOBSTORE_FACTORIES))
