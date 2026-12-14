@@ -231,6 +231,13 @@ def _shown_name(name: str) -> str:
     return name.encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace")
 
 
+def git_dir(cwd: Path) -> Path:
+    """Resolve the real git directory, which for a linked worktree lies in the main repository."""
+    return Path(
+        _git(cwd, "rev-parse", "--absolute-git-dir", errors="surrogateescape").rstrip("\r\n")
+    )
+
+
 def repo_root(cwd: Path) -> Path | None:
     """Working tree root; None only when "outside git" is certain, a git failure raises
     WorktreeError."""

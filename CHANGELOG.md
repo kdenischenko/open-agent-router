@@ -20,12 +20,27 @@ All notable changes are documented here. The format follows
   the dispatcher, `doctor` and `init` use them for a harness that needs more than
   `<exe> --version`.
 - Caller `zcode` in `[callers]` and the delegation skill in `integrations/zcode/`.
+- Opt-in `sandbox_write_roots` on Codex routes lets write jobs access the job's git directory
+  and system temp directory.
+
+### Changed
+
+- Per-job and route timeouts now accept 30 to 14400 seconds inclusive.
 
 ### Fixed
 
+- Configuration loading rejects unknown SQLite, JSONL and webhook options and suggests close
+  matches. The reserved keys `api`, `proxy` and `upstream` have an error message of their own.
+  A configuration that lists them under these built-ins no longer loads. The keys had no
+  effect, so removing them changes nothing.
+- Gateway startup and Uvicorn output now go to a size-rotated `serve.log` alongside console output.
+- MCP compact job results list at most 20 changed files, with the full count in
+  `changed_files_total`.
+- MCP `wait_job` uses separate worker capacity so concurrent waits leave other tools and API routes responsive.
 - MCP `submit_job` and `advice` identify known harnesses from `clientInfo`, so a conflicting
   `caller` argument no longer records or routes a Kimi Code job as another caller. Stateful
   HTTP sessions retain that identity after the legacy MCP initialize handshake.
+- MCP `wait_job` defaults to 50 seconds so clients with a 60-second limit can receive the result.
 
 ## [0.6.0] - 2026-12-09
 

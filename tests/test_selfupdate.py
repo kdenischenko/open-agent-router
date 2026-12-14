@@ -98,6 +98,16 @@ def test_windows_script_installs_after_exit_and_relaunches() -> None:
     assert script.index("tool install") < script.index("'serve'")
 
 
+def test_windows_script_appends_install_output_only(tmp_path) -> None:
+    update = selfupdate.Update("0.5.0", "0.6.0", "uv", BIN_DIR)
+    path = tmp_path / "gateway's home" / "serve.log"
+    script = selfupdate.windows_script(update, 42, ["serve"], path)
+    target = str(path).replace("'", "''")
+    assert f"2>&1 | ForEach-Object {{ Add-Content -LiteralPath '{target}'" in script
+    assert "Write-Output $_ }" in script
+    assert "Add-Content" not in script.split(selfupdate.SKIP_ENV)[-1]
+
+
 def test_windows_script_without_relaunch_only_installs() -> None:
     update = selfupdate.Update("0.5.0", "0.6.0", "uv", Path("bin"))
     script = selfupdate.windows_script(update, 42, None)
@@ -146,8 +156,12 @@ def _stub(monkeypatch, calls, update=None, check_error=None, apply_error=None) -
             raise selfupdate.UpdateError(check_error)
         return update
 
-    def apply(found, relaunch):
+    def apply(found, relaunch, *, log_path=None):
         calls["applied"].append(relaunch)
+        if relaunch is not None:
+            assert log_path.name == "serve.log"
+        else:
+            assert log_path is None
         if apply_error:
             raise selfupdate.UpdateError(apply_error)
 

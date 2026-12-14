@@ -15,7 +15,7 @@ The server exposes exactly these 9 tools:
 | Tool | Purpose |
 |---|---|
 | `submit_job` | Submit a job: prompt, working directory, mode, tier, kind, shadow task profile, caller, route, excluded pools, timeout, the reviewed job and an idempotency key |
-| `wait_job` | Wait up to 100 seconds for a job and return a compact result; `verbose=true` returns the full job record |
+| `wait_job` | Wait for a job for 50 seconds by default, capped at 100 seconds, and return a compact result; `verbose=true` returns the full job record |
 | `job_result` | Get a compact job result without waiting; `verbose=true` returns the full job record |
 | `job_progress` | Get live progress of a job: status and, while an attempt runs, its route, elapsed time, last sign of life, time left before the idle and hard-cap limits, and the end of the output |
 | `list_jobs` | List compact jobs: `id`, `status`, `route`, `mode`, `caller`, `created_at`, `finished_at` and `error_code`, optionally filtered by status, with a limit; `verbose=true` returns full job records |
@@ -24,17 +24,24 @@ The server exposes exactly these 9 tools:
 | `advice` | Ask which route a tier, mode or caller would take, optionally excluding pools or preferring routes |
 | `status` | Gateway snapshot: pool limits, spend and blocks (job state is in `list_jobs`) |
 
+Concurrent `wait_job` calls use dedicated worker slots. On first use in each event loop,
+the wait pool takes its capacity from the general worker pool (40 slots with AnyIO's
+defaults). Additional waits queue in arrival order, and their gateway timeout starts
+when a slot becomes available. Other tools and API routes use the general worker pool.
+
 ## Compact job results
 
 By default, `wait_job` and `job_result` return only `id`, `status`, `route`, `text`,
-`changed_files` and `error`; the full `log_tail` and other diagnostic fields are left out. For a
-job whose status is `failed`, the compact result also includes the last 20 lines of `log_tail`.
+`changed_files`, `changed_files_total` and `error`. The `changed_files` list contains at most
+the first 20 entries, and `changed_files_total` gives the full count. Both fields are `null`
+when the job has no changed-file list. For a job whose status is `failed`, the compact result
+also includes the last 20 lines of `log_tail`.
 A compact `wait_job` that returns while the job is still `running` also includes a short
 `progress` summary of the running attempt: route, elapsed seconds, last sign of life and the
 last output line; `job_progress` returns the full live progress including the output tail.
 
 Pass `verbose=true` to either tool to return the complete gateway job record, including the
-full `log_tail`, attempts and timestamps.
+full `changed_files` list, `log_tail`, attempts and timestamps.
 
 ## Job modes and tiers
 

@@ -19,6 +19,8 @@ TIERS: tuple[Tier, ...] = ("cheap", "standard", "strong")
 Mode = Literal["read", "write"]
 SpendSource = Literal["counter", "journal", "proxy"]
 RouteKind = Literal["harness", "api"]
+TIMEOUT_MIN_S = 30
+TIMEOUT_MAX_S = 14400
 
 
 def model_key(route_model: str) -> str:
@@ -145,6 +147,7 @@ class Route:
     priority: int | None = None
     weight: float | None = None
     spend: SpendSource | None = None
+    sandbox_write_roots: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "tiers", frozenset(self.tiers))
@@ -162,7 +165,7 @@ class TaskSettings:
     max_parallel: int = 3
     max_queued: int = 200
     max_attempts: int = 3
-    default_timeout_s: int = 14400
+    default_timeout_s: int = TIMEOUT_MAX_S
     idle_timeout_s: int = 600
     approval_timeout_s: int = 600
     limit_backoff_s: int = 1800
@@ -327,6 +330,10 @@ class UpstreamSettings:
         object.__setattr__(self, "pass_headers", tuple(self.pass_headers))
 
 
+DEFAULT_LOG_MAX_BYTES = 5 * 1024 * 1024
+DEFAULT_LOG_BACKUP_COUNT = 3
+
+
 @dataclass(frozen=True)
 class Config:
     pools: tuple[Pool, ...]
@@ -346,6 +353,8 @@ class Config:
     panel_session_days: int = 30
     mcp_http: bool = True
     auto_update: bool = False
+    log_max_bytes: int = DEFAULT_LOG_MAX_BYTES
+    log_backup_count: int = DEFAULT_LOG_BACKUP_COUNT
     usage: UsageSettings = field(default_factory=UsageSettings)
     health: HealthSettings = field(default_factory=HealthSettings)
     optimizer: OptimizerSettings = field(default_factory=OptimizerSettings)

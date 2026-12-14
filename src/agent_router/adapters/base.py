@@ -75,7 +75,14 @@ class Adapter(Protocol):
     reports_progress: bool  # whether stdout/stderr show progress while the job runs
 
     def build(
-        self, text: str, mode: Mode, model: str, exe: ResolvedExecutable, prompt_file: Path
+        self,
+        text: str,
+        mode: Mode,
+        model: str,
+        exe: ResolvedExecutable,
+        prompt_file: Path,
+        *,
+        sandbox_write_roots: tuple[Path, ...] = (),
     ) -> Invocation: ...
 
     def parse(self, stdout: str, stderr: str, exit_code: int | None) -> RunOutcome: ...

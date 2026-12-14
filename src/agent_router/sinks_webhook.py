@@ -13,6 +13,7 @@ from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from agent_router.config import ConfigError
+from agent_router.config_values import builtin_option_errors
 from agent_router.events import Event
 
 logger = logging.getLogger(__name__)
@@ -162,10 +163,15 @@ def _http_url(value: Any) -> bool:
     return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
 
 
+WEBHOOK_OPTIONS = frozenset({"url_env", "format", "events", "timeout_s", "base_url"})
+
+
 def open_webhook_sink(options: Mapping[str, Any]) -> WebhookSink:
     prefix = 'sink "webhook":'
     if "url" in options:
         raise ConfigError([f"{prefix} url is not allowed; use url_env"])
+    if errors := builtin_option_errors(options, WEBHOOK_OPTIONS, 'sink "webhook"'):
+        raise ConfigError(errors)
     url_env = options.get("url_env")
     if not isinstance(url_env, str) or not url_env:
         raise ConfigError([f"{prefix} url_env must be a non-empty string"])

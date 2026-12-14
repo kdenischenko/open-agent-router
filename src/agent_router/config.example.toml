@@ -6,6 +6,9 @@ port = 8787
 mcp_http = true
 # before start, serve installs the latest PyPI release over a uv tool install and restarts
 auto_update = false
+# serve.log rotates at 5 MiB; use 0 to disable rotation
+# log_max_bytes = 5242880
+# log_backup_count = 3
 
 # [health]
 # window_h = 24      # hours of classifier votes a health check looks at
@@ -23,8 +26,7 @@ denied_roots = []
 max_parallel = 3
 max_queued = 200
 max_attempts = 3
-# hard cap for a job: a per-job timeout_s or route.timeout_s replaces it
-default_timeout_s = 14400
+# set default_timeout_s here to override the built-in hard cap
 # stop the job when the harness prints nothing for this long; 0 disables the check
 idle_timeout_s = 600
 approval_timeout_s = 600
@@ -257,6 +259,7 @@ enabled = false
 id = "codex/gpt-6.2-sol"
 pool = "chatgpt-plus"
 backend = "codex"
+# sandbox_write_roots = true  # allow write jobs to use the job's git directory and system temp
 model = "gpt-6.2-sol"
 tiers = ["standard"]
 quality = 4

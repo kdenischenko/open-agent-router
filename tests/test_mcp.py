@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
+from threading import Event, Lock
 from typing import Any
 
 import anyio
@@ -20,6 +23,7 @@ from typer.testing import CliRunner
 from agent_router import cli, cli_common, mcp_server
 from agent_router.auth import ensure_tokens
 from agent_router.client import GatewayError, GatewayUnavailable
+from helpers import requires_git
 
 EXPECTED_TOOLS = {
     "submit_job",
@@ -106,6 +110,7 @@ def test_descriptions_keep_human_decisions_with_the_human() -> None:
 def test_mcp_wait_job_description_mentions_cap() -> None:
     tools = {tool.name: tool.description or "" for tool in _tools(FakeGateway())}
 
+    assert "50" in tools["wait_job"]
     assert "100" in tools["wait_job"]
     assert "approval" in tools["wait_job"].lower()
 
@@ -133,6 +138,18 @@ def test_submit_job_parameters_say_what_to_pass() -> None:
             assert "pin route" in description
     assert "review" in submit["review_of"]["description"]
     assert "review" in tools["advice"].input_schema["properties"]["review_of"]["description"]
+
+
+@requires_git
+def test_submit_job_timeout_bounds(home, submit_gateway, timeout_boundary):
+    timeout, accepted = timeout_boundary
+    result = _call(
+        submit_gateway, "submit_job", {"prompt": "job", "cwd": str(home), "timeout_s": timeout}
+    )
+    if accepted:
+        assert _payload(result)["status"] == "queued"
+    else:
+        assert "bad_timeout: timeout_s out of range 30..14400" in _error(result)
 
 
 def test_submit_job_posts_the_job() -> None:
@@ -309,7 +326,138 @@ def test_wait_job_default_timeout() -> None:
 
     _call(gateway, "wait_job", {"job_id": "j_1"})
 
-    assert gateway.calls[0] == ("GET", "/api/v1/jobs/j_1/wait", {"timeout": 100})
+    assert gateway.calls[0] == ("GET", "/api/v1/jobs/j_1/wait", {"timeout": 50})
+
+
+def test_concurrent_wait_jobs_leave_workers_for_other_tools() -> None:
+    wait_count = 45
+    wait_timeout = 6
+    response_bound = 3
+    release_waits = Event()
+    lock = Lock()
+
+    async def main() -> tuple[dict[str, float], int]:
+        waits_started = anyio.Event()
+        waits_finished = anyio.Event()
+        general_capacity = anyio.to_thread.current_default_thread_limiter().total_tokens
+        entered = 0
+        finished = 0
+        timings: dict[str, float] = {}
+
+        class WaitingGateway(FakeGateway):
+            def get(self, path: str, **params: Any) -> dict:
+                nonlocal entered
+                if path == "/api/v1/jobs/j_1/wait":
+                    with lock:
+                        entered += 1
+                        ready = entered == general_capacity
+                    if ready:
+                        anyio.from_thread.run_sync(waits_started.set)
+                    release_waits.wait(60)
+                if path == "/api/v1/jobs":
+                    return {"jobs": [JOB]}
+                if path == "/api/v1/health":
+                    return {"status": "ok", "checks": []}
+                return super().get(path, **params)
+
+        server = mcp_server.build_server(WaitingGateway())
+
+        async def wait() -> None:
+            nonlocal finished
+            async with Client(server) as client:
+                result = await client.call_tool(
+                    "wait_job", {"job_id": "j_1", "timeout_s": wait_timeout}
+                )
+                assert _payload(result)["status"] == "running"
+            finished += 1
+            if finished == wait_count:
+                waits_finished.set()
+
+        async def probe(name: str, arguments: dict[str, Any]) -> None:
+            try:
+                with anyio.fail_after(response_bound):
+                    async with Client(server) as client:
+                        started = time.perf_counter()
+                        _payload(await client.call_tool(name, arguments))
+                        timings[name] = time.perf_counter() - started
+            except TimeoutError:
+                raise AssertionError(f"{name} did not answer within {response_bound} s") from None
+
+        async with anyio.create_task_group() as waits:
+            for _ in range(wait_count):
+                waits.start_soon(wait)
+            try:
+                with anyio.fail_after(15):
+                    await waits_started.wait()
+                async with anyio.create_task_group() as probes:
+                    probes.start_soon(probe, "submit_job", {"prompt": "p", "cwd": "C:/work"})
+                    probes.start_soon(probe, "status", {})
+                    probes.start_soon(probe, "list_jobs", {})
+                still_waiting = wait_count - finished
+                release_waits.set()
+                with anyio.fail_after(15):
+                    await waits_finished.wait()
+            finally:
+                release_waits.set()
+                waits.cancel_scope.cancel()
+        return timings, still_waiting
+
+    timings, still_waiting = anyio.run(main)
+    assert max(timings.values()) < response_bound, timings
+    assert still_waiting == wait_count
+
+
+def test_wait_job_pool_matches_general_worker_capacity() -> None:
+    capacity = 2
+    wait_count = 3
+    release_waits = Event()
+    lock = Lock()
+    active = peak = finished = 0
+
+    class WaitingGateway(FakeGateway):
+        def get(self, path: str, **params: Any) -> dict:
+            nonlocal active, peak
+            assert path == "/api/v1/jobs/j_1/wait"
+            with lock:
+                active += 1
+                peak = max(peak, active)
+            try:
+                assert release_waits.wait(60), "waits were not released"
+                return super().get(path, **params)
+            finally:
+                with lock:
+                    active -= 1
+
+    async def main() -> None:
+        anyio.to_thread.current_default_thread_limiter().total_tokens = capacity
+        server = mcp_server.build_server(WaitingGateway())
+
+        async def wait() -> None:
+            nonlocal finished
+            async with Client(server) as client:
+                result = await client.call_tool("wait_job", {"job_id": "j_1", "verbose": True})
+                assert _payload(result) == JOB
+            finished += 1
+
+        async with anyio.create_task_group() as waits:
+            for _ in range(wait_count):
+                waits.start_soon(wait)
+            try:
+                # Hold the gateway calls until every wait is either inside or queued.
+                with anyio.fail_after(15):
+                    while True:
+                        limiter = mcp_server._wait_limiter.get()
+                        queued = limiter.statistics().tasks_waiting if limiter else 0
+                        with lock:
+                            if active + queued == wait_count:
+                                break
+                        await anyio.sleep(0)
+            finally:
+                release_waits.set()
+
+    anyio.run(main)
+    assert finished == wait_count
+    assert peak <= capacity, f"{peak} concurrent gateway waits exceeded capacity {capacity}"
 
 
 def test_wait_job_rejects_a_negative_timeout_without_a_request() -> None:
@@ -396,8 +544,33 @@ def test_job_tools_return_compact_results_by_default(name: str) -> None:
         "route": "opencode-cli/glm-5.3",
         "text": "A long result",
         "changed_files": ["src/example.py"],
+        "changed_files_total": 1,
         "error": None,
     }
+
+
+@pytest.mark.parametrize("name", ["wait_job", "job_result"])
+@pytest.mark.parametrize(("total", "as_tuple"), [(20, False), (25, False), (25, True)])
+def test_job_tools_cap_compact_changed_files(name: str, total: int, as_tuple: bool) -> None:
+    gateway = FakeGateway()
+    changed_files = [f"src/file_{index}.py" for index in range(total)]
+    gateway.answer = {
+        **_job_answer(),
+        "changed_files": tuple(changed_files) if as_tuple else changed_files,
+    }
+
+    if as_tuple:
+        # JSON serialization turns tuples into arrays, so check the tool's return value.
+        tool = mcp_server.build_server(gateway)._tool_manager.get_tool(name)
+        assert tool is not None
+        payload = tool.fn(job_id="j_1")
+        if inspect.isawaitable(payload):  # wait_job is an async tool
+            payload = anyio.run(lambda: payload)
+    else:
+        payload = _payload(_call(gateway, name, {"job_id": "j_1"}))
+
+    assert payload["changed_files"] == changed_files[:20]
+    assert payload["changed_files_total"] == total
 
 
 @pytest.mark.parametrize("name", ["wait_job", "job_result"])
@@ -415,6 +588,8 @@ def test_job_tools_return_the_last_20_log_lines_for_failed_jobs(name: str) -> No
     payload = _payload(_call(gateway, name, {"job_id": "j_1"}))
 
     assert payload["log_tail"] == "\n".join(f"line {line}" for line in range(10, 30))
+    assert payload["changed_files"] is None
+    assert payload["changed_files_total"] is None
     assert payload["error"] == {"code": "executor_failed", "message": "executor exited"}
     assert "attempts" not in payload
 
@@ -422,13 +597,14 @@ def test_job_tools_return_the_last_20_log_lines_for_failed_jobs(name: str) -> No
 @pytest.mark.parametrize("name", ["wait_job", "job_result"])
 def test_job_tools_verbose_returns_full_results(name: str) -> None:
     gateway = FakeGateway()
-    gateway.answer = _job_answer()
+    answer = {**_job_answer(), "changed_files": [f"src/file_{index}.py" for index in range(25)]}
+    gateway.answer = answer
     tools = {tool.name: tool for tool in _tools(gateway)}
 
     assert "verbose" in tools[name].input_schema["properties"]
     payload = _payload(_call(gateway, name, {"job_id": "j_1", "verbose": True}))
 
-    assert payload == _job_answer()
+    assert payload == answer
 
 
 def _list_answer() -> dict[str, Any]:
