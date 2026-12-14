@@ -574,8 +574,9 @@ correct its name before reloading the configuration.
 
 The `backend` and `type` keys select the implementation. The gateway validates and consumes
 `storage.retention_days` for every backend. Third-party storage and sinks receive the
-remaining options without checking their names. The reserved keys `api`,
-`proxy` and `upstream` are accepted in both sections and have no effect on the built-ins.
+remaining options without checking their names. The keys `api`, `proxy` and `upstream` are
+reserved for the model-request path. The built-ins report each of these keys as reserved and
+not implemented, and a configuration that lists them under a built-in does not load.
 
 The published event types: `job.<status>` for each job status, `attempt.exited`, `job.rated`,
 `classifier.voted`, `pool.blocked`, `pool.unblocked`, `spend.recorded`, `observation.added`,

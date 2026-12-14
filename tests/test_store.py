@@ -317,6 +317,13 @@ def test_open_store_sqlite_rejects_unknown_option(tmp_path):
     ]
 
 
+def test_open_store_sqlite_rejects_reserved_option(tmp_path):
+    settings = StorageSettings(options={"api": {}})
+    with pytest.raises(ConfigError) as caught:
+        open_store(settings, tmp_path)
+    assert caught.value.messages == ['storage: key "api" is reserved and not implemented']
+
+
 def test_open_store_unknown_backend(tmp_path):
     with pytest.raises(ConfigError) as caught:
         open_store(StorageSettings(backend="no-such-backend"), tmp_path)

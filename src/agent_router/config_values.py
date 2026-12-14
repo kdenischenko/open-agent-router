@@ -15,7 +15,10 @@ _RESERVED_OPTIONS = frozenset({"api", "proxy", "upstream"})
 def builtin_option_errors(keys: Iterable[str], allowed: frozenset[str], label: str) -> list[str]:
     errors = []
     for key in keys:
-        if key in allowed or key in _RESERVED_OPTIONS:
+        if key in allowed:
+            continue
+        if key in _RESERVED_OPTIONS:
+            errors.append(f'{label}: key "{key}" is reserved and not implemented')
             continue
         message = f'{label}: unknown key "{key}"'
         if matches := get_close_matches(key, allowed, n=1):

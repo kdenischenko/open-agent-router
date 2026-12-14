@@ -317,6 +317,13 @@ def test_open_sink_jsonl_rejects_unknown_option(tmp_path: Path) -> None:
     ]
 
 
+def test_open_sink_jsonl_rejects_reserved_option(tmp_path: Path) -> None:
+    settings = SinkSettings(type="jsonl", options={"path": "events.jsonl", "proxy": {}})
+    with pytest.raises(ConfigError) as caught:
+        open_sink(settings, tmp_path)
+    assert caught.value.messages == ['sink "jsonl": key "proxy" is reserved and not implemented']
+
+
 @pytest.mark.parametrize(
     ("options", "message"),
     [
@@ -327,6 +334,10 @@ def test_open_sink_jsonl_rejects_unknown_option(tmp_path: Path) -> None:
         (
             {"url": "https://example.com"},
             'sink "webhook": url is not allowed; use url_env',
+        ),
+        (
+            {"url_env": "TEST_WEBHOOK_URL", "upstream": {}},
+            'sink "webhook": key "upstream" is reserved and not implemented',
         ),
     ],
 )

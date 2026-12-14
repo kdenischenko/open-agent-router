@@ -359,31 +359,31 @@ def test_sink_invalid_type_reports_only_selector_error(tmp_path, config_module, 
     assert caught.value.messages == ["sinks[0].type: a non-empty string is required"]
 
 
-def test_builtin_options_accept_supported_and_reserved_keys(tmp_path, config_module):
-    reserved = "api = {}\nproxy = {}\nupstream = {}\n"
-    config = load_text(
-        tmp_path,
-        config_module,
-        VALID_CONFIG
-        + "\n[storage]\nretention_days = 30\n"
-        + reserved
-        + '\n[[sinks]]\ntype = "jsonl"\npath = "events.jsonl"\nmax_bytes = 123\n'
-        + reserved
-        + """
-[[sinks]]
-type = "webhook"
-url_env = "TEST_WEBHOOK_URL"
-format = "text"
-events = ["job.done"]
-timeout_s = 2.5
-base_url = "https://example.com"
-"""
-        + reserved,
-    )
-    assert config.storage.retention_days == 30
-    assert config.storage.options == {"api": {}, "proxy": {}, "upstream": {}}
-    for sink in config.sinks:
-        assert {"api", "proxy", "upstream"} <= sink.options.keys()
+def test_builtin_options_reject_reserved_keys(tmp_path, config_module):
+    reserved = "upstream = {}\napi = {}\nproxy = {}\n"
+    with pytest.raises(config_module.ConfigError) as caught:
+        load_text(
+            tmp_path,
+            config_module,
+            VALID_CONFIG
+            + "\n[storage]\nretention_days = 30\n"
+            + reserved
+            + '\n[[sinks]]\ntype = "jsonl"\npath = "events.jsonl"\n'
+            + reserved
+            + '\n[[sinks]]\ntype = "webhook"\nurl_env = "TEST_WEBHOOK_URL"\n'
+            + reserved,
+        )
+    assert caught.value.messages == [
+        'storage: key "upstream" is reserved and not implemented',
+        'storage: key "api" is reserved and not implemented',
+        'storage: key "proxy" is reserved and not implemented',
+        'sinks[0]: key "upstream" is reserved and not implemented',
+        'sinks[0]: key "api" is reserved and not implemented',
+        'sinks[0]: key "proxy" is reserved and not implemented',
+        'sinks[1]: key "upstream" is reserved and not implemented',
+        'sinks[1]: key "api" is reserved and not implemented',
+        'sinks[1]: key "proxy" is reserved and not implemented',
+    ]
 
 
 def test_plugin_options_reach_factories(tmp_path, config_module, monkeypatch):
