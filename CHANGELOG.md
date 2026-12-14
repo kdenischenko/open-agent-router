@@ -6,6 +6,8 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-14
+
 ### Added
 
 - Usage source `zai-coding-plan`: the 5-hour and weekly limits of a Z.AI GLM Coding Plan
@@ -362,7 +364,8 @@ Alpha for Windows.
 - Experimental Linux and macOS support; Windows-only autostart.
 - Troubleshooting guide for common gateway, harness, limit and approval failures.
 
-[Unreleased]: https://github.com/kdenischenko/open-agent-router/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/kdenischenko/open-agent-router/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/kdenischenko/open-agent-router/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/kdenischenko/open-agent-router/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/kdenischenko/open-agent-router/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/kdenischenko/open-agent-router/compare/v0.3.0...v0.4.0
