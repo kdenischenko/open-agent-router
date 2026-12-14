@@ -158,7 +158,14 @@ class ZCodeAdapter:
         return self._home if self._home is not None else home_dir() / "zcode-home"
 
     def build(
-        self, text: str, mode: Mode, model: str, exe: ResolvedExecutable, prompt_file: Path
+        self,
+        text: str,
+        mode: Mode,
+        model: str,
+        exe: ResolvedExecutable,
+        prompt_file: Path,
+        *,
+        sandbox_write_roots: tuple[Path, ...] = (),
     ) -> Invocation:
         root = Path(executable(exe))
         selection = parse_model(model)

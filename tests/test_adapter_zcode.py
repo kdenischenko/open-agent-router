@@ -202,6 +202,23 @@ def test_build_without_executable_fails(tmp_path: Path) -> None:
         )
 
 
+def test_build_ignores_sandbox_write_roots(tmp_path: Path) -> None:
+    # the dispatcher passes the option to every adapter; ZCode has no sandbox to open
+    adapter = ZCodeAdapter(tmp_path)
+    with_roots = adapter.build(
+        "TEXT",
+        "write",
+        "GLM-5.4$high",
+        EXE,
+        tmp_path / "prompt.md",
+        sandbox_write_roots=(tmp_path,),
+    )
+
+    plain = adapter.build("TEXT", "write", "GLM-5.4$high", EXE, tmp_path / "prompt.md")
+    assert with_roots.argv == plain.argv
+    assert with_roots.env == plain.env
+
+
 def test_profile_lives_under_the_gateway_home(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

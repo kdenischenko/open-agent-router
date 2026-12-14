@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import shutil
 from datetime import UTC, datetime
@@ -218,6 +219,15 @@ def test_build_without_executable_fails(name: str) -> None:
         load_harness(name).adapter.build(
             "TEXT", "read", "m", ResolvedExecutable(None, False), PROMPT_FILE
         )
+
+
+@pytest.mark.parametrize("name", ["kimi", "cline", "opencode", "claude", "codex", "zcode"])
+def test_build_takes_the_sandbox_write_roots_the_dispatcher_passes(name: str) -> None:
+    # a write route may enable the option on any harness; an adapter that does not take the
+    # argument fails the job before it starts
+    parameters = inspect.signature(load_harness(name).adapter.build).parameters
+    assert parameters["sandbox_write_roots"].kind is inspect.Parameter.KEYWORD_ONLY
+    assert parameters["sandbox_write_roots"].default == ()
 
 
 @pytest.mark.parametrize(
