@@ -147,6 +147,7 @@ class Route:
     priority: int | None = None
     weight: float | None = None
     spend: SpendSource | None = None
+    sandbox_write_roots: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "tiers", frozenset(self.tiers))

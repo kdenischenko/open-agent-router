@@ -384,6 +384,7 @@ _ROUTE_KEYS = frozenset(
         "weight",
         "spend",
         "timeout_s",
+        "sandbox_write_roots",
         "confirm",
         "enabled",
     }
@@ -486,6 +487,12 @@ def _parse_routes(
                 priority=priority,
                 weight=weight,
                 spend=spend,
+                sandbox_write_roots=_boolean(
+                    raw.get("sandbox_write_roots", False),
+                    f"{label}.sandbox_write_roots",
+                    errors,
+                    False,
+                ),
             )
         )
     return tuple(routes)

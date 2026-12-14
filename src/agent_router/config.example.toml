@@ -231,6 +231,7 @@ enabled = false
 id = "codex/gpt-6.2-sol"
 pool = "chatgpt-plus"
 backend = "codex"
+# sandbox_write_roots = true  # allow write jobs to use the job's git directory and system temp
 model = "gpt-6.2-sol"
 tiers = ["standard"]
 quality = 4

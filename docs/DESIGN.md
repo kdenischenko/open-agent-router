@@ -73,6 +73,9 @@ Flow per dispatcher tick:
    `approval_expired` and does not move it to another route.
 6. Otherwise an attempt starts: the prompt is written to `jobs/<id>/prompt.md`, a git snapshot
    (`HEAD` + working tree) is taken, and the runner is submitted to the thread pool.
+   For write jobs on routes with `sandbox_write_roots` enabled, the dispatcher passes the
+   job's git directory (if present) and the system temp directory to the adapter, and Codex
+   adds each directory to the sandbox with `--add-dir`.
 
 Attempts and fallback: an attempt ends with outcome `ok`, `limit`, `error`, `timeout`, or
 `cancelled`; restart recovery sets `gateway_restarted` on an attempt interrupted by a gateway
@@ -519,10 +522,11 @@ Adapters (`adapters/`) build argv/stdin and parse output:
   plugins and MCP servers out of the job. The NDJSON event with type `result` carries `result`,
   `usage` (including cache tokens) and `total_cost_usd`; spend source `journal`.
 - **codex** — `codex exec --json --skip-git-repo-check --ignore-user-config -c
-  windows.sandbox=unelevated -c approval_policy=never -m <model> -s <mode> -`, prompt via stdin;
-  read maps to `read-only`, write to `workspace-write`; JSONL item and turn events carry the final
-  agent message and token usage; spend source `journal`; `quiet_while_working`, so reasoning
-  without output is not automatically idle.
+  windows.sandbox=unelevated -c approval_policy=never -m <model> -s <mode> [--add-dir <path> ...] -`,
+  prompt via stdin; read maps to `read-only`, write to `workspace-write`; write jobs with
+  `sandbox_write_roots` enabled add the job's git directory and the system temp directory;
+  JSONL item and turn events carry the final agent message and token usage; spend source `journal`;
+  `quiet_while_working`, so reasoning without output is not automatically idle.
 - **opencode** — `opencode run --format json --archived --standalone --model <m>`, prompt via
   stdin; read maps to `--agent plan`, write to `--auto`; NDJSON `step_finish` events carry tokens
   and cost; spend source `counter`. `--archived` first shipped in OpenCode 2.2.6, the harness's

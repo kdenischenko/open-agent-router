@@ -6,6 +6,11 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Opt-in `sandbox_write_roots` on Codex routes lets write jobs access the job's git directory
+  and system temp directory.
+
 ### Changed
 
 - Per-job and route timeouts now accept 30 to 14400 seconds inclusive.

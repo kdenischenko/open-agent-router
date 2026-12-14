@@ -149,6 +149,9 @@ Open the file whose path was printed by `init`. At minimum, configure the follow
    `confirm = true`: its jobs wait for `agent-router approve`. Turn it off per route once you trust
    the setup; see [SECURITY](../SECURITY.md). Every harness route needs a non-empty `pool`,
    `backend` and `model`; a route with any of them missing or empty is a config error.
+   The default-off option `sandbox_write_roots = true` grants Codex write jobs access to the
+   job's git directory (if present) and system temp directory, with no effect on read jobs or
+   other backends.
 
 3. **Harness not in PATH.** Specify the path explicitly:
 

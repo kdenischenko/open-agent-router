@@ -7,6 +7,7 @@ import contextlib
 import hashlib
 import logging
 import sqlite3
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Mapping
@@ -1120,7 +1121,18 @@ class Dispatcher(RecoveryMixin):
     ) -> tuple[AttemptResult, float, str, _Tokens]:
         """Build the command, run the runner, read the logs, and parse the output."""
         adapter = self.harnesses[route.backend or ""].adapter
-        invocation = adapter.build(text, job.request.mode, route.model or "", exe, prompt_file)
+        mode = job.request.mode
+        if route.sandbox_write_roots and mode == "write":
+            # A linked worktree's git directory sits outside the workspace and pytest uses
+            # the system temp. A sandboxed write job needs both paths to stage and test.
+            roots = (Path(tempfile.gettempdir()),)
+            with contextlib.suppress(worktree.WorktreeError):
+                roots = (worktree.git_dir(cwd), *roots)
+            invocation = adapter.build(
+                text, mode, route.model or "", exe, prompt_file, sandbox_write_roots=roots
+            )
+        else:
+            invocation = adapter.build(text, mode, route.model or "", exe, prompt_file)
 
         def on_start(pid: int) -> None:
             attempt.pid = pid

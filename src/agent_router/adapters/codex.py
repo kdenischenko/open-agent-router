@@ -19,7 +19,14 @@ class CodexAdapter:
     quiet_while_working = True
 
     def build(
-        self, text: str, mode: Mode, model: str, exe: ResolvedExecutable, prompt_file: Path
+        self,
+        text: str,
+        mode: Mode,
+        model: str,
+        exe: ResolvedExecutable,
+        prompt_file: Path,
+        *,
+        sandbox_write_roots: tuple[Path, ...] = (),
     ) -> Invocation:
         argv = [
             executable(exe),
@@ -38,8 +45,10 @@ class CodexAdapter:
             model,
             "-s",
             _SANDBOX[mode],
-            "-",
         ]
+        for root in sandbox_write_roots:
+            argv.extend(("--add-dir", str(root)))
+        argv.append("-")
         return Invocation(tuple(argv), stdin_text=text)
 
     def parse(self, stdout: str, stderr: str, exit_code: int | None) -> RunOutcome:
