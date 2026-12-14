@@ -446,6 +446,18 @@ def test_bad_request_is_422_with_code(api, rig, body, code) -> None:
     assert response.json()["error"]["code"] == code
 
 
+@requires_git
+def test_submit_timeout_bounds(api, rig, timeout_boundary):
+    timeout, accepted = timeout_boundary
+    response = api.post("/api/v1/jobs", json=rig.body(timeout_s=timeout), headers=cl(rig))
+    assert response.status_code == (201 if accepted else 422), response.text
+    if not accepted:
+        assert response.json()["error"] == {
+            "code": "bad_timeout",
+            "message": "timeout_s out of range 30..14400",
+        }
+
+
 def test_cwd_outside_roots_is_rejected(api, rig, tmp_path) -> None:
     outside = tmp_path / "outside dir"
     outside.mkdir()

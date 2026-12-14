@@ -6,6 +6,10 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Per-job and route timeouts now accept 30 to 14400 seconds inclusive.
+
 ### Fixed
 
 - MCP `submit_job` and `advice` identify known harnesses from `clientInfo`, so a conflicting

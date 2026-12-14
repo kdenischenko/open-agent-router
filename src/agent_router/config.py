@@ -21,6 +21,8 @@ from agent_router.config_classifier import (
 )
 from agent_router.config_model import (
     TIERS,
+    TIMEOUT_MAX_S,
+    TIMEOUT_MIN_S,
     BackendSection,
     ClassifierModel,
     ClassifierSettings,
@@ -460,9 +462,9 @@ def _parse_routes(
             errors.append(f"{label}.spend: an api route only supports proxy")
         timeout_s = raw.get("timeout_s")
         if timeout_s is not None:
-            timeout_s = _integer(timeout_s, f"{label}.timeout_s", errors, 0)
-            if timeout_s < 1:
-                errors.append(f"{label}.timeout_s: must be positive")
+            timeout_s = _integer(timeout_s, f"{label}.timeout_s", errors, TIMEOUT_MIN_S)
+            if not TIMEOUT_MIN_S <= timeout_s <= TIMEOUT_MAX_S:
+                errors.append(f"{label}.timeout_s: out of range {TIMEOUT_MIN_S}..{TIMEOUT_MAX_S}")
         routes.append(
             Route(
                 id=route_id,

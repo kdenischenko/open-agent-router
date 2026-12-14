@@ -20,6 +20,7 @@ from typer.testing import CliRunner
 from agent_router import cli, cli_common, mcp_server
 from agent_router.auth import ensure_tokens
 from agent_router.client import GatewayError, GatewayUnavailable
+from helpers import requires_git
 
 EXPECTED_TOOLS = {
     "submit_job",
@@ -133,6 +134,18 @@ def test_submit_job_parameters_say_what_to_pass() -> None:
             assert "pin route" in description
     assert "review" in submit["review_of"]["description"]
     assert "review" in tools["advice"].input_schema["properties"]["review_of"]["description"]
+
+
+@requires_git
+def test_submit_job_timeout_bounds(home, submit_gateway, timeout_boundary):
+    timeout, accepted = timeout_boundary
+    result = _call(
+        submit_gateway, "submit_job", {"prompt": "job", "cwd": str(home), "timeout_s": timeout}
+    )
+    if accepted:
+        assert _payload(result)["status"] == "queued"
+    else:
+        assert "bad_timeout: timeout_s out of range 30..14400" in _error(result)
 
 
 def test_submit_job_posts_the_job() -> None:

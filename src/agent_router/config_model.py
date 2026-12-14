@@ -19,6 +19,8 @@ TIERS: tuple[Tier, ...] = ("cheap", "standard", "strong")
 Mode = Literal["read", "write"]
 SpendSource = Literal["counter", "journal", "proxy"]
 RouteKind = Literal["harness", "api"]
+TIMEOUT_MIN_S = 30
+TIMEOUT_MAX_S = 14400
 
 
 def model_key(route_model: str) -> str:
@@ -162,7 +164,7 @@ class TaskSettings:
     max_parallel: int = 3
     max_queued: int = 200
     max_attempts: int = 3
-    default_timeout_s: int = 14400
+    default_timeout_s: int = TIMEOUT_MAX_S
     idle_timeout_s: int = 600
     approval_timeout_s: int = 600
     limit_backoff_s: int = 1800

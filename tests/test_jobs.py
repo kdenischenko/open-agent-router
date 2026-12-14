@@ -427,14 +427,14 @@ def test_review_of_requires_review_kind(config: Config, root: Path) -> None:
     assert validate_request(JobRequest("job", root, kind="review", review_of="j_1"), cfg) is None
 
 
-@pytest.mark.parametrize("timeout", [29, 7201, 0, -5, True, 60.5])
+@pytest.mark.parametrize("timeout", [29, 14401, 0, -5, True, 60.5])
 def test_bad_timeout(config: Config, root: Path, timeout: object) -> None:
     cfg = with_roots(config, [root])
     req = JobRequest("job", root, timeout_s=timeout)  # type: ignore[arg-type]
     assert rejected(req, cfg) == "bad_timeout"
 
 
-@pytest.mark.parametrize("timeout", [30, 7200, 600])
+@pytest.mark.parametrize("timeout", [30, 14400, 600])
 @requires_git
 def test_good_timeout(config: Config, root: Path, timeout: int) -> None:
     cfg = with_roots(config, [root])
