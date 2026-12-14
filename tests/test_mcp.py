@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import re
@@ -561,6 +562,8 @@ def test_job_tools_cap_compact_changed_files(name: str, total: int, as_tuple: bo
         tool = mcp_server.build_server(gateway)._tool_manager.get_tool(name)
         assert tool is not None
         payload = tool.fn(job_id="j_1")
+        if inspect.isawaitable(payload):  # wait_job is an async tool
+            payload = anyio.run(lambda: payload)
     else:
         payload = _payload(_call(gateway, name, {"job_id": "j_1"}))
 
