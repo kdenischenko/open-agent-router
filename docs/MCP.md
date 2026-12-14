@@ -24,6 +24,11 @@ The server exposes exactly these 9 tools:
 | `advice` | Ask which route a tier, mode or caller would take, optionally excluding pools or preferring routes |
 | `status` | Gateway snapshot: pool limits, spend and blocks (job state is in `list_jobs`) |
 
+Concurrent `wait_job` calls use dedicated worker slots. On first use in each event loop,
+the wait pool takes its capacity from the general worker pool (40 slots with AnyIO's
+defaults). Additional waits queue in arrival order, and their gateway timeout starts
+when a slot becomes available. Other tools and API routes use the general worker pool.
+
 ## Compact job results
 
 By default, `wait_job` and `job_result` return only `id`, `status`, `route`, `text`,
