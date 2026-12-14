@@ -110,9 +110,9 @@ to another route.
 
 A job is stopped when it exceeds `tasks.default_timeout_s` (default 14400 s, a hard cap), or
 when the harness prints nothing to stdout or stderr for `tasks.idle_timeout_s` (default 600 s;
-`0` disables the check). `--timeout` on `run`, or `route.timeout_s`, replaces the hard cap, but
-the idle limit still applies. Claude Code emits JSON events while it runs, so the idle limit
-applies to its jobs too.
+`0` disables the check). `--timeout` on `run`, or `route.timeout_s`, replaces the hard cap and
+accepts 30 to 14400 seconds inclusive. The idle limit still applies. Claude Code emits JSON
+events while it runs, so the idle limit applies to its jobs too.
 
 Kimi Code prints one JSON line per finished message, so it is silent while the model writes a
 long answer or a subagent works. Codex is also silent while the model reasons. For kimi and codex

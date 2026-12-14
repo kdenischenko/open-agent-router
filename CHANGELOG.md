@@ -6,12 +6,17 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Per-job and route timeouts now accept 30 to 14400 seconds inclusive.
+
 ### Fixed
 
 - Configuration loading rejects unknown SQLite, JSONL and webhook options and suggests close
   matches. The reserved keys `api`, `proxy` and `upstream` have an error message of their own.
   A configuration that lists them under these built-ins no longer loads. The keys had no
   effect, so removing them changes nothing.
+- MCP `wait_job` uses separate worker capacity so concurrent waits leave other tools and API routes responsive.
 - MCP `submit_job` and `advice` identify known harnesses from `clientInfo`, so a conflicting
   `caller` argument no longer records or routes a Kimi Code job as another caller. Stateful
   HTTP sessions retain that identity after the legacy MCP initialize handshake.

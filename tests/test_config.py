@@ -88,6 +88,16 @@ def test_route_to_unknown_pool_is_rejected(tmp_path: Path, config_module) -> Non
         load_text(tmp_path, config_module, text)
 
 
+def test_route_timeout_bounds(tmp_path, config_module, timeout_boundary):
+    timeout, accepted = timeout_boundary
+    text = VALID_CONFIG + f"timeout_s = {timeout}\n"
+    if accepted:
+        assert load_text(tmp_path, config_module, text).routes[0].timeout_s == timeout
+    else:
+        with pytest.raises(config_module.ConfigError, match=r"timeout_s.*30\.\.14400"):
+            load_text(tmp_path, config_module, text)
+
+
 def test_duplicate_route_id_is_rejected(tmp_path: Path, config_module) -> None:
     text = (
         VALID_CONFIG
