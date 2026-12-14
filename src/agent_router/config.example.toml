@@ -6,6 +6,9 @@ port = 8787
 mcp_http = true
 # before start, serve installs the latest PyPI release over a uv tool install and restarts
 auto_update = false
+# serve.log rotates at 5 MiB; use 0 to disable rotation
+# log_max_bytes = 5242880
+# log_backup_count = 3
 
 # [health]
 # window_h = 24      # hours of classifier votes a health check looks at

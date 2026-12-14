@@ -20,6 +20,8 @@ from agent_router.config_classifier import (
     _parse_classifier,
 )
 from agent_router.config_model import (
+    DEFAULT_LOG_BACKUP_COUNT,
+    DEFAULT_LOG_MAX_BYTES,
     TIERS,
     TIMEOUT_MAX_S,
     TIMEOUT_MIN_S,
@@ -63,6 +65,7 @@ from agent_router.config_values import (
     _table,
     _tables,
     _text,
+    builtin_option_errors,
 )
 from agent_router.periods import Duration, parse_duration, parse_span
 from agent_router.prices import PriceTable, load_prices
@@ -686,35 +689,42 @@ def _parse_statusline(
 
 
 def _parse_storage(value: Any, errors: list[str]) -> StorageSettings:
+    from agent_router.store import SQLITE_OPTIONS
+
     raw = _table(value, "storage", errors)
-    backend = _text(raw.get("backend", "sqlite"), "storage.backend", errors, "sqlite")
+    raw_backend = raw.get("backend", "sqlite")
+    backend = _text(raw_backend, "storage.backend", errors, "sqlite")
     if _STORAGE_BACKEND.fullmatch(backend) is None:
         errors.append("storage.backend: only [a-z0-9_-]+ characters are allowed")
+    options = {key: item for key, item in raw.items() if key != "backend"}
+    if raw_backend == "sqlite":
+        errors.extend(builtin_option_errors(options, SQLITE_OPTIONS, "storage"))
     retention_days = None
-    if raw.get("retention_days") is not None:
-        retention_days = _integer(raw["retention_days"], "storage.retention_days", errors, 1)
+    raw_retention = options.pop("retention_days", None)
+    if raw_retention is not None:
+        retention_days = _integer(raw_retention, "storage.retention_days", errors, 1)
         if retention_days < 1:
             errors.append("storage.retention_days: must be at least 1")
     return StorageSettings(
         backend=backend,
         retention_days=retention_days,
-        options={
-            key: item for key, item in raw.items() if key not in {"backend", "retention_days"}
-        },
+        options=options,
     )
 
 
 def _parse_sinks(value: Any, errors: list[str]) -> tuple[SinkSettings, ...]:
+    from agent_router.sinks import JSONL_OPTIONS
+    from agent_router.sinks_webhook import WEBHOOK_OPTIONS
+
+    builtin_options = {"jsonl": JSONL_OPTIONS, "webhook": WEBHOOK_OPTIONS}
     sinks: list[SinkSettings] = []
     for index, raw in enumerate(_tables(value, "sinks", errors)):
         label = f"sinks[{index}]"
         sink_type = _text(raw.get("type"), f"{label}.type", errors)
-        sinks.append(
-            SinkSettings(
-                type=sink_type,
-                options={key: item for key, item in raw.items() if key != "type"},
-            )
-        )
+        options = {key: item for key, item in raw.items() if key != "type"}
+        if sink_type in builtin_options:
+            errors.extend(builtin_option_errors(options, builtin_options[sink_type], label))
+        sinks.append(SinkSettings(type=sink_type, options=options))
     return tuple(sinks)
 
 
@@ -746,6 +756,8 @@ _SERVER_KEYS = frozenset(
         "panel_session_days",
         "mcp_http",
         "auto_update",
+        "log_max_bytes",
+        "log_backup_count",
     }
 )
 
@@ -927,6 +939,22 @@ def load_config(path: Path) -> Config:
     )
     mcp_http = _boolean(server.get("mcp_http", True), "server.mcp_http", errors, True)
     auto_update = _boolean(server.get("auto_update", False), "server.auto_update", errors, False)
+    log_max_bytes = _integer(
+        server.get("log_max_bytes", DEFAULT_LOG_MAX_BYTES),
+        "server.log_max_bytes",
+        errors,
+        DEFAULT_LOG_MAX_BYTES,
+    )
+    log_backup_count = _integer(
+        server.get("log_backup_count", DEFAULT_LOG_BACKUP_COUNT),
+        "server.log_backup_count",
+        errors,
+        DEFAULT_LOG_BACKUP_COUNT,
+    )
+    if log_max_bytes < 0:
+        errors.append("server.log_max_bytes: cannot be negative")
+    if log_backup_count < 1:
+        errors.append("server.log_backup_count: must be at least 1")
     if not 1 <= port <= 65535:
         errors.append("server.port: must be in the range 1..65535")
     if counter_interval_s < 1:
@@ -955,6 +983,8 @@ def load_config(path: Path) -> Config:
         panel_session_days=panel_session_days,
         mcp_http=mcp_http,
         auto_update=auto_update,
+        log_max_bytes=log_max_bytes,
+        log_backup_count=log_backup_count,
         usage=usage,
         health=health,
         task_profile=task_profile,

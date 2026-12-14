@@ -78,9 +78,9 @@ version N, this build supports up to M`, and `export` fails with the same messag
 `false`), `serve` asks PyPI for the latest release before it starts. If a newer release exists,
 it runs `uv tool install open-agent-router==<version>` and starts `serve` again with the same
 arguments on the new version. On Windows `agent-router.exe` is locked while it runs, so a
-detached PowerShell waits for the gateway to exit, installs and starts it again; its output goes
-to the same `serve.log`, and the gateway listens again a few seconds later. A failed check (no
-network, `uv` not on PATH, an install that is not a uv tool or a development build) prints
+detached PowerShell waits for the gateway to exit, appends the installation output to
+`serve.log`, and starts the gateway again. The restarted gateway resumes rotation. A failed check
+(no network, `uv` not on PATH, an install that is not a uv tool or a development build) prints
 `auto-update skipped: <reason>` and the gateway starts on the installed version; a failed install
 starts it on the installed version too. The update replaces an install from a local directory
 with the PyPI release. `agent-router self-update` does the same once without starting the
@@ -603,7 +603,7 @@ exePath = sh.ExpandEnvironmentStrings("%USERPROFILE%") & "\.local\bin\agent-rout
 home = sh.ExpandEnvironmentStrings("%AGENT_ROUTER_HOME%")
 If home = "%AGENT_ROUTER_HOME%" Then home = sh.ExpandEnvironmentStrings("%LOCALAPPDATA%") & "\agent-router\agent-router"
 sh.Environment("Process")("AGENT_ROUTER_HOME") = home
-sh.Run "cmd /c """"" & exePath & """ serve >> """ & home & "\serve.log"" 2>&1""", 0, False
+sh.Run """" & exePath & """ serve", 0, False
 ```
 
 Then put it in your Startup folder and run it now (`<gateway home directory>` is the path printed by
@@ -621,8 +621,26 @@ wscript.exe $src
 > autostart will not find it. Before `init`, choose a directory outside `AppData` and set it
 > permanently: `setx AGENT_ROUTER_HOME "$HOME\.agent-router"`, then open a new terminal.
 
-Gateway output is written to `serve.log` next to the config. To stop the gateway, end the
-`agent-router.exe` process. To remove autostart, delete `agent-router.vbs` from the Startup folder.
+To stop the gateway, end the `agent-router.exe` process. To remove autostart, delete
+`agent-router.vbs` from the Startup folder.
+
+**Read the gateway log.** On every platform, `serve` writes to `serve.log` in the gateway home
+directory, next to `config.toml`. Startup errors, gateway messages, and Uvicorn output also
+appear on the console when available. By default, the active file and three backups retain
+up to 20 MiB in total. The newest backup is `serve.log.1`, then `serve.log.2` and `serve.log.3`.
+Open any of them as UTF-8 text, or read one with `Get-Content -Encoding UTF8 .\serve.log.1`
+in PowerShell or `less serve.log.1` on Linux.
+
+Set `log_max_bytes` (default `5242880`, or 5 MiB) and `log_backup_count` (default `3`) under
+`[server]` in `config.toml`, then restart the gateway. Both values are integers.
+Set the size to `0` to disable rotation, and keep the backup count at `1` or higher.
+A record larger than the configured size is shortened in the file. On Windows, an open
+reader can temporarily block rotation. The gateway keeps appending and retries on the next
+record. Rotation renames the backups before the active file, so each blocked attempt discards
+the oldest backup while records in the active file are not lost. Close a reader that you no
+longer need: repeated blocked attempts can leave fewer backups than configured, with gaps in
+their numbering. A file that grew past the limit while rotation was blocked or during an update
+can remain oversized until its backup expires.
 
 **Start automatically on Linux with a `systemd --user` unit.** Root is not required. Create
 `~/.config/systemd/user/agent-router.service`:
@@ -658,7 +676,8 @@ systemctl --user status agent-router.service
 agent-router status
 ```
 
-Gateway output goes to the journal: `journalctl --user -u agent-router -f`. After a crash the
+Gateway output goes to `serve.log` in `AGENT_ROUTER_HOME` and to the journal
+(`journalctl --user -u agent-router -f`). After a crash the
 unit restarts the gateway in 5 s. Without lingering, the user manager runs the gateway only
 while you are signed in; `loginctl enable-linger` keeps it running after you sign out and starts
 it at boot.
