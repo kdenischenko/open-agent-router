@@ -18,6 +18,7 @@ from starlette.templating import Jinja2Templates
 from agent_router import __version__, api, health, route_report
 from agent_router.clock import format_age, format_local
 from agent_router.config import TIERS
+from agent_router.config_model import TIMEOUT_MAX_S, TIMEOUT_MIN_S
 from agent_router.diagnostics import doctor_findings
 from agent_router.health import HealthCheck
 from agent_router.jobs import MODES, STATUSES, TERMINAL, Attempt, Job
@@ -723,6 +724,8 @@ def web_router(deps: Gateway) -> APIRouter:
                 "values": values or {"mode": "read"},
                 "modes": MODES,
                 "tiers": TIERS,
+                "timeout_min_s": TIMEOUT_MIN_S,
+                "timeout_max_s": TIMEOUT_MAX_S,
             },
             sid=sid,
             nav="jobs",
