@@ -297,8 +297,10 @@ Open the file whose path was printed by `init`. At minimum, configure the follow
 8. **Job timeouts.** A job is stopped at `tasks.default_timeout_s` (default 14400 s, a hard cap),
    or when its harness prints nothing to stdout or stderr for `tasks.idle_timeout_s`
    (default 600 s; `0` disables the check). `--timeout` on `run`, or a route's `timeout_s`,
-   replaces the hard cap, but the idle limit still applies. Claude Code emits JSON events while
-   it runs, so the idle limit applies to its jobs too.
+   replaces the hard cap and accepts 30 to 14400 seconds inclusive. Configurations that previously
+   loaded with a route `timeout_s` outside this range are now rejected with
+   `routes[N].timeout_s: out of range 30..14400`. The idle limit still applies.
+   Claude Code emits JSON events while it runs, so the idle limit applies to its jobs too.
 
    When a harness reports the route's model as unavailable (OpenCode prints
    `provider.no-route: Model unavailable: <provider>/<model>`), that route alone is taken out of

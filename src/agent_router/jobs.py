@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Literal
 
 from agent_router.config import TIERS, Config, Mode, SpendSource, TaskSettings, Tier
+from agent_router.config_model import TIMEOUT_MAX_S, TIMEOUT_MIN_S
 from agent_router.task_profile import TaskProfile
 from agent_router.worktree import TreeSnapshot, WorktreeError, repo_root
 
@@ -39,8 +40,6 @@ TERMINAL: frozenset[Status] = frozenset({"completed", "partial", "failed", "decl
 MODES: tuple[Mode, ...] = ("read", "write")
 KINDS: tuple[str, ...] = ("code", "review", "research", "other")
 TierSource = Literal["caller", "default", "classifier"]
-TIMEOUT_MIN_S = 30
-TIMEOUT_MAX_S = 7200
 # an idempotent submit key: safe in URLs and file names, never ambiguous
 REQUEST_ID_PATTERN = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 
