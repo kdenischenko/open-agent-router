@@ -28,6 +28,7 @@ All notable changes are documented here. The format follows
 - MCP `submit_job` and `advice` identify known harnesses from `clientInfo`, so a conflicting
   `caller` argument no longer records or routes a Kimi Code job as another caller. Stateful
   HTTP sessions retain that identity after the legacy MCP initialize handshake.
+- MCP `wait_job` defaults to 50 seconds so clients with a 60-second limit can receive the result.
 
 ## [0.6.0] - 2026-12-09
 

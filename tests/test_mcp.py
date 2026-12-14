@@ -110,6 +110,7 @@ def test_descriptions_keep_human_decisions_with_the_human() -> None:
 def test_mcp_wait_job_description_mentions_cap() -> None:
     tools = {tool.name: tool.description or "" for tool in _tools(FakeGateway())}
 
+    assert "50" in tools["wait_job"]
     assert "100" in tools["wait_job"]
     assert "approval" in tools["wait_job"].lower()
 
@@ -324,7 +325,7 @@ def test_wait_job_default_timeout() -> None:
 
     _call(gateway, "wait_job", {"job_id": "j_1"})
 
-    assert gateway.calls[0] == ("GET", "/api/v1/jobs/j_1/wait", {"timeout": 100})
+    assert gateway.calls[0] == ("GET", "/api/v1/jobs/j_1/wait", {"timeout": 50})
 
 
 def test_concurrent_wait_jobs_leave_workers_for_other_tools() -> None:

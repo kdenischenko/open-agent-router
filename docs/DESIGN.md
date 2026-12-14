@@ -742,7 +742,8 @@ worker capacity. The asynchronous `wait_job` tool uses a separate limiter that t
 capacity from the general worker pool on first use in each event loop (40 slots with
 AnyIO's defaults). It also covers the progress lookup for compact results.
 Additional waits queue in arrival order and begin their gateway request when a slot
-becomes available. The 100-second timeout cap applies to the gateway wait after admission.
+becomes available. A wait lasts 50 seconds by default, capped at 100; the cap applies to
+the gateway wait after admission.
 
 ## Module map
 
