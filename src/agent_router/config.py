@@ -20,6 +20,8 @@ from agent_router.config_classifier import (
     _parse_classifier,
 )
 from agent_router.config_model import (
+    DEFAULT_LOG_BACKUP_COUNT,
+    DEFAULT_LOG_MAX_BYTES,
     TIERS,
     TIMEOUT_MAX_S,
     TIMEOUT_MIN_S,
@@ -747,6 +749,8 @@ _SERVER_KEYS = frozenset(
         "panel_session_days",
         "mcp_http",
         "auto_update",
+        "log_max_bytes",
+        "log_backup_count",
     }
 )
 
@@ -928,6 +932,22 @@ def load_config(path: Path) -> Config:
     )
     mcp_http = _boolean(server.get("mcp_http", True), "server.mcp_http", errors, True)
     auto_update = _boolean(server.get("auto_update", False), "server.auto_update", errors, False)
+    log_max_bytes = _integer(
+        server.get("log_max_bytes", DEFAULT_LOG_MAX_BYTES),
+        "server.log_max_bytes",
+        errors,
+        DEFAULT_LOG_MAX_BYTES,
+    )
+    log_backup_count = _integer(
+        server.get("log_backup_count", DEFAULT_LOG_BACKUP_COUNT),
+        "server.log_backup_count",
+        errors,
+        DEFAULT_LOG_BACKUP_COUNT,
+    )
+    if log_max_bytes < 0:
+        errors.append("server.log_max_bytes: cannot be negative")
+    if log_backup_count < 1:
+        errors.append("server.log_backup_count: must be at least 1")
     if not 1 <= port <= 65535:
         errors.append("server.port: must be in the range 1..65535")
     if counter_interval_s < 1:
@@ -956,6 +976,8 @@ def load_config(path: Path) -> Config:
         panel_session_days=panel_session_days,
         mcp_http=mcp_http,
         auto_update=auto_update,
+        log_max_bytes=log_max_bytes,
+        log_backup_count=log_backup_count,
         usage=usage,
         health=health,
         task_profile=task_profile,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import re
@@ -541,8 +542,33 @@ def test_job_tools_return_compact_results_by_default(name: str) -> None:
         "route": "opencode-cli/glm-5.3",
         "text": "A long result",
         "changed_files": ["src/example.py"],
+        "changed_files_total": 1,
         "error": None,
     }
+
+
+@pytest.mark.parametrize("name", ["wait_job", "job_result"])
+@pytest.mark.parametrize(("total", "as_tuple"), [(20, False), (25, False), (25, True)])
+def test_job_tools_cap_compact_changed_files(name: str, total: int, as_tuple: bool) -> None:
+    gateway = FakeGateway()
+    changed_files = [f"src/file_{index}.py" for index in range(total)]
+    gateway.answer = {
+        **_job_answer(),
+        "changed_files": tuple(changed_files) if as_tuple else changed_files,
+    }
+
+    if as_tuple:
+        # JSON serialization turns tuples into arrays, so check the tool's return value.
+        tool = mcp_server.build_server(gateway)._tool_manager.get_tool(name)
+        assert tool is not None
+        payload = tool.fn(job_id="j_1")
+        if inspect.isawaitable(payload):  # wait_job is an async tool
+            payload = anyio.run(lambda: payload)
+    else:
+        payload = _payload(_call(gateway, name, {"job_id": "j_1"}))
+
+    assert payload["changed_files"] == changed_files[:20]
+    assert payload["changed_files_total"] == total
 
 
 @pytest.mark.parametrize("name", ["wait_job", "job_result"])
@@ -560,6 +586,8 @@ def test_job_tools_return_the_last_20_log_lines_for_failed_jobs(name: str) -> No
     payload = _payload(_call(gateway, name, {"job_id": "j_1"}))
 
     assert payload["log_tail"] == "\n".join(f"line {line}" for line in range(10, 30))
+    assert payload["changed_files"] is None
+    assert payload["changed_files_total"] is None
     assert payload["error"] == {"code": "executor_failed", "message": "executor exited"}
     assert "attempts" not in payload
 
@@ -567,13 +595,14 @@ def test_job_tools_return_the_last_20_log_lines_for_failed_jobs(name: str) -> No
 @pytest.mark.parametrize("name", ["wait_job", "job_result"])
 def test_job_tools_verbose_returns_full_results(name: str) -> None:
     gateway = FakeGateway()
-    gateway.answer = _job_answer()
+    answer = {**_job_answer(), "changed_files": [f"src/file_{index}.py" for index in range(25)]}
+    gateway.answer = answer
     tools = {tool.name: tool for tool in _tools(gateway)}
 
     assert "verbose" in tools[name].input_schema["properties"]
     payload = _payload(_call(gateway, name, {"job_id": "j_1", "verbose": True}))
 
-    assert payload == _job_answer()
+    assert payload == answer
 
 
 def _list_answer() -> dict[str, Any]:

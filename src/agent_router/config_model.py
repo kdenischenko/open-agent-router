@@ -329,6 +329,10 @@ class UpstreamSettings:
         object.__setattr__(self, "pass_headers", tuple(self.pass_headers))
 
 
+DEFAULT_LOG_MAX_BYTES = 5 * 1024 * 1024
+DEFAULT_LOG_BACKUP_COUNT = 3
+
+
 @dataclass(frozen=True)
 class Config:
     pools: tuple[Pool, ...]
@@ -348,6 +352,8 @@ class Config:
     panel_session_days: int = 30
     mcp_http: bool = True
     auto_update: bool = False
+    log_max_bytes: int = DEFAULT_LOG_MAX_BYTES
+    log_backup_count: int = DEFAULT_LOG_BACKUP_COUNT
     usage: UsageSettings = field(default_factory=UsageSettings)
     health: HealthSettings = field(default_factory=HealthSettings)
     optimizer: OptimizerSettings = field(default_factory=OptimizerSettings)
