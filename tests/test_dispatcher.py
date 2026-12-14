@@ -1022,6 +1022,19 @@ def test_explicit_timeout_keeps_idle(make_rig) -> None:
     assert call.timeout_s == 90 and call.idle_timeout_s == 600
 
 
+@pytest.mark.parametrize(
+    ("tier", "expected"),
+    [("cheap", True), ("standard", True), ("strong", False)],
+)
+def test_prompt_plan_block_follows_the_tier(make_rig, tier: str, expected: bool) -> None:
+    rig = make_rig(routes=(route("a/main", "pool-a", 5, tiers=("cheap", "standard", "strong")),))
+    job = rig.submit(rig.plain(), tier=tier)
+    rig.tick(2)
+    assert rig.status(job) == "completed"
+    prompt = (rig.home / "jobs" / job.id / "prompt.md").read_text(encoding="utf-8")
+    assert ("Plan of work:" in prompt) is expected
+
+
 # --- event log: prompt hash and decision snapshot ---------------------------------------
 
 
@@ -3430,9 +3443,9 @@ def test_shutdown_before_running_keeps_job_queued(make_rig, monkeypatch) -> None
     errors: list[BaseException] = []
     threads: list[threading.Thread] = []
 
-    def preamble(prompt, mode):
+    def preamble(prompt, mode, tier):
         threads.append(_stop_from_other_thread(rig, errors))
-        return real(prompt, mode)
+        return real(prompt, mode, tier)
 
     with monkeypatch.context() as patch:
         patch.setattr(dispatcher_module, "with_preamble", preamble)

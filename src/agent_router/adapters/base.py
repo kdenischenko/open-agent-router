@@ -9,7 +9,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
-from agent_router.config import Mode
+from agent_router.config import Mode, Tier
 from agent_router.runner import Invocation, ResolvedExecutable
 
 MAX_ARG_CHARS = 20_000
@@ -43,6 +43,24 @@ _RULES = (
     "- When finished, reply with a concise final report of what you did or found.",
 )
 _READ_RULE = "- This is a read-only task: do not create, modify, or delete any files."
+
+_STEPS_HEADER = "Plan of work:"
+_STEPS_RULES: dict[Tier, tuple[str, ...]] = {
+    "cheap": (
+        "- This task runs on a small model: split it into many small steps before you start.",
+        "- Write the steps as a numbered list; each step is one check, one edit, or one command.",
+        "- Do the steps one at a time, in order, and check the result of each before moving on.",
+        "- Prefer several small edits over one large rewrite.",
+        "- If a step fails twice, split it into smaller steps instead of repeating it.",
+        "- If you get stuck, end with a report of what is done and what remains.",
+    ),
+    "standard": (
+        "- Split the task into a short numbered list of steps before you start.",
+        "- Do the steps one at a time and check the result of each before moving on.",
+        "- Prefer several small edits over one large rewrite.",
+        "- If a step fails twice, split it into smaller steps instead of repeating it.",
+    ),
+}
 
 _LIMIT_SIGNS = re.compile(
     r"rate[ _-]?limit|usage[ _-]?limit|quota|limit reached|hit your limit|"
@@ -89,12 +107,19 @@ class Adapter(Protocol):
     # so such a harness is not stopped as idle while it is still doing something
 
 
-def with_preamble(prompt: str, mode: Mode) -> str:
-    """Prompt prefixed with executor rules; read mode adds a ban on changing files."""
+def with_preamble(prompt: str, mode: Mode, tier: Tier = "strong") -> str:
+    """Prompt prefixed with executor rules; read mode adds a ban on changing files.
+
+    Jobs below the strong tier also get a plan-of-work block: a weaker model copes when the
+    task is pre-cut into small steps, and is less likely to stall on one large action.
+    """
     lines = ["[agent-router] You are executing a delegated task for an orchestrator.", "Rules:"]
     lines.extend(_RULES)
     if mode == "read":
         lines.append(_READ_RULE)
+    if tier in _STEPS_RULES:
+        lines.append(_STEPS_HEADER)
+        lines.extend(_STEPS_RULES[tier])
     lines.append("---")
     return "\n".join(lines) + "\n" + prompt
 
