@@ -722,8 +722,8 @@ HTTP answer is byte-identical to what the stdio server returns for the same call
 session task inherits the port from the opening request, and that port remains valid for
 the gateway's lifetime. Tools run in the process-wide worker thread pool
 (40 threads by default) that the API also uses for its blocking routes, so a few dozen
-concurrent `wait_job` calls held for their full 100 s can delay those routes until a
-wait returns.
+concurrent `wait_job` calls held for their full timeout (50 s by default, capped at 100 s)
+can delay those routes until a wait returns.
 
 ## Module map
 
