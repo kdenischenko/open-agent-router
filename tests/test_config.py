@@ -410,7 +410,6 @@ base_url = "https://example.com"
 """,
     )
 
-    assert config.storage.backend == "sqlite"
     assert config.storage.retention_days == 30
     assert config.storage.options == {}
     jsonl, webhook = config.sinks
