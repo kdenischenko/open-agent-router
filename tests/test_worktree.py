@@ -13,6 +13,7 @@ from agent_router.worktree import (
     WorktreeError,
     changed_files,
     committed_files,
+    git_dir,
     head,
     repo_root,
     tree_snapshot,
@@ -417,6 +418,20 @@ def test_changed_files_is_sorted_and_includes_disappeared_paths() -> None:
     after = {"b.txt": ("??", 2, 1), "c.txt": ("??", 1, 1)}
 
     assert changed_files(before, after) == ["a.txt", "b.txt", "c.txt"]
+
+
+@requires_git
+def test_git_dir_in_normal_checkout(tmp_path: Path) -> None:
+    repo = make_empty_git_repo(tmp_path / "main repo")
+    assert git_dir(repo) == repo / ".git"
+
+
+@requires_git
+def test_git_dir_in_linked_worktree(tmp_path: Path) -> None:
+    repo = make_empty_git_repo(tmp_path / "main repo")
+    linked = tmp_path / "linked"
+    git(repo, "worktree", "add", "--orphan", "-b", "job", str(linked))
+    assert git_dir(linked) == repo / ".git" / "worktrees" / linked.name
 
 
 @requires_git

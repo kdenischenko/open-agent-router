@@ -10,6 +10,7 @@ import logging
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections import deque
@@ -310,6 +311,8 @@ def config_text(root: Path, routes, tasks: dict) -> str:
         ]
         if item.get("model_key") is not None:
             lines.append(f'model_key = "{item["model_key"]}"')
+        if item.get("sandbox_write_roots"):
+            lines.append("sandbox_write_roots = true")
         lines += [
             f"tiers = {json.dumps(item['tiers'])}",
             f"quality = {item['quality']}",
@@ -496,6 +499,40 @@ def make_rig(tmp_path, home, store, jobstore, clock, register_harness):
     yield build
     for rig in rigs:
         rig.close()
+
+
+@requires_git
+@pytest.mark.parametrize(
+    ("enabled", "mode", "in_repo"),
+    [
+        # write mode requires a directory inside git, so "write" outside a repo does not exist
+        (True, "write", True),
+        (True, "read", True),
+        (True, "read", False),
+        (False, "write", True),
+    ],
+)
+def test_launch_sandbox_write_roots(make_rig, monkeypatch, enabled, mode, in_repo) -> None:
+    rig = make_rig(routes=({**ROUTES[0], "sandbox_write_roots": enabled},))
+    cwd = make_empty_git_repo(rig.plain()) if in_repo else rig.plain()
+    adapter = rig.dispatcher.harnesses["fake"].adapter
+    build = adapter.build
+    received = []
+
+    def capture(*args, sandbox_write_roots=()):
+        received.append(sandbox_write_roots)
+        return build(*args)
+
+    monkeypatch.setattr(adapter, "build", capture)
+    job = rig.submit(cwd, mode=mode)
+    rig.tick(2)
+
+    assert rig.status(job) == "completed"
+    expected = ()
+    if enabled and mode == "write":
+        temp = Path(tempfile.gettempdir())
+        expected = (cwd / ".git", temp) if in_repo else (temp,)
+    assert received == [expected]
 
 
 class FakeVotes:

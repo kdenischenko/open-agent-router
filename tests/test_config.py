@@ -55,6 +55,20 @@ def default_config(tmp_path: Path, config_module):
     return load_text(tmp_path, config_module, text)
 
 
+@pytest.mark.parametrize(
+    ("setting", "expected"), [("", False), ("sandbox_write_roots = true", True)]
+)
+def test_route_sandbox_write_roots(tmp_path: Path, config_module, setting, expected) -> None:
+    config = load_text(tmp_path, config_module, VALID_CONFIG + setting)
+    assert config.routes[0].sandbox_write_roots is expected
+
+
+def test_route_sandbox_write_roots_rejects_strings(tmp_path: Path, config_module) -> None:
+    with pytest.raises(config_module.ConfigError) as caught:
+        load_text(tmp_path, config_module, VALID_CONFIG + 'sandbox_write_roots = "yes"')
+    assert "routes[0].sandbox_write_roots: expected true or false" in str(caught.value)
+
+
 def test_default_template_loads_four_pools(default_config) -> None:
     assert len(default_config.pools) == 4
     assert {pool.id for pool in default_config.pools} == {

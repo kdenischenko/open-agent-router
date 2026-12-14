@@ -41,7 +41,14 @@ class KimiAdapter:
         self.kimi_home = Path.home() / ".kimi-code" if kimi_home is None else kimi_home
 
     def build(
-        self, text: str, mode: Mode, model: str, exe: ResolvedExecutable, prompt_file: Path
+        self,
+        text: str,
+        mode: Mode,
+        model: str,
+        exe: ResolvedExecutable,
+        prompt_file: Path,
+        *,
+        sandbox_write_roots: tuple[Path, ...] = (),
     ) -> Invocation:
         argv = [executable(exe), "-p"]
         by_file = exe.is_shim or len(text) > MAX_ARG_CHARS

@@ -73,6 +73,9 @@ Flow per dispatcher tick:
    `approval_expired` and does not move it to another route.
 6. Otherwise an attempt starts: the prompt is written to `jobs/<id>/prompt.md`, a git snapshot
    (`HEAD` + working tree) is taken, and the runner is submitted to the thread pool.
+   For write jobs on routes with `sandbox_write_roots` enabled, the dispatcher passes the
+   job's git directory (if present) and the system temp directory to the adapter, and Codex
+   adds each directory to the sandbox with `--add-dir`.
 
 Attempts and fallback: an attempt ends with outcome `ok`, `limit`, `error`, `timeout`, or
 `cancelled`; restart recovery sets `gateway_restarted` on an attempt interrupted by a gateway
