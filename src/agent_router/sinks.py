@@ -14,6 +14,7 @@ from typing import Literal, Protocol, TextIO
 from agent_router import plugins
 from agent_router.clock import Clock
 from agent_router.config import Config, ConfigError, SinkSettings
+from agent_router.config_values import builtin_option_errors
 from agent_router.events import Event, EventBus
 from agent_router.sinks_webhook import open_webhook_sink
 
@@ -165,10 +166,15 @@ class JsonlSink:
                 self._file = None
 
 
+JSONL_OPTIONS = frozenset({"path", "max_bytes"})
+
+
 def open_sink(settings: SinkSettings, home: Path) -> EventSink:
     if settings.type == "webhook":
         return open_webhook_sink(settings.options)
     if settings.type == "jsonl":
+        if errors := builtin_option_errors(settings.options, JSONL_OPTIONS, 'sink "jsonl"'):
+            raise ConfigError(errors)
         raw_path = settings.options.get("path")
         if not isinstance(raw_path, str) or not raw_path:
             raise ConfigError(['sink "jsonl": path must be a non-empty string'])

@@ -73,6 +73,9 @@ Flow per dispatcher tick:
    `approval_expired` and does not move it to another route.
 6. Otherwise an attempt starts: the prompt is written to `jobs/<id>/prompt.md`, a git snapshot
    (`HEAD` + working tree) is taken, and the runner is submitted to the thread pool.
+   For write jobs on routes with `sandbox_write_roots` enabled, the dispatcher passes the
+   job's git directory (if present) and the system temp directory to the adapter, and Codex
+   adds each directory to the sandbox with `--add-dir`.
 
 Attempts and fallback: an attempt ends with outcome `ok`, `limit`, `error`, `timeout`, or
 `cancelled`; restart recovery sets `gateway_restarted` on an attempt interrupted by a gateway
@@ -466,7 +469,9 @@ marker.
 Timeouts: per-job `timeout_s`, else `route.timeout_s`, else `tasks.default_timeout_s`
 (14400 s, a hard cap). A harness that produces no stdout or stderr for `tasks.idle_timeout_s`
 (600 s) is stopped as idle; `0` disables the check. An explicit per-job or route `timeout_s`
-replaces the hard cap, but the idle limit still applies. Each adapter declares
+replaces the hard cap and accepts 30 to 14400 seconds inclusive. Configurations that previously
+loaded with a route `timeout_s` outside this range are now rejected with
+`routes[N].timeout_s: out of range 30..14400`. The idle limit still applies. Each adapter declares
 `reports_progress`: Claude Code, kimi, opencode, codex and cline stream their output (`True`). An
 adapter may also declare which stdout lines count as progress; without that declaration, all output
 counts. OpenCode JSON events with type `retry` do not count as progress, while its other output
@@ -517,10 +522,11 @@ Adapters (`adapters/`) build argv/stdin and parse output:
   plugins and MCP servers out of the job. The NDJSON event with type `result` carries `result`,
   `usage` (including cache tokens) and `total_cost_usd`; spend source `journal`.
 - **codex** — `codex exec --json --skip-git-repo-check --ignore-user-config -c
-  windows.sandbox=unelevated -c approval_policy=never -m <model> -s <mode> -`, prompt via stdin;
-  read maps to `read-only`, write to `workspace-write`; JSONL item and turn events carry the final
-  agent message and token usage; spend source `journal`; `quiet_while_working`, so reasoning
-  without output is not automatically idle.
+  windows.sandbox=unelevated -c approval_policy=never -m <model> -s <mode> [--add-dir <path> ...] -`,
+  prompt via stdin; read maps to `read-only`, write to `workspace-write`; write jobs with
+  `sandbox_write_roots` enabled add the job's git directory and the system temp directory;
+  JSONL item and turn events carry the final agent message and token usage; spend source `journal`;
+  `quiet_while_working`, so reasoning without output is not automatically idle.
 - **opencode** — `opencode run --format json --archived --standalone --model <m>`, prompt via
   stdin; read maps to `--agent plan`, write to `--auto`; NDJSON `step_finish` events carry tokens
   and cost; spend source `counter`. `--archived` first shipped in OpenCode 2.2.6, the harness's
@@ -566,6 +572,17 @@ in a log, an error or doctor output; an unset variable is a config error, so the
 not start without it. Delivery bypasses proxies from the environment. A failed delivery is retried once under a positive
 `timeout_s`; an event that still cannot be delivered is counted on the sink and dropped without
 raising, so a dead endpoint never blocks the bus.
+
+Configuration loading checks option names in `[storage]` for SQLite and in `[[sinks]]` for JSONL
+and webhook. Unknown keys are reported with their section and a suggestion when a supported
+key is close. An option removed in an upgrade is reported as an unknown key. Remove it or
+correct its name before reloading the configuration.
+
+The `backend` and `type` keys select the implementation. The gateway validates and consumes
+`storage.retention_days` for every backend. Third-party storage and sinks receive the
+remaining options without checking their names. The keys `api`, `proxy` and `upstream` are
+reserved for the model-request path. The built-ins report each of these keys as reserved and
+not implemented, and a configuration that lists them under a built-in does not load.
 
 The published event types: `job.<status>` for each job status, `attempt.exited`, `job.rated`,
 `classifier.voted`, `pool.blocked`, `pool.unblocked`, `spend.recorded`, `observation.added`,
@@ -720,10 +737,13 @@ Each tool handler calls the gateway's own loopback API with the client token thr
 `GatewayClient` whose port comes from the incoming request via a context variable, so an
 HTTP answer is byte-identical to what the stdio server returns for the same call. The
 session task inherits the port from the opening request, and that port remains valid for
-the gateway's lifetime. Tools run in the process-wide worker thread pool
-(40 threads by default) that the API also uses for its blocking routes, so a few dozen
-concurrent `wait_job` calls held for their full timeout (50 s by default, capped at 100 s)
-can delay those routes until a wait returns.
+the gateway's lifetime. Blocking API routes and synchronous tools share AnyIO's default
+worker capacity. The asynchronous `wait_job` tool uses a separate limiter that takes its
+capacity from the general worker pool on first use in each event loop (40 slots with
+AnyIO's defaults). It also covers the progress lookup for compact results.
+Additional waits queue in arrival order and begin their gateway request when a slot
+becomes available. A wait lasts 50 seconds by default, capped at 100; the cap applies to
+the gateway wait after admission.
 
 ## Module map
 

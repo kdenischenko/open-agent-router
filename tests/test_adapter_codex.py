@@ -67,6 +67,16 @@ def test_build_uses_stdin_and_mode_sandbox(mode: str, sandbox: str) -> None:
     assert "-C" not in inv.argv
 
 
+def test_build_adds_sandbox_write_roots() -> None:
+    git_dir = Path("main repo") / ".git" / "worktrees" / "job"
+    temp = Path("system temp")
+    inv = adapter().build(
+        "TEXT", "write", MODEL, EXE, PROMPT_FILE, sandbox_write_roots=(git_dir, temp)
+    )
+
+    assert inv.argv[-5:] == ("--add-dir", str(git_dir), "--add-dir", str(temp), "-")
+
+
 def test_build_without_executable_fails() -> None:
     with pytest.raises(ValueError):
         adapter().build("TEXT", "read", MODEL, ResolvedExecutable(None, False), PROMPT_FILE)

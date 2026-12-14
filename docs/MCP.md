@@ -24,17 +24,24 @@ The server exposes exactly these 9 tools:
 | `advice` | Ask which route a tier, mode or caller would take, optionally excluding pools or preferring routes |
 | `status` | Gateway snapshot: pool limits, spend and blocks (job state is in `list_jobs`) |
 
+Concurrent `wait_job` calls use dedicated worker slots. On first use in each event loop,
+the wait pool takes its capacity from the general worker pool (40 slots with AnyIO's
+defaults). Additional waits queue in arrival order, and their gateway timeout starts
+when a slot becomes available. Other tools and API routes use the general worker pool.
+
 ## Compact job results
 
 By default, `wait_job` and `job_result` return only `id`, `status`, `route`, `text`,
-`changed_files` and `error`; the full `log_tail` and other diagnostic fields are left out. For a
-job whose status is `failed`, the compact result also includes the last 20 lines of `log_tail`.
+`changed_files`, `changed_files_total` and `error`. The `changed_files` list contains at most
+the first 20 entries, and `changed_files_total` gives the full count. Both fields are `null`
+when the job has no changed-file list. For a job whose status is `failed`, the compact result
+also includes the last 20 lines of `log_tail`.
 A compact `wait_job` that returns while the job is still `running` also includes a short
 `progress` summary of the running attempt: route, elapsed seconds, last sign of life and the
 last output line; `job_progress` returns the full live progress including the output tail.
 
 Pass `verbose=true` to either tool to return the complete gateway job record, including the
-full `log_tail`, attempts and timestamps.
+full `changed_files` list, `log_tail`, attempts and timestamps.
 
 ## Job modes and tiers
 

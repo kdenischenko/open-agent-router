@@ -97,6 +97,7 @@ def test_job_submit_form_has_all_fields_and_jobs_link(web, rig):
         assert f'name="{name}"' in response.text
     assert 'name="exclude_pools"' not in response.text
     assert '<textarea id="prompt" name="prompt"' in response.text
+    assert 'name="timeout_s" type="number" min="30" max="14400"' in response.text
     for value in ("read", "write"):
         assert f'<option value="{value}"' in response.text
     for value in ("", "cheap", "standard", "strong"):
@@ -171,8 +172,8 @@ def test_job_submit_with_crafted_excluded_pools_is_rejected(web, rig):
             "timeout_s",
             "timeout_s must be an integer number of seconds",
         ),
-        ({"timeout_s": "5"}, "timeout_s", "timeout_s out of range 30..7200"),
-        ({"timeout_s": "-5"}, "timeout_s", "timeout_s out of range 30..7200"),
+        ({"timeout_s": "5"}, "timeout_s", "timeout_s out of range 30..14400"),
+        ({"timeout_s": "-5"}, "timeout_s", "timeout_s out of range 30..14400"),
         ({"tier": "giant"}, "tier", "unknown tier: giant"),
     ],
 )
