@@ -386,6 +386,50 @@ def test_builtin_options_reject_reserved_keys(tmp_path, config_module):
     ]
 
 
+def test_builtin_options_are_loaded(tmp_path, config_module):
+    config = load_text(
+        tmp_path,
+        config_module,
+        VALID_CONFIG
+        + """
+[storage]
+retention_days = 30
+
+[[sinks]]
+type = "jsonl"
+path = "events.jsonl"
+max_bytes = 123
+
+[[sinks]]
+type = "webhook"
+url_env = "TEST_WEBHOOK_URL"
+format = "text"
+events = ["job.done"]
+timeout_s = 2.5
+base_url = "https://example.com"
+""",
+    )
+
+    assert config.storage.backend == "sqlite"
+    assert config.storage.retention_days == 30
+    assert config.storage.options == {}
+    jsonl, webhook = config.sinks
+    assert jsonl.type == "jsonl"
+    assert jsonl.options == {"path": "events.jsonl", "max_bytes": 123}
+    assert webhook.type == "webhook"
+    assert webhook.options == {
+        "url_env": "TEST_WEBHOOK_URL",
+        "format": "text",
+        "events": ["job.done"],
+        "timeout_s": 2.5,
+        "base_url": "https://example.com",
+    }
+
+
+def test_builtin_options_accept_supported_reserved_name(config_module):
+    assert config_module.builtin_option_errors(["api"], frozenset({"api"}), "storage") == []
+
+
 def test_plugin_options_reach_factories(tmp_path, config_module, monkeypatch):
     options = "arbitrary = 42\napi = {}\nproxy = {}\nupstream = {}\n"
     config = load_text(
