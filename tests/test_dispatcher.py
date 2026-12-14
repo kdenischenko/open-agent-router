@@ -503,16 +503,19 @@ def make_rig(tmp_path, home, store, jobstore, clock, register_harness):
 
 @requires_git
 @pytest.mark.parametrize(
-    ("enabled", "mode", "in_repo"),
+    ("enabled", "mode", "in_repo", "git_dir_fails"),
     [
         # write mode requires a directory inside git, so "write" outside a repo does not exist
-        (True, "write", True),
-        (True, "read", True),
-        (True, "read", False),
-        (False, "write", True),
+        (True, "write", True, False),
+        pytest.param(True, "write", True, True, id="git-dir-fallback"),
+        (True, "read", True, False),
+        (True, "read", False, False),
+        (False, "write", True, False),
     ],
 )
-def test_launch_sandbox_write_roots(make_rig, monkeypatch, enabled, mode, in_repo) -> None:
+def test_launch_sandbox_write_roots(
+    make_rig, monkeypatch, enabled, mode, in_repo, git_dir_fails
+) -> None:
     rig = make_rig(routes=({**ROUTES[0], "sandbox_write_roots": enabled},))
     cwd = make_empty_git_repo(rig.plain()) if in_repo else rig.plain()
     adapter = rig.dispatcher.harnesses["fake"].adapter
@@ -524,6 +527,12 @@ def test_launch_sandbox_write_roots(make_rig, monkeypatch, enabled, mode, in_rep
         return build(*args)
 
     monkeypatch.setattr(adapter, "build", capture)
+    if git_dir_fails:
+
+        def fail_git_dir(_cwd):
+            raise worktree.WorktreeError("git directory unavailable")
+
+        monkeypatch.setattr(worktree, "git_dir", fail_git_dir)
     job = rig.submit(cwd, mode=mode)
     rig.tick(2)
 
@@ -531,7 +540,7 @@ def test_launch_sandbox_write_roots(make_rig, monkeypatch, enabled, mode, in_rep
     expected = ()
     if enabled and mode == "write":
         temp = Path(tempfile.gettempdir())
-        expected = (cwd / ".git", temp) if in_repo else (temp,)
+        expected = (temp,) if git_dir_fails else (cwd / ".git", temp)
     assert received == [expected]
 
 
