@@ -71,6 +71,7 @@ def minimal_config_text() -> str:
         '[backends.cline]\nexecutable = ""\n\n',
         'model_key = "kimi-k3.1-pro"\n',
         'model_key = "glm-5.3"\n',
+        'model_key = "glm-5.3-flash"\n',
     ):
         assert line in text
         text = text.replace(line, "", 1)
@@ -87,7 +88,11 @@ def test_minimal_config_still_loads(home: Path) -> None:
         assert config.levers(route) == (0, 0.0)
     assert config.models == {}
     assert config.upstreams == {}
-    assert config.callers == {"claude-code": "claude-pro", "kimi-code": "kimi-code"}
+    assert config.callers == {
+        "claude-code": "claude-pro",
+        "kimi-code": "kimi-code",
+        "zcode": "zai-coding-plan",
+    }
     spend = {route.backend: config.route_spend(route) for route in config.routes}
     assert spend == {
         "claude": "journal",

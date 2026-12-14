@@ -21,6 +21,7 @@ from urllib.parse import urlparse
 import typer
 
 from agent_router import __version__, cli_gateway, cli_jobs
+from agent_router.adapters.base import login_warning
 from agent_router.backup import (
     BackupTargetError,
     backup_database,
@@ -751,16 +752,16 @@ def _doctor_store(config: Config, home: Path) -> None:
             store.close()
 
 
-def _harness_version(exe: ResolvedExecutable) -> str | None:
-    if exe.path is None:
-        return None
+def _version_output(argv: list[str], env: dict[str, str] | None) -> str | None:
+    """First output line of a version command, or None when it fails or prints nothing."""
     try:
         done = subprocess.run(
-            [str(exe.path), "--version"],
+            argv,
             stdin=subprocess.DEVNULL,
             capture_output=True,
             timeout=10,
             check=False,
+            env=None if env is None else {**os.environ, **env},
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except (OSError, subprocess.SubprocessError):
@@ -772,6 +773,12 @@ def _harness_version(exe: ResolvedExecutable) -> str | None:
         (line.strip() for line in output.decode("utf-8", "replace").splitlines() if line.strip()),
         None,
     )
+
+
+def _harness_version(exe: ResolvedExecutable) -> str | None:
+    if exe.path is None:
+        return None
+    return _version_output([str(exe.path), "--version"], None)
 
 
 def _version_tuple(text: str) -> tuple[int, ...] | None:
@@ -806,7 +813,12 @@ def _doctor_backends(config: Config) -> None:
         else:
             kind = "shim" if exe.is_shim else "executable"
             launch = f"{exe.path} ({kind})"
-            detected = _harness_version(exe)
+            version_command = getattr(spec.adapter, "version_command", None)
+            if version_command is None:
+                detected = _harness_version(exe)
+            else:
+                argv, env = version_command(exe)
+                detected = _version_output(list(argv), env)
             version = detected or "failed to detect"
             outdated = _older_than(detected, spec.min_version)
         typer.echo(
@@ -818,6 +830,9 @@ def _doctor_backends(config: Config) -> None:
                 f"Warning: harness {name} {outdated} is older than {spec.min_version}, "
                 f"which jobs need: update it or set [backends.{name}] executable"
             )
+        warning = login_warning(name, spec.adapter) if exe.path is not None else None
+        if warning:
+            typer.echo(f"Warning: {warning}")
         if exe.path is None:
             for route in routes:
                 typer.echo(f"Warning: route {route} is enabled, but harness {name} not found")

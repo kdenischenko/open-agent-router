@@ -21,10 +21,12 @@ been checked live there.
 | Cline CLI | `cline` or `cline-cli` | `cline auth <provider>` sets the provider (OpenCode Go here), key and model; see the [official Cline CLI documentation](https://docs.cline.bot/usage/cli-overview) | `opencode-go` |
 | Claude Code | `claude` | Sign in with a subscription | `claude-pro` |
 | OpenAI Codex 0.172.0 or newer | `codex` | `codex login` with a ChatGPT plan | `chatgpt-plus` |
+| ZCode desktop 4.2.0 or newer (CLI core 0.18.4 or newer) | none in PATH: set `[backends.zcode] executable` to `ZCode.exe` | Sign in once through the CLI itself; see [ZCode](#11-zcode-zai-glm-coding-plan) | `zai-coding-plan` |
 
 Install Codex with `npm i -g @openai/codex`, then run `codex login` and choose ChatGPT sign-in.
 
-Check that each command responds to `--version`. Harness jobs need no provider keys in the
+Check that each command responds to `--version`. ZCode has no command in PATH: `agent-router
+doctor` reads its version from the CLI core next to `ZCode.exe`. Harness jobs need no provider keys in the
 gateway: it starts harnesses, and they access models using their own authentication. Optional
 usage sources and remote classifiers read their own keys from configured environment variables.
 
@@ -92,8 +94,8 @@ gateway; on Windows stop the gateway first, or the running process keeps the fil
 agent-router init --allowed-root C:/work/projects
 ```
 
-Install and sign in to at least one harness CLI (Kimi Code, OpenCode, Codex, Cline or Claude Code)
-before running `init`. The `opencode-go` limits in the template are placeholders; replace them
+Install and sign in to at least one harness CLI (Kimi Code, OpenCode, Codex, Cline, Claude Code
+or ZCode) before running `init`. The `opencode-go` limits in the template are placeholders; replace them
 with your plan limits. After `agent-router serve`, run `agent-router advice --tier standard` to
 see which routes can take a job. `agent-router wait <job-id>` exits 4 while the job is still
 running; run it again or use `--timeout`.
@@ -142,10 +144,12 @@ Open the file whose path was printed by `init`. At minimum, configure the follow
 
 2. **Routes.** `init` leaves active only the `[[routes]]` whose harness it found in PATH; the
    others are commented out. Uncomment a route after you install its harness, and set
-   `enabled = true` on the routes you want to use (`cline/glm-5.3` and all four `codex/...` routes
+   `enabled = true` on the routes you want to use (`cline/glm-5.3`, the four `codex/...` routes and
+   the nine `zcode/...` routes
    start disabled, while `claude-cli/sonnet` starts enabled). Write the route model as the harness
-   understands it: `kimi-code/k3.1-pro` for Kimi, `opencode-go/<model>` for OpenCode and Cline, and
-   `gpt-6-luna`, `gpt-6.2-sol`, `gpt-6.1-terra` or `gpt-6.2-astra` for Codex. Every route that allows `write` has
+   understands it: `kimi-code/k3.1-pro` for Kimi, `opencode-go/<model>` for OpenCode and Cline,
+   `gpt-6-luna`, `gpt-6.2-sol`, `gpt-6.1-terra` or `gpt-6.2-astra` for Codex, and
+   `GLM-5.4$high` for ZCode (model and reasoning level). Every route that allows `write` has
    `confirm = true`: its jobs wait for `agent-router approve`. Turn it off per route once you trust
    the setup; see [SECURITY](../SECURITY.md). Every harness route needs a non-empty `pool`,
    `backend` and `model`; a route with any of them missing or empty is a config error.
@@ -159,6 +163,9 @@ Open the file whose path was printed by `init`. At minimum, configure the follow
    [backends.claude]
    executable = "C:/Users/<you>/AppData/Roaming/npm/claude.cmd"
    ```
+
+   ZCode always needs this, because its CLI is part of the desktop app:
+   `[backends.zcode] executable = "C:/Program Files/ZCode/ZCode.exe"`.
 
 4. **Limits.** The `[[pools.windows]]` windows in the template are examples. Every
    `limit_usd = 10  # set your plan limit` is a placeholder: replace it with the limit of your
@@ -311,7 +318,8 @@ Open the file whose path was printed by `init`. At minimum, configure the follow
    caller pinned still runs.
 
    Kimi Code is silent while it writes a long answer or waits for a subagent; Codex is silent
-   while the model reasons. Both adapters declare `quiet_while_working`, so for kimi and codex
+   while the model reasons; ZCode is silent while a tool runs. All three adapters declare
+   `quiet_while_working`, so for kimi, codex and zcode
    jobs the CPU time of the harness process tree and the files changed in the working directory
    count as activity as well; the job is then not stopped as idle while it is still doing something.
    The hard cap applies either way.
@@ -373,7 +381,8 @@ Open the file whose path was printed by `init`. At minimum, configure the follow
     Every key of `windows` is a field the source reports; its value is a window id of that pool.
     An unmapped field is ignored, two fields cannot map to the same window, and a `source` needs
     at least one mapped window. An unknown `source` still fails with `unknown usage source`. The
-    package ships four usage sources: `opencode-go`, `claude-code`, `codex` and `kimi-code`.
+    package ships five usage sources: `opencode-go`, `claude-code`, `codex`, `kimi-code` and
+    `zai-coding-plan`.
 
     To enable it for the OpenCode Go pool:
 
@@ -481,7 +490,8 @@ Open the file whose path was printed by `init`. At minimum, configure the follow
     `doctor` adds its own warnings for usage sources: a pool whose `api_key_env` (or the source's
     default variable, `OPENCODE_GO_API_KEY` for `opencode-go`) is not set in the environment of
     the terminal that runs `doctor`; for `claude-code` or `codex`, a CLI that cannot be found or
-    is not signed in; for `kimi-code`, a CLI that cannot be found or is older than 2.8.1; a pool
+    is not signed in; for `kimi-code`, a CLI that cannot be found or is older than 2.8.1; for
+    `zcode`, a `ZCode.exe` without its CLI core or without the sign-in of the ZCode CLI; a pool
     whose last read failed or returned a non-fatal warning; stale data; and
     `auto` mode without a `source` on a pool that has one. Two more warnings cover usage-source
     drift: one per mapped field the source stopped returning (`usage source <source> no longer
@@ -583,6 +593,13 @@ are disabled with `approval_policy=never`. On Windows, jobs use the `unelevated`
 needs no administrator setup. Read jobs pass `-s read-only`; write jobs pass `-s workspace-write`
 and can change files in the working directory.
 
+**ZCode.** Read jobs run in ZCode's plan mode, where every change to a file is refused; write
+jobs run in `yolo` mode, where no tool asks for approval, so a write job can change any file
+your user can touch. Each job runs under a profile of the gateway's own, `zcode-home` in the
+gateway home directory, so the plugins, hooks, skills and MCP servers of your ZCode setup are
+not loaded into jobs. The gateway knows no documented ZCode setting that confines writes; see
+the harness's documentation.
+
 ## 5. Start the gateway
 
 In a separate terminal that remains open:
@@ -665,7 +682,10 @@ WantedBy=default.target
 `ExecStart` to the `agent-router` that `uv tool dir --bin` points to. The user manager does not
 read your shell profile, so `PATH` must contain the directories of the harness CLIs; if
 `command -v claude opencode kimi codex` prints other directories, add them, or set
-`[backends.<name>] executable`.
+`[backends.<name>] executable`. ZCode needs no `PATH` entry, only
+`[backends.zcode] executable` and its two sign-in variables in the unit
+(`Environment=ZCODE_CREDENTIALS_FILE=…` and `Environment=ZCODE_CREDENTIAL_SECRET=…`); a file
+with the secret, `ZCODE_CREDENTIAL_SECRET_FILE`, keeps the secret itself out of the unit.
 
 Enable and start it, then check it:
 
@@ -816,6 +836,7 @@ $targets = @{
   "opencode"    = "$HOME/.config/opencode/skills"
   "cline"       = "$HOME/.cline/skills"
   "codex"       = "$HOME/.agents/skills"
+  "zcode"       = "$HOME/.zcode/skills"
 }
 foreach ($h in $targets.Keys) {
   New-Item -ItemType Directory -Force $targets[$h] | Out-Null
@@ -835,6 +856,7 @@ kimi-code $HOME/.kimi-code/skills
 opencode $HOME/.config/opencode/skills
 cline $HOME/.cline/skills
 codex $HOME/.agents/skills
+zcode $HOME/.zcode/skills
 EOF
 ```
 
@@ -863,6 +885,95 @@ Insert the printed `statusLine` key into `~/.claude/settings.json`. If you alrea
 it will be replaced. After this, `doctor` shows the age of the last signal. The signal reports Claude
 limits only, so `[statusline] pool` must name the pool of your Claude Code routes (`claude-pro` in
 the template); the examples without Claude Code leave `[statusline]` out.
+
+## 11. ZCode (Z.AI GLM Coding Plan)
+
+ZCode ships its CLI inside the desktop app, which puts no `zcode` command on PATH: set
+`[backends.zcode] executable` as described below. Its routes run on the `zai-coding-plan` pool
+with the GLM models of the plan.
+
+1. **Executable.** Set `[backends.zcode] executable` to `ZCode.exe`. The gateway starts the CLI
+   core it finds next to it, `resources\glm\zcode.cjs`; `agent-router doctor` prints the version
+   of that core (0.18.4 or newer is needed) and warns when the core or the sign-in is missing.
+
+   ```toml
+   [backends.zcode]
+   executable = "C:/Program Files/ZCode/ZCode.exe"
+   ```
+
+2. **Sign in once through the CLI.** The sign-in made in the desktop app is not enough: a
+   headless run sees only a sign-in made by the CLI itself, and a core started on its own cannot
+   use the credential store of the desktop app. The CLI then keeps its credentials in a file of
+   its own, encrypted with a secret, and both come from the environment: `ZCODE_CREDENTIALS_FILE`
+   (the file) and `ZCODE_CREDENTIAL_SECRET` (the secret). They belong to the gateway alone: set
+   them in the process that runs this sign-in and in the one that starts the gateway, never at
+   user or machine level. The desktop app reads the same two names; started after a user-level
+   variable was set, it inherits the variable, takes that secret for its own store and can no
+   longer sign in (`System credential storage is unavailable`). PowerShell, with the ZCode paths
+   of your machine:
+
+   ```powershell
+   $zcode = "C:\Program Files\ZCode"
+   $dir = Join-Path $env:USERPROFILE ".agent-router\zcode"
+   New-Item -ItemType Directory -Force -Path $dir | Out-Null
+   $bytes = New-Object byte[] 32
+   [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+   $secret = -join ($bytes | ForEach-Object { $_.ToString("x2") })
+   $env:ZCODE_CREDENTIAL_SECRET = $secret
+   $env:ZCODE_CREDENTIALS_FILE = Join-Path $dir "credentials.json"
+   $env:ELECTRON_RUN_AS_NODE = "1"
+   $env:ZCODE_BUILTIN_PROVIDER_CONFIG_FILE = Join-Path $zcode "resources\config\provider\zcode-builtin.json"
+   $env:ZCODE_BUILTIN_PROVIDER_BUNDLED_CONFIG_FILE = $env:ZCODE_BUILTIN_PROVIDER_CONFIG_FILE
+   & "$zcode\ZCode.exe" "$zcode\resources\glm\zcode.cjs" login zai
+   ```
+
+   The last command opens a browser for the Z.AI sign-in (`--no-browser` prints the link
+   instead). The secret is random and at least 32 bytes long; on a headless server a readable
+   file of 32–4096 bytes works in its place, as `ZCODE_CREDENTIAL_SECRET_FILE`. The gateway sets
+   the three `ELECTRON_RUN_AS_NODE` / `ZCODE_BUILTIN_…` variables for every job itself; you set
+   them here only because the `login` command runs outside the gateway.
+
+   `$secret` lives in that PowerShell window only: put it where the start of the gateway reads
+   it (Windows Credential Manager, a password manager) before you close the window. It encrypts
+   the credentials file, so a lost secret means a new sign-in.
+
+   The gateway does not store the secret or the file path: every job inherits them from the
+   environment of the gateway. A terminal that runs `agent-router serve` needs both variables
+   in that terminal alone; a start script sets them in its own environment, reading the secret
+   from its store, before it runs `serve`; a service definition needs the same two variables.
+   Never put the secret into `config.toml`, a script or a repository. A job that does not see
+   them fails with `zcode is not signed in for headless runs`.
+
+3. **Routes.** `init` finds no ZCode on PATH, so it leaves the nine `zcode/...` routes of the
+   template commented out in `config.toml`: uncomment them and set `enabled = true` on the ones
+   to use. A model is `<model>$<reasoning level>`, with the levels `low`, `high`
+   and `max`: `GLM-5.4$high`. Without `$level` the model runs at `max`; another account
+   provider of ZCode is written in full,
+   `account:zai-team-coding-plan/GLM-5.3$low`. A level other than these three makes the job
+   fail at launch. ZCode runs its default model without a word when it does not know the model
+   of a route, so the gateway compares the model the run reports with the route: a job that ran
+   on another model fails with `zcode ran <model> instead of <model>`, and the route pauses for
+   `tasks.model_unavailable_cooldown_s`. The template gives every ZCode route the `model_key` of
+   its model, the same key the OpenCode and Cline routes of that model carry, so a review of a
+   job never goes to the model that wrote it, whichever harness served that model.
+
+4. **Usage.** The `zai-coding-plan` pool can read the 5-hour and weekly limits of the plan from
+   the Z.AI usage API. Uncomment these lines under the pool:
+
+   ```toml
+     [pools.usage]
+     source = "zai-coding-plan"  # read the plan's usage from the Z.AI usage API
+     api_key_env = "ZAI_CODING_PLAN_API_KEY"
+     windows = { five_hour = "5h", weekly = "week" }
+   ```
+
+   `ZAI_CODING_PLAN_API_KEY` holds a coding plan API key. Like the sign-in variables, it is
+   read from the environment of the gateway and never stored.
+
+The first job in a new gateway home takes a few seconds longer: ZCode prepares the profile
+(`zcode-home`, about 80 MB) on first use. Tools started by the job see that profile as their
+user profile: Git still reads your global configuration, because it goes by `HOMEDRIVE` and
+`HOMEPATH`, while programs that keep their settings in the user profile do not see yours.
 
 ## Backup and restore
 
@@ -947,6 +1058,9 @@ See [TROUBLESHOOTING.md](TROUBLESHOOTING.md) for more failure cases and detailed
 | Code `5`, “gateway unavailable” | `agent-router serve` is not running, or another port is used (`AGENT_ROUTER_URL`) |
 | Code `6`, “request denied” | The directory is outside `allowed_roots`, the route is disabled, or the queue is full |
 | `Live …: failed` | Run the harness manually with the same model: authentication usually has not been completed |
+| `zcode is not signed in for headless runs` | The gateway's environment lacks `ZCODE_CREDENTIALS_FILE` or `ZCODE_CREDENTIAL_SECRET`, or the CLI sign-in was never made: see [ZCode](#11-zcode-zai-glm-coding-plan) |
+| `Warning: harness zcode is not signed in for its jobs` from `doctor`, while jobs run | The check reads the environment of the command itself. When a start script or a service unit gives the variables to the gateway, run `doctor` through it. Do not set the variables at user or machine level to silence the warning: the ZCode desktop app inherits them and its sign-in fails |
+| `zcode ran <model> instead of <model>` | ZCode does not know the model of the route and silently used its default one: correct the model in `[[routes]]` |
 | `status`: “no data” | The window is not calibrated (step 7) |
 | `shim argument contains an unsafe character '#'` | OpenCode is installed as `opencode.cmd` (npm), and a model with effort `#variant` is not passed through `.cmd`. Specify the `.exe` directly: `[backends.opencode] executable = ".../npm/node_modules/@opencode/cli/bin/opencode.exe"` (the path is in the last line of `opencode.cmd`) |
 | `variant unavailable for opencode-go/<model>: <variant>` | The model does not have this effort. See the model's `reasoning_options` in `~/.cache/opencode/models.json`; if empty, do not add a `#…` suffix |

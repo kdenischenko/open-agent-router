@@ -118,13 +118,14 @@ def test_unknown_path_is_json_404(client, tokens):
 # --- snapshot ---------------------------------------------------------------------
 
 
-def test_snapshot_has_four_pools_and_fields(client, tokens, clock):
+def test_snapshot_has_five_pools_and_fields(client, tokens, clock):
     body = client.get("/api/v1/snapshot", headers=bearer(tokens.client)).json()
     assert body["now"] == clock.now().isoformat()
     assert [pool["id"] for pool in body["pools"]] == [
         "claude-pro",
         "kimi-code",
         "chatgpt-plus",
+        "zai-coding-plan",
         "opencode-go",
     ]
     for pool in body["pools"]:
@@ -134,7 +135,7 @@ def test_snapshot_has_four_pools_and_fields(client, tokens, clock):
         for window in pool["windows"]:
             assert set(window) == WINDOW_FIELDS
             assert window["known"] is False and window["note"]
-    assert [window["id"] for window in body["pools"][3]["windows"]] == ["5h", "week", "month"]
+    assert [window["id"] for window in body["pools"][4]["windows"]] == ["5h", "week", "month"]
 
 
 def test_snapshot_usage_has_exact_fields_and_drift_state(config, store, clock):
@@ -249,6 +250,19 @@ def test_snapshot_json_values(config, store, clock):
     json.dumps(snapshot_json(snapshot, store), allow_nan=False)
 
 
+ZCODE_ROUTES = (
+    "zcode/glm-5.3-flash-high",
+    "zcode/glm-5.3-flash-low",
+    "zcode/glm-5.3-flash-max",
+    "zcode/glm-5.3-high",
+    "zcode/glm-5.3-low",
+    "zcode/glm-5.3-max",
+    "zcode/glm-5.4-high",
+    "zcode/glm-5.4-low",
+    "zcode/glm-5.4-max",
+)
+
+
 def test_advise_and_decision_json(config, store, clock):
     now = clock.now()
     reset = now + timedelta(days=15)
@@ -275,6 +289,7 @@ def test_advise_and_decision_json(config, store, clock):
         "codex/gpt-6.2-sol": "route disabled",
         "codex/gpt-6.1-terra": "route disabled",
         "codex/gpt-6.2-astra": "route disabled",
+        **dict.fromkeys(ZCODE_ROUTES, "route disabled"),
         "opencode-cli/glm-5.3-flash": "does not serve tier standard",
     }
     from_kimi = advise(config, snapshot, "standard", "kimi-code")

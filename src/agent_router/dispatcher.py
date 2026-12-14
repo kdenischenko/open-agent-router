@@ -1186,6 +1186,9 @@ class Dispatcher(RecoveryMixin):
                 )
         else:
             parsed = adapter.parse(stdout, stderr, done.exit_code)
+            check_model = getattr(adapter, "check_model", None)
+            if check_model is not None:
+                parsed = check_model(parsed, route.model or "", stdout)
             tokens = (parsed.tokens_in, parsed.tokens_out, parsed.cost_usd)
             outcome = parsed.status
             error = _safe_error(parsed.error, cwd) if parsed.error is not None else None

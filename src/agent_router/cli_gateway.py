@@ -16,6 +16,7 @@ from pathlib import Path
 import typer
 
 from agent_router import __version__, selfupdate
+from agent_router.adapters.base import login_warning
 from agent_router.auth import TokenFileError, ensure_tokens
 from agent_router.cli_common import (
     _config,
@@ -146,6 +147,18 @@ def _init_hints(config: Config, found: list[str], on_path: set[str]) -> list[str
                 "pool opencode-go: limit_usd = 10 is a placeholder, "
                 "set your plan limits in config.toml"
             )
+
+    # the ZCode core is part of the desktop bundle, so PATH never has it
+    if "zcode" in found:
+        warning = login_warning("zcode", load_harness("zcode").adapter)
+        if warning:
+            hints.append(warning)
+    else:
+        hints.append(
+            "harness zcode: not found: set [backends.zcode] executable to ZCode.exe and sign in "
+            "once with the ZCode CLI (docs/INSTALL.md), then uncomment its [[routes]] blocks "
+            "and set enabled = true on one"
+        )
 
     enabled = [route for route in config.routes if route.enabled]
     tier = _suggested_tier(enabled)

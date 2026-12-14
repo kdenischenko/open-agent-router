@@ -6,7 +6,7 @@ This document describes how the code works today. It reflects the implementation
 ## Overview
 
 agent-router is a local gateway that distributes coding jobs between AI subscription harnesses
-(Claude Code, Kimi Code, OpenCode, Codex, Cline). An orchestrator (typically one of these same harnesses
+(Claude Code, Kimi Code, OpenCode, Codex, Cline, ZCode). An orchestrator (typically one of these same harnesses
 running the `agent-router-delegate` skill, or a human using the CLI) submits a job: a prompt, a
 working directory, a mode, and optional hints. The gateway classifies the job's difficulty,
 picks a route by a deterministic policy over the remaining subscription quotas, asks for human
@@ -17,7 +17,7 @@ delegated to a harness.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/architecture-dark.svg">
-  <img src="assets/architecture-light.svg" alt="Architecture: an orchestrator agent reaches the gateway through the CLI or the MCP server and you through the dashboard; inside the gateway the HTTP API checks tokens, the dispatcher keeps the queue and asks the tier classifier and the route policy, the ledger feeds pace and blocks to the policy, and the runner starts a coding agent CLI; usage figures reach the ledger from calibration, the Claude Code status line, scheduled Claude Code /usage reads, the OpenCode Go usage API, scheduled Codex and Kimi Code usage reads, the opencode stats counter and the harness journal">
+  <img src="assets/architecture-light.svg" alt="Architecture: an orchestrator agent reaches the gateway through the CLI or the MCP server and you through the dashboard; inside the gateway the HTTP API checks tokens, the dispatcher keeps the queue and asks the tier classifier and the route policy, the ledger feeds pace and blocks to the policy, and the runner starts a coding agent CLI; usage figures reach the ledger from calibration, the Claude Code status line, scheduled Claude Code /usage reads, the OpenCode Go usage API, scheduled Codex and Kimi Code usage reads, the Z.AI usage API, the opencode stats counter and the harness journal">
 </picture>
 
 ## Concepts
@@ -36,7 +36,7 @@ delegated to a harness.
 - **Job** — a unit of work: prompt, working directory, mode, caller, optional pool exclusions,
   and resulting lifecycle.
 - **Harness** (also **executor**) — the agent CLI that runs a job: `claude`, `opencode`,
-  `codex`, `cline` or `kimi`.
+  `codex`, `cline`, `kimi` or `zcode`.
 - **Attempt** — one execution of a job on one route. A job may have several attempts (fallback).
 - **Caller** — who submitted the job; `[callers]` maps a caller name to a pool, and that pool is
   excluded from routing (a caller uses its own subscription directly).
@@ -107,7 +107,11 @@ keeps it.
 Model availability: when an adapter reports that the route's model is unavailable (OpenCode
 prints `provider.no-route: Model unavailable: <provider>/<model>`; the outcome carries
 `model_unavailable`), a single such failure takes the route out of rotation for
-`tasks.model_unavailable_cooldown_s` (default 1800 s). The exclusion is per route, held in
+`tasks.model_unavailable_cooldown_s` (default 1800 s). ZCode does not report it at all — when
+it does not know the route's model it runs its default model and exits 0 — so an adapter may
+declare `check_model(parsed, model, stdout)`: the dispatcher calls it after a run that parsed
+as ok, and the zcode adapter turns a run on another model, or on a model the output does not
+name, into the same `model_unavailable` error. The exclusion is per route, held in
 memory by the dispatcher (a restart clears it); the pool and its other routes are not affected,
 and the failure is otherwise an ordinary `error` outcome — a gateway-chosen job is retried on
 the next route, a pinned one fails. A report printed before the harness hangs is honored when
@@ -283,7 +287,7 @@ a warning or a log, and a bad ready line is reported without the response-shape 
 HTTP body is logged redacted. The source never reads Kimi Code credentials; the CLI uses the
 user's own `kimi login`. The CLI path is `kimi` from `PATH` unless the pool sets `[pools.usage]
 executable`; `doctor` warns when the CLI is missing or older than 2.8.1.
-On `malformed_response`, all four sources log a warning containing only the answer's redacted
+On `malformed_response`, all five sources log a warning containing only the answer's redacted
 shape: raw byte length, JSON key names, value types, string and list lengths, and allowlisted event
 type names. Other strings and all numbers and ids are omitted; unparseable, empty or truncated
 output logs only its byte length and parse failure.
@@ -501,8 +505,9 @@ group), or a file under the working directory changed (the newest mtime of the t
 `.git`, `.venv`, `node_modules`, `__pycache__` and the attempt's own log directory; the walk
 stops after 20000 files). A signal that cannot be read is absent, not an error. The idle error
 then names the last sign of life (`executor showed no progress for 600 s; last activity: files
-640 s ago`). Kimi and codex declare it: kimi prints one JSON line per finished message, so a long
-answer or a running subagent looks like silence, and Codex is silent while the model reasons. The
+640 s ago`). Kimi, codex and zcode declare it: kimi prints one JSON line per finished message,
+so a long answer or a running subagent looks like silence, Codex is silent while the model
+reasons, and ZCode while a tool runs. The
 other adapters use output as their sign of life. The hard cap applies either way.
 
 OpenCode runs with `--standalone` so its session uses a private server in the child process tree;
@@ -534,6 +539,22 @@ Adapters (`adapters/`) build argv/stdin and parse output:
 - **cline** — `cline --json -P <provider> -m <model> [--plan | --auto-approve true] -- <prompt>`;
   read maps to `--plan`, write to `--auto-approve`; the `run_result` event carries tokens and
   cost; spend source `journal`.
+- **zcode** — `ZCode.exe resources\glm\zcode.cjs -p <text> --mode <mode> --output-format
+  stream-json --no-color`: the CLI core of the ZCode desktop app, started with
+  `ELECTRON_RUN_AS_NODE=1` and found next to the executable named in
+  `[backends.zcode] executable` (the desktop app adds no `zcode` to PATH). The prompt is the argument of
+  `-p`, or goes through `--attach <prompt file>` for a shim or a long prompt. The core has no
+  flag for the model: each job gets a provider config file next to its prompt with the model and
+  reasoning level of the route (`<model>$<level>`), and runs under
+  `USERPROFILE=<gateway home>\zcode-home`, so the plugins, hooks, skills and MCP servers of the
+  user's ZCode setup are not loaded; the sign-in of the ZCode CLI (`ZCODE_CREDENTIALS_FILE`,
+  `ZCODE_CREDENTIAL_SECRET`) is inherited from the gateway's environment. Read maps to `plan`,
+  write to `yolo`. The closing `result` event carries the answer, tokens and session id; when
+  plan mode ends with a denied `ExitPlanMode`, the plan of that tool call is the answer. A
+  `turn.failed` event makes the run a failure whatever text and exit code follow it. Spend
+  source `journal`; `quiet_while_working`; `check_model`. `version_command` runs the core's
+  `--version`, because `ZCode.exe --version` would open the desktop app, and `login_env` with
+  `login_hint` let `doctor` and `init` name a missing sign-in.
 
 Every adapter prepends a preamble to the prompt: work only in the given directory, no
 `git commit` / `git push` / history rewriting, no long-running background processes, end with a
@@ -810,7 +831,7 @@ the gateway wait after admission.
 | `winjob.py` | Windows job objects: every process an attempt starts stops with the attempt |
 | `worktree.py` | Git snapshots, changed-file detection, path sanitizing |
 | `adapters/base.py` | Adapter protocol, preamble, outcome settling, limit hints |
-| `adapters/{kimi,claude,opencode,codex,cline}.py` | Per-harness argv and output parsing |
+| `adapters/{kimi,claude,opencode,codex,cline,zcode}.py` | Per-harness argv and output parsing |
 | `collectors/claude_statusline.py` | Status-line JSON to observations |
 | `collectors/claude_code_usage.py` | `claude-code` usage source: `/usage` of the Claude Code CLI |
 | `collectors/codex_usage.py` | `codex` usage source: ChatGPT plan limits from the Codex CLI app-server |
@@ -818,6 +839,7 @@ the gateway wait after admission.
 | `collectors/opencode_go_usage.py` | `opencode-go` usage source: OpenCode Go usage endpoint |
 | `collectors/opencode_stats.py` | `opencode stats` counter sampler |
 | `collectors/response_shape.py` | Redacted logging of the shape of a malformed usage-source answer |
+| `collectors/zai_coding_plan_usage.py` | `zai-coding-plan` usage source: 5-hour and weekly limits from the Z.AI usage API |
 
 ## Planned
 

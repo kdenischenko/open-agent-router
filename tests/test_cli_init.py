@@ -340,6 +340,69 @@ def test_init_names_disabled_routes_of_found_harness(
     assert "no enabled route: jobs are rejected" in output
 
 
+def test_init_without_zcode_says_how_to_set_it_up(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # the ZCode core is part of the desktop bundle, so it is never on PATH
+    output = _init_with(runner, monkeypatch, ["kimi"])
+
+    line = next(line for line in output.splitlines() if "harness zcode" in line)
+    assert "not found" in line
+    assert "[backends.zcode] executable" in line and "ZCode.exe" in line
+
+
+def test_init_with_zcode_and_no_sign_in_names_the_variables(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for variable in (
+        "ZCODE_CREDENTIALS_FILE",
+        "ZCODE_CREDENTIAL_SECRET",
+        "ZCODE_CREDENTIAL_SECRET_FILE",
+    ):
+        monkeypatch.delenv(variable, raising=False)
+    output = _init_with(runner, monkeypatch, ["kimi", "zcode"])
+
+    line = next(line for line in output.splitlines() if "harness zcode is not signed in" in line)
+    assert "ZCODE_CREDENTIALS_FILE not set" in line
+    assert "ZCODE_CREDENTIAL_SECRET or ZCODE_CREDENTIAL_SECRET_FILE not set" in line
+
+
+def test_init_with_zcode_and_a_sign_in_adds_no_warning(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ZCODE_CREDENTIALS_FILE", "credentials.json")
+    monkeypatch.setenv("ZCODE_CREDENTIAL_SECRET", "placeholder")
+    monkeypatch.delenv("ZCODE_CREDENTIAL_SECRET_FILE", raising=False)
+    output = _init_with(runner, monkeypatch, ["kimi", "zcode"])
+
+    assert "harness zcode is not signed in" not in output
+    line = next(line for line in output.splitlines() if "harness zcode" in line)
+    assert "routes are disabled" in line
+
+
+def test_init_counts_zcode_as_found_when_its_executable_is_set(
+    home: Path, runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ZCode is never on PATH: a configured [backends.zcode] executable is how it is found
+    _init_with(runner, monkeypatch, ["kimi"])
+    config_file = home / "config.toml"
+    lines = config_file.read_text(encoding="utf-8").splitlines()
+    at = lines.index("[backends.zcode]") + 1
+    assert lines[at].startswith("executable")
+    lines[at] = f'executable = "{Path(sys.executable).as_posix()}"'
+    config_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    monkeypatch.setenv("ZCODE_CREDENTIALS_FILE", "credentials.json")
+    monkeypatch.setenv("ZCODE_CREDENTIAL_SECRET", "placeholder")
+    monkeypatch.delenv("ZCODE_CREDENTIAL_SECRET_FILE", raising=False)
+
+    output = _init_with(runner, monkeypatch, ["kimi"])
+
+    # a first init that found no ZCode leaves its routes commented out
+    assert "harness zcode: not found" not in output
+    line = next(line for line in output.splitlines() if "harness zcode" in line)
+    assert "no routes in config.toml" in line and "uncomment" in line
+
+
 def test_init_warns_about_placeholder_usd_limits(
     runner: CliRunner, monkeypatch: pytest.MonkeyPatch
 ) -> None:

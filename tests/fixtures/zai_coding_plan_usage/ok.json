@@ -1,0 +1,32 @@
+{
+  "code": 200,
+  "msg": "操作成功",
+  "data": {
+    "limits": [
+      {
+        "type": "TOKENS_LIMIT",
+        "unit": 3,
+        "number": 5,
+        "percentage": 1,
+        "nextResetTime": 1778753640304
+      },
+      {
+        "type": "TIME_LIMIT",
+        "unit": 5,
+        "number": 1,
+        "usage": 100,
+        "currentValue": 0,
+        "remaining": 100,
+        "percentage": 0,
+        "nextResetTime": 1781345721976,
+        "usageDetails": [
+          { "modelCode": "search-prime", "usage": 0 },
+          { "modelCode": "web-reader", "usage": 0 },
+          { "modelCode": "zread", "usage": 0 }
+        ]
+      }
+    ],
+    "level": "lite"
+  },
+  "success": true
+}
