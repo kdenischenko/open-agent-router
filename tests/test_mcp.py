@@ -401,13 +401,22 @@ def test_job_tools_return_compact_results_by_default(name: str) -> None:
 
 
 @pytest.mark.parametrize("name", ["wait_job", "job_result"])
-@pytest.mark.parametrize("total", [20, 25])
-def test_job_tools_cap_compact_changed_files(name: str, total: int) -> None:
+@pytest.mark.parametrize(("total", "as_tuple"), [(20, False), (25, False), (25, True)])
+def test_job_tools_cap_compact_changed_files(name: str, total: int, as_tuple: bool) -> None:
     gateway = FakeGateway()
     changed_files = [f"src/file_{index}.py" for index in range(total)]
-    gateway.answer = {**_job_answer(), "changed_files": changed_files}
+    gateway.answer = {
+        **_job_answer(),
+        "changed_files": tuple(changed_files) if as_tuple else changed_files,
+    }
 
-    payload = _payload(_call(gateway, name, {"job_id": "j_1"}))
+    if as_tuple:
+        # JSON serialization turns tuples into arrays, so check the tool's return value.
+        tool = mcp_server.build_server(gateway)._tool_manager.get_tool(name)
+        assert tool is not None
+        payload = tool.fn(job_id="j_1")
+    else:
+        payload = _payload(_call(gateway, name, {"job_id": "j_1"}))
 
     assert payload["changed_files"] == changed_files[:20]
     assert payload["changed_files_total"] == total

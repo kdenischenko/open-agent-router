@@ -228,7 +228,7 @@ def build_server(gateway: GatewayClient) -> MCPServer:
     def compact_job(job: dict[str, Any]) -> dict[str, Any]:
         compact = {key: job.get(key) for key in ("id", "status", "route", "text", "error")}
         changed_files = job.get("changed_files")
-        compact["changed_files"] = changed_files[:20] if changed_files is not None else None
+        compact["changed_files"] = list(changed_files[:20]) if changed_files is not None else None
         compact["changed_files_total"] = len(changed_files) if changed_files is not None else None
         if job.get("status") == "failed" and job.get("log_tail"):
             compact["log_tail"] = "\n".join(job["log_tail"].splitlines()[-20:])
