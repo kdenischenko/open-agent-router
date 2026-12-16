@@ -810,7 +810,7 @@ the gateway wait after admission.
 | `policy.py` | Deterministic route filters and ordering |
 | `prices.py` | Price-file parsing and token-based cost estimation |
 | `progress.py` | Live state of a running attempt: bounded log-tail reads and the progress payload |
-| `projects.py` | Project name of a job derived from its directory, including Claude worktrees |
+| `projects.py` | Project name and worktree label for the Jobs list and project filter |
 | `registry.py` | Harness/counter specs, backend resolution, config validation |
 | `route_report.py` | Route scorecard core: rows per route, tier and mode from jobs, attempts, ratings and config quality |
 | `runner.py` | Child-process execution, log capture, timeouts, process-tree kill |

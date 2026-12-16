@@ -99,6 +99,7 @@ class Job:
     prompt_sha256: str | None = None  # hex sha256 of the UTF-8 prompt; same prompt, same hash
     prompt_chars: int | None = None  # prompt length in characters
     tier_pending: bool = False  # tier undecided: awaiting the primary vote or the wait_s deadline
+    worktree_project: str | None = None
 
 
 @dataclass(frozen=True)
