@@ -83,6 +83,10 @@ def _emit_job(job: dict, as_json: bool) -> None:
         typer.echo(json.dumps(job, ensure_ascii=False))
     elif job.get("text"):
         typer.echo(job["text"])
+    elif job.get("result_size") is not None:
+        typer.echo(f"{job['result_path']} ({job['result_size']} bytes)")
+        if job.get("result_head"):
+            typer.echo(job["result_head"])
     status = job["status"]
     if status in {"completed", "partial", "failed", "declined", "cancelled"}:
         _job_summary(job)
@@ -159,6 +163,9 @@ def run(
     text: str | None = typer.Argument(None, help="Job prompt text, or - for standard input"),
     cwd: Path = typer.Option(Path("."), "--cwd", help="Working directory for the job"),
     mode: str = typer.Option("read", "--mode", help="Job mode: read or write"),
+    out: str | None = typer.Option(None, "--out", help="Save a read job result relative to --cwd"),
+    overwrite: bool = typer.Option(False, "--overwrite", help="Replace an existing result file"),
+    include_text: bool = typer.Option(False, "--include-text", help="Include the full file result"),
     tier: str | None = typer.Option(None, "--tier", help="Job tier: cheap, standard or strong"),
     kind: str | None = typer.Option(
         None, "--kind", help="Job kind: code, review, research or other"
@@ -245,9 +252,12 @@ def run(
         ("route", route),
         ("timeout_s", timeout),
         ("review_of", review_of),
+        ("result_path", out),
     ):
         if value is not None:
             body[name] = value
+    if overwrite:
+        body["overwrite"] = True
     if review_of is not None:
         body["kind"] = "review"
     if work is not None or skill or scope is not None:
@@ -266,9 +276,10 @@ def run(
         typer.echo(job_id)
         return
     # a short first wait lets a job that needs approval return at once instead of after 100 s
-    job = _job_request(lambda: client.get(f"/api/v1/jobs/{job_id}/wait", timeout=2))
+    params = {"include_text": "true"} if include_text else {}
+    job = _job_request(lambda: client.get(f"/api/v1/jobs/{job_id}/wait", timeout=2, **params))
     if job["status"] not in TERMINAL and job["status"] != "awaiting_approval":
-        job = _job_request(lambda: client.get(f"/api/v1/jobs/{job_id}/wait", timeout=98))
+        job = _job_request(lambda: client.get(f"/api/v1/jobs/{job_id}/wait", timeout=98, **params))
     _emit_job(job, as_json)
 
 
@@ -278,6 +289,8 @@ def _wait_until(
     timeout_s: float,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
+    *,
+    include_text: bool = False,
 ) -> dict:
     """Poll the job in short requests until it reaches a terminal status or the deadline passes.
 
@@ -293,12 +306,15 @@ def _wait_until(
     down_since: float | None = None
     started = False
     job: dict | None = None
+    params = {"include_text": "true"} if include_text else {}
     while True:
         remaining = timeout_s if not started else deadline - clock()
         if job is not None and remaining <= 0:
             return job
         try:
-            job = client.get(f"/api/v1/jobs/{job_id}/wait", timeout=min(100.0, max(0.0, remaining)))
+            job = client.get(
+                f"/api/v1/jobs/{job_id}/wait", timeout=min(100.0, max(0.0, remaining)), **params
+            )
         except GatewayUnavailable:
             failed_at = clock()
             if down_since is None:
@@ -326,10 +342,11 @@ def wait(
         100, "--timeout", help="How long this command waits, in seconds; the job keeps running"
     ),
     as_json: bool = typer.Option(False, "--json", help="Print JSON instead of text"),
+    include_text: bool = typer.Option(False, "--include-text", help="Include the full file result"),
 ) -> None:
     """Wait for a job and print its result."""
     client = _gateway()
-    job = _job_request(lambda: _wait_until(client, job_id, timeout))
+    job = _job_request(lambda: _wait_until(client, job_id, timeout, include_text=include_text))
     _emit_job(job, as_json)
 
 
@@ -398,9 +415,12 @@ def result(
     job_id: str = typer.Argument(..., help="Job identifier"),
     as_json: bool = typer.Option(False, "--json", help="Print JSON instead of text"),
     verbose: bool = typer.Option(False, "--verbose", help="Include every shadow profile"),
+    include_text: bool = typer.Option(False, "--include-text", help="Include the full file result"),
 ) -> None:
     """Print the status and result of a job without waiting."""
     params = {"verbose": "true"} if verbose else {}
+    if include_text:
+        params["include_text"] = "true"
     job = _job_request(lambda: _gateway().get(f"/api/v1/jobs/{job_id}", **params))
     _emit_job(job, as_json)
     if verbose and not as_json:

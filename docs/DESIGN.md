@@ -77,6 +77,12 @@ Flow per dispatcher tick:
    job's git directory (if present) and the system temp directory to the adapter, and Codex
    adds each directory to the sandbox with `--add-dir`.
 
+A read job with `result_path` uses the ordinary read scheduler and harness mode. On success
+the dispatcher rechecks the destination against the job directory and configured roots,
+writes a temporary file beside the destination, and publishes it atomically before setting
+the job to `completed`. A destination collision without `overwrite` fails the job with
+`result_exists`.
+
 Attempts and fallback: an attempt ends with outcome `ok`, `limit`, `error`, `timeout`, or
 `cancelled`; restart recovery sets `gateway_restarted` on an attempt interrupted by a gateway
 restart. On `limit` the pool is blocked (see below) and, unless the attempt changed files or
