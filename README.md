@@ -305,7 +305,7 @@ option.
 | `run [TEXT]` | Submit a job and wait up to 100 s; `--no-wait` prints the job id, `-` reads the prompt from stdin; without `--route` the gateway alone picks the route, `--route ROUTE` pins it (excluding pools or preferring routes is rejected with `routing_override`: pin a route instead), `--kind KIND` marks the job as `code`, `review`, `research` or `other`, `--work`, repeated `--skill` and `--scope` declare a shadow task profile without changing routing, `--review-of JOB` submits a review kept off the model and pool that wrote the code, `--request-id ID` makes a repeated submit return the existing job |
 | `wait JOB_ID` | Wait for a job and print its result; retries for up to 10 s while the gateway restarts |
 | `logs JOB_ID` | Print the live output of the running attempt (route, elapsed time, last sign of life, tail of the attempt log); `--follow` keeps printing new lines until the job ends |
-| `result JOB_ID` | Print the status and result of a job without waiting; `--verbose` includes all shadow profiles |
+| `result [JOB_ID]` | Print the status and result of a job without waiting. Use `--request-id ID` to look up an existing job by its submit key. `--verbose` includes all shadow profiles |
 | `rate JOB_ID good\|bad\|partial` | Rate a finished job; the last rating wins, a `--note` is stored as hash and length only |
 | `jobs` | List jobs with status, route, tier and creation time, optionally by `--status` |
 | `cancel JOB_ID` | Cancel a queued or running job |
@@ -319,6 +319,10 @@ option.
 | `profile report` | Compare extractor agreement, errors and latency; show shadow work/skill/source distributions and model-family × work outcomes; good ratings exclude technical failures, cells with fewer than 5 jobs are marked; `--json` prints all aggregates |
 | `report optimizer` | Compare recorded shadow cost choices, quota shares, substitutions and observed outcomes; `--json` prints aggregates |
 | `report routes` | Scorecard with one row per route, tier and mode: job and attempt outcomes, rating shares, duration/token/cost medians (estimates marked `~`); rows with at least 5 jobs are ranked by good share, the rest are listed as unranked; `--since DATE` limits the window, `--json` prints the rows |
+
+After a lost submit response, run `agent-router result --request-id ID` to recover the job
+without submitting work. If the submit specified a caller, add `--caller NAME` with that
+same name. A key missing from that caller's namespace returns `not_found`.
 
 SQLite keeps job history forever by default. To bound it, set `retention_days = 30` in `[storage]`,
 then run `agent-router purge`. Age is measured from the job's finish time. Queued, running and

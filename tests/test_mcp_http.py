@@ -243,10 +243,22 @@ def test_http_submit_records_the_mcp_client_as_caller(live, gateway) -> None:
                     "prompt": "test job\nfake: exit 0\n",
                     "cwd": gateway.cwd(),
                     "caller": "claude-code",
+                    "request_id": "req-1",
                 },
             )
             assert not result.is_error, result.content
-            return json.loads(result.content[0].text)["job_id"]
+            job_id = json.loads(result.content[0].text)["job_id"]
+            before = gateway.jobs.list(limit=10)
+            found = await client.call_tool(
+                "job_result", {"request_id": "req-1", "caller": "claude-code", "verbose": True}
+            )
+            assert not found.is_error, found.content
+            assert json.loads(found.content[0].text)["id"] == job_id
+            missing = await client.call_tool("job_result", {"request_id": "missing"})
+            assert missing.is_error
+            assert "not_found" in missing.content[0].text
+            assert gateway.jobs.list(limit=10) == before
+            return job_id
 
     job_id = anyio.run(main)
     response = httpx.get(

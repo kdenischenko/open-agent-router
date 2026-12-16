@@ -677,6 +677,36 @@ def test_result_reads_job_with_client_token(runner: CliRunner, gateway: FakeGate
     assert gateway.tokens_used == [gateway.client_token]
 
 
+def test_result_reads_by_request_id(runner: CliRunner, gateway: FakeGateway) -> None:
+    result = runner.invoke(
+        cli.app, ["result", "--request-id", "req-1", "--caller", "agent-a", "--verbose", "--json"]
+    )
+
+    assert result.exit_code == 0
+    assert json.loads(result.stdout)["id"] == "job-1"
+    assert gateway.calls == [
+        (
+            "GET",
+            "/api/v1/jobs/by-request-id",
+            {"request_id": "req-1", "caller": "agent-a", "verbose": "true"},
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    "args", [[], ["job-1", "--request-id", "req-1"], ["job-1", "--caller", "x"]]
+)
+def test_result_requires_one_identifier(runner, gateway, args) -> None:
+    result = runner.invoke(cli.app, ["result", *args])
+
+    assert result.exit_code == 2
+    message = (
+        "specify --request-id when using --caller" if "--caller" in args else "provide exactly one"
+    )
+    assert message in result.output
+    assert gateway.calls == []
+
+
 # --- ratings ------------------------------------------------------------------------
 
 

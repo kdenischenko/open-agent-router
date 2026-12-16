@@ -1816,6 +1816,21 @@ def test_request_id_is_scoped_per_caller(api, rig) -> None:
     assert mine.status_code == 201 and anonymous.status_code == 201
     assert mine.json()["job_id"] != anonymous.json()["job_id"]
 
+    before = rig.jobs.list(limit=10)
+    path = "/api/v1/jobs/by-request-id"
+    params = {"request_id": "req-1"}
+    for caller, expected in (("agent-a", mine), (None, anonymous)):
+        query = {**params, "caller": caller} if caller else params
+        response = api.get(path, params=query, headers=cl(rig))
+        assert response.status_code == 200
+        assert response.json()["id"] == expected.json()["job_id"]
+
+    for headers in (cl(rig), adm(rig)):
+        response = api.get(path, params={**params, "caller": "kimi-code"}, headers=headers)
+        assert response.status_code == 404
+        assert response.json()["error"]["code"] == "not_found"
+    assert rig.jobs.list(limit=10) == before
+
 
 @requires_git
 @pytest.mark.parametrize(

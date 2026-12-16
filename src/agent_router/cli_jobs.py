@@ -395,13 +395,26 @@ def logs(
 
 
 def result(
-    job_id: str = typer.Argument(..., help="Job identifier"),
+    job_id: str | None = typer.Argument(None, help="Job identifier"),
     as_json: bool = typer.Option(False, "--json", help="Print JSON instead of text"),
     verbose: bool = typer.Option(False, "--verbose", help="Include every shadow profile"),
+    request_id: str | None = typer.Option(None, "--request-id", help="Submit request identifier"),
+    caller: str | None = typer.Option(None, "--caller", help="Caller used for the submit"),
 ) -> None:
     """Print the status and result of a job without waiting."""
+    if (job_id is None) == (request_id is None):
+        raise typer.BadParameter("provide exactly one of job_id and --request-id")
+    if caller is not None and request_id is None:
+        raise typer.BadParameter("specify --request-id when using --caller")
+
     params = {"verbose": "true"} if verbose else {}
-    job = _job_request(lambda: _gateway().get(f"/api/v1/jobs/{job_id}", **params))
+    path = f"/api/v1/jobs/{job_id}"
+    if request_id is not None:
+        path = "/api/v1/jobs/by-request-id"
+        params["request_id"] = request_id
+        if caller is not None:
+            params["caller"] = caller
+    job = _job_request(lambda: _gateway().get(path, **params))
     _emit_job(job, as_json)
     if verbose and not as_json:
         for profile in job.get("task_profiles", []):
