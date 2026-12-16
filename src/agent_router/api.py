@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import hashlib
 import json
 import logging
@@ -24,6 +25,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    StrictBool,
     StrictFloat,
     StrictInt,
     StrictStr,
@@ -426,6 +428,8 @@ class JobBody(BaseModel):
     review_of: Annotated[StrictStr, Field(min_length=1)] | None = None
     request_id: StrictStr | None = None  # format checked later: bad_request_id, not bad_request
     task_profile: dict[str, Any] | None = None
+    result_path: StrictStr | None = None
+    overwrite: StrictBool = False
 
 
 class RatingBody(BaseModel):
@@ -489,6 +493,8 @@ def submit_job_created(gateway: Gateway, body: JobBody) -> tuple[Job, bool]:
         review_of=body.review_of,
         request_id=body.request_id,
         task_profile=task_profile,
+        result_path=body.result_path,
+        overwrite=body.overwrite,
     )
     try:
         return dispatcher.submit_tracked(request)
@@ -502,9 +508,15 @@ def job_json(
     attempts: Sequence[Attempt],
     rating: Rating | None = None,
     task_profile: TaskProfileRecord | None = None,
+    *,
+    include_text: bool | None = None,
 ) -> dict[str, Any]:
     """Job state and result; the prompt and tokens are not included."""
-    tail = next((a.log_tail for a in reversed(attempts) if a.log_tail), None)
+    if include_text is None:
+        include_text = job.request.result_path is None
+    tail = None
+    if include_text:
+        tail = next((a.log_tail for a in reversed(attempts) if a.log_tail), None)
     return {
         "id": job.id,
         "status": job.status,
@@ -537,7 +549,16 @@ def job_json(
             }
             for a in attempts
         ],
-        "text": job.text,
+        "text": job.text if include_text else None,
+        **(
+            {
+                "result_path": job.request.result_path,
+                "result_size": job.result_size,
+                "result_head": job.result_head,
+            }
+            if job.request.result_path is not None
+            else {}
+        ),
         "changed_files": None if job.changed_files is None else list(job.changed_files),
         "violations": list(job.violations),
         "error": None
@@ -559,6 +580,7 @@ def stored_job_json(
     rating: Rating | None = None,
     *,
     verbose: bool = False,
+    include_text: bool | None = None,
 ) -> dict[str, Any]:
     records = []
     try:
@@ -569,7 +591,9 @@ def stored_job_json(
             records = [profile] if profile else []
     except Exception:
         logging.getLogger(__name__).exception("task profiles unavailable: %s", job.id)
-    data = job_json(job, attempts, rating, records[0] if records else None)
+    data = job_json(
+        job, attempts, rating, records[0] if records else None, include_text=include_text
+    )
     if verbose:
         data["task_profiles"] = [profile_json(record) for record in records]
     return data
@@ -807,7 +831,9 @@ def api_router(gateway: Gateway) -> APIRouter:
         }
 
     @router.get("/jobs/{job_id}")
-    def get_job(job_id: str, role: Role = client, verbose: bool = False) -> dict[str, Any]:
+    def get_job(
+        job_id: str, role: Role = client, verbose: bool = False, include_text: bool | None = None
+    ) -> dict[str, Any]:
         dispatcher = tasks()
         job = dispatcher.jobs.get(job_id)
         if job is None:
@@ -818,6 +844,7 @@ def api_router(gateway: Gateway) -> APIRouter:
             dispatcher.jobs.attempts(job_id),
             dispatcher.jobs.last_rating(job_id),
             verbose=verbose,
+            include_text=include_text,
         )
 
     @router.get("/jobs/{job_id}/progress")
@@ -831,7 +858,11 @@ def api_router(gateway: Gateway) -> APIRouter:
 
     @router.get("/jobs/{job_id}/wait")
     async def wait_job(
-        job_id: str, request: Request, timeout: float = WAIT_MAX_S, role: Role = client
+        job_id: str,
+        request: Request,
+        timeout: float = WAIT_MAX_S,
+        role: Role = client,
+        include_text: bool | None = None,
     ) -> Any:
         """Waits for a terminal status or an approval prompt without holding a server thread.
 
@@ -859,11 +890,14 @@ def api_router(gateway: Gateway) -> APIRouter:
                         dispatcher.jobs.last_rating, job_id, limiter=wait_read_limiter
                     )
                     return await to_thread.run_sync(
-                        stored_job_json,
-                        dispatcher.jobs,
-                        job,
-                        attempts,
-                        rating,
+                        functools.partial(
+                            stored_job_json,
+                            dispatcher.jobs,
+                            job,
+                            attempts,
+                            rating,
+                            include_text=include_text,
+                        ),
                         limiter=wait_read_limiter,
                     )
                 if await request.is_disconnected():
@@ -872,7 +906,15 @@ def api_router(gateway: Gateway) -> APIRouter:
                         dispatcher.jobs.last_rating, job_id, limiter=wait_read_limiter
                     )
                     return await to_thread.run_sync(
-                        stored_job_json, dispatcher.jobs, job, (), rating, limiter=wait_read_limiter
+                        functools.partial(
+                            stored_job_json,
+                            dispatcher.jobs,
+                            job,
+                            (),
+                            rating,
+                            include_text=include_text,
+                        ),
+                        limiter=wait_read_limiter,
                     )
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(changed.wait(), min(WAIT_SAFETY_S, left))

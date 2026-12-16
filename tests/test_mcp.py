@@ -214,6 +214,19 @@ def test_submit_job_uses_the_mcp_client_as_caller(client_name: str, expected_cal
     assert gateway.calls[0][2]["caller"] == expected_caller
 
 
+def test_submit_job_sends_file_options() -> None:
+    gateway = FakeGateway()
+    _call(
+        gateway,
+        "submit_job",
+        {"prompt": "summarize", "cwd": "C:/work", "result_path": "report.md", "overwrite": True},
+    )
+    body = gateway.calls[0][2]
+    assert body["mode"] == "read"
+    assert body["result_path"] == "report.md"
+    assert body["overwrite"] is True
+
+
 def test_submit_job_sends_task_profile() -> None:
     gateway = FakeGateway()
     profile = {"work": "review", "skills": ["code-review"], "scope": "multi_module"}
@@ -529,6 +542,26 @@ def _job_answer() -> dict[str, Any]:
         "created_at": "2026-11-25T12:00:00+00:00",
         "finished_at": "2026-11-25T12:01:00+00:00",
     }
+
+
+@pytest.mark.parametrize("name", ["wait_job", "job_result"])
+def test_job_tools_return_file_metadata_without_text(name: str) -> None:
+    gateway = FakeGateway()
+    gateway.answer = {
+        **_job_answer(),
+        "text": None,
+        "result_path": "report.md",
+        "result_size": 1024,
+        "result_head": "summary",
+    }
+
+    payload = _payload(_call(gateway, name, {"job_id": "j_1", "include_text": False}))
+
+    assert gateway.calls[0][2]["include_text"] is False
+    assert payload["text"] is None
+    assert payload["result_path"] == "report.md"
+    assert payload["result_size"] == 1024
+    assert payload["result_head"] == "summary"
 
 
 @pytest.mark.parametrize("name", ["wait_job", "job_result"])

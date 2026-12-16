@@ -1277,6 +1277,92 @@ def test_writers_of_one_repo_in_other_case_run_in_turn(make_rig) -> None:
 
 
 @requires_git
+@pytest.mark.parametrize("second_path", ["second.md", None])
+def test_read_jobs_run_in_parallel_with_result_publication(make_rig, second_path) -> None:
+    executor = ManualExecutor()
+    rig = make_rig(executor, max_parallel=2)
+    cwd = rig.repo()
+    first = rig.submit(cwd, result_path="first.md")
+    second = rig.submit(cwd, result_path=second_path)
+
+    def publish_during_second_attempt(_cwd: Path) -> None:
+        rig.tick()
+        assert rig.status(first) == "completed"
+        assert (cwd / "first.md").is_file()
+        assert rig.status(second) == "running"
+
+    rig.runner.add(Step(), Step(action=publish_during_second_attempt))
+    rig.tick(2)
+    assert [rig.status(first), rig.status(second)] == ["running", "running"]
+    executor.run_all()
+    rig.tick(2)
+    for submitted in (first, second):
+        job = rig.job(submitted)
+        assert job.status == "completed"
+        assert job.text
+        assert job.changed_files == ()
+        assert "read_mode_files_changed" not in job.violations
+        if job.request.result_path is None:
+            continue
+        data = (cwd / job.request.result_path).read_bytes()
+        assert data == job.text.encode("utf-8")
+        assert job.result_size == len(data)
+
+
+def test_recover_published_read_result(make_rig, monkeypatch) -> None:
+    executor = ManualExecutor()
+    rig = make_rig(executor)
+    target = rig.plain() / "report.md"
+    job = rig.submit(target.parent, result_path=target.name)
+    rig.tick()
+    executor.run_all()
+    fail_once(monkeypatch, rig.jobs, "update")
+
+    rig.tick()
+    data = target.read_bytes()
+    assert rig.status(job) == "running"
+
+    rig.restart().recover()
+    done = rig.job(job)
+    assert done.status == "completed"
+    assert done.result_size == len(data)
+    assert target.read_bytes() == data
+    rig.restart().recover()
+    assert rig.job(job) == done
+
+
+def test_read_result_collision_preserves_first_file(make_rig) -> None:
+    rig = make_rig(ManualExecutor())
+    cwd = rig.plain()
+    target = cwd / "report.md"
+    job = rig.submit(cwd, result_path=target.name, request_id="report")
+    rig.tick(2)
+    target.write_bytes(b"existing")
+    rig.executor.run_all()
+    rig.tick(2)
+    assert rig.job(job).error_code == "result_exists"
+    assert target.read_bytes() == b"existing"
+    assert rig.submit(cwd, result_path=target.name, request_id="report").id == job.id
+    with pytest.raises(RequestRejected, match="different job"):
+        rig.submit(cwd, result_path=target.name, request_id="report", overwrite=True)
+
+    replacement = rig.submit(cwd, result_path=target.name, overwrite=True)
+    rig.tick(2)
+    rig.executor.run_all()
+    rig.tick(2)
+    assert rig.status(replacement) == "completed"
+    assert target.read_bytes() != b"existing"
+    assert list(cwd.iterdir()) == [target]
+
+
+@pytest.mark.parametrize("path", ["../outside.md", r"..\outside.md", r"C:\outside.md", "data:out"])
+def test_read_result_path_rejects_escape(make_rig, path: str) -> None:
+    rig = make_rig()
+    with pytest.raises(RequestRejected, match="relative file path"):
+        rig.submit(rig.plain(), result_path=path)
+
+
+@requires_git
 @pytest.mark.parametrize("scope", ["route", "pool"])
 @pytest.mark.parametrize("pinned", [False, True])
 def test_saturated_capacity_skips_or_waits(make_rig, scope, pinned) -> None:
@@ -2901,6 +2987,30 @@ def _swap_link(link: Path, target: Path) -> None:
     else:
         link.unlink()
     _link_dir(link, target)
+
+
+@requires_git
+def test_result_directory_link_swap_is_rejected_at_completion(make_rig) -> None:
+    executor = ManualExecutor()
+    rig = make_rig(executor)
+    cwd = rig.plain("job")
+    inside = cwd / "inside"
+    inside.mkdir()
+    outside = rig.plain("other job")
+    link = cwd / "reports"
+    _link_dir(link, inside)
+    job = rig.submit(cwd, result_path="reports/report.md")
+    rig.tick(2)
+    assert rig.status(job) == "running"
+
+    _swap_link(link, outside)
+    executor.run_all()
+    rig.tick(2)
+
+    assert rig.status(job) == "failed"
+    assert rig.job(job).error_code == "bad_result_path"
+    assert not (outside / "report.md").exists()
+    assert not (inside / "report.md").exists()
 
 
 @requires_git

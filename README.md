@@ -344,6 +344,21 @@ window never counts the route's spending; `doctor` warns about it and suggests `
 which records every job in the journal instead. A route that inherits `counter` on a pool with no
 counter is invisible in the same way, and `doctor` warns about it too.
 
+### Save read results to a file
+
+```sh
+agent-router run "Summarize the repository" --cwd ./repo --out notes.md
+```
+
+The gateway saves successful read results as UTF-8. Choose a relative path inside the job
+directory with an existing parent directory. Use `--overwrite` to replace an existing file.
+Jobs can run in parallel and the gateway publishes each completed file atomically.
+The gateway accounts for its own publications when measuring overlapping attempts in a Git
+working tree. If the gateway restarts mid-attempt, recovery can report a published result as a
+working-tree change.
+`run`, `wait` and `result` show the path, byte count and a short preview by default for
+file results. Pass `--include-text` to print the full answer.
+
 ## Exit codes
 
 Commands that call the gateway exit `5` when the gateway is unavailable or rejects the

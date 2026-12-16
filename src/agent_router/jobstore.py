@@ -518,6 +518,8 @@ def _job_data(job: Job) -> str:
             "preferred_routes": list(request.preferred_routes),
             "review_of": request.review_of,
             "request_id": request.request_id,
+            "result_path": request.result_path,
+            "overwrite": request.overwrite,
             "task_profile": None
             if request.task_profile is None
             else {
@@ -542,6 +544,8 @@ def _job_data(job: Job) -> str:
         "excluded_pools": sorted(job.excluded_pools),
         "cancel_requested": job.cancel_requested,
         "text": job.text,
+        "result_size": job.result_size,
+        "result_head": job.result_head,
         "changed_files": None if job.changed_files is None else list(job.changed_files),
         "violations": list(job.violations),
         "error_code": job.error_code,
@@ -576,6 +580,8 @@ def _job(row: Sequence[Any]) -> Job:
             preferred_routes=tuple(request.get("preferred_routes", [])),
             review_of=request.get("review_of"),
             request_id=request.get("request_id"),
+            result_path=request.get("result_path"),
+            overwrite=request.get("overwrite", False),
             task_profile=None
             if request.get("task_profile") is None
             else TaskProfile(**request["task_profile"]),
@@ -595,6 +601,8 @@ def _job(row: Sequence[Any]) -> Job:
         excluded_pools=frozenset(data["excluded_pools"]),
         cancel_requested=bool(data["cancel_requested"]),
         text=data["text"],
+        result_size=data.get("result_size"),
+        result_head=data.get("result_head"),
         changed_files=None if changed is None else tuple(changed),
         violations=tuple(data["violations"]),
         error_code=data["error_code"],

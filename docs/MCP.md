@@ -33,12 +33,20 @@ while the general pool is busy.
 
 ## Compact job results
 
-By default, `wait_job` and `job_result` return only `id`, `status`, `route`, `text`,
+Set `result_path` on a read-mode `submit_job` to save a successful answer as UTF-8.
+Use a relative path inside `cwd` with an existing parent directory. Set `overwrite=true`
+to replace an existing file. Both result tools return `result_path`,
+`result_size` in bytes and `result_head` with up to five lines from the first 1,000
+characters. Size and preview are null until publication succeeds. For file results,
+`text` and the log tail are suppressed by default. Use `include_text=true` to include
+the answer, or `include_text=false` to suppress the answer for any job.
+
+The base compact response from `wait_job` and `job_result` includes `id`, `status`, `route`, `text`,
 `changed_files`, `changed_files_total` and `error`. The `changed_files` list contains at most
 the first 20 entries, and `changed_files_total` gives the full count. Both fields are `null`
 when the job has no changed-file list. For a job whose status is `failed`, the compact result
-also includes the last 20 lines of `log_tail`.
-A compact `wait_job` that returns while the job is still `running` also includes a short
+also includes the last 20 lines of `log_tail` when text is enabled.
+A compact `wait_job` that returns while the job is still `running` and text is enabled includes a short
 `progress` summary of the running attempt: route, elapsed seconds, last sign of life and the
 last output line; `job_progress` returns the full live progress including the output tail.
 

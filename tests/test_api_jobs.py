@@ -292,6 +292,24 @@ def test_job_runs_to_success_and_has_fields(api, rig) -> None:
 
 
 @requires_git
+def test_read_file_result_is_compact_unless_text_is_requested(api, rig) -> None:
+    job = run_job(api, rig, result_path="report.md")
+    assert job["status"] == "completed"
+    assert job["result_path"] == "report.md"
+    assert job["result_size"] == len(b"exiting")
+    assert job["result_head"] == "exiting"
+    assert job["text"] is None
+    for suffix in ("", "/wait"):
+        url = f"/api/v1/jobs/{job['id']}{suffix}"
+        compact = api.get(url, params={"include_text": "false"}, headers=cl(rig)).json()
+        assert compact["result_head"] == "exiting"
+        assert compact["text"] is None
+        assert compact["log_tail"] is None
+        full = api.get(url, params={"include_text": "true"}, headers=cl(rig)).json()
+        assert full["text"] == "exiting"
+
+
+@requires_git
 def test_job_json_has_null_classifier_fields_by_default(api, rig) -> None:
     job_id = post(api, rig)
     job = api.get(f"/api/v1/jobs/{job_id}", headers=cl(rig)).json()

@@ -160,6 +160,15 @@ _MODE = Field(
 )
 _TIER = Field(description="Requested capability tier: cheap, standard or strong")
 _ADVICE_REVIEW_OF = Field(description="Job id whose model group and pool the review should avoid")
+_RESULT_PATH = Field(
+    description="Read job output file relative to cwd: the answer is written there instead "
+    "of being returned, and the result carries its path, size and head"
+)
+_OVERWRITE = Field(description="Allow replacing an existing result file")
+_INCLUDE_TEXT = Field(
+    description="Include the full answer: true for a file result, false to suppress the answer "
+    "of any job; by default a file result returns only its head"
+)
 
 
 def _caller(context: Context, declared: str | None) -> str | None:
@@ -219,6 +228,8 @@ def build_server(gateway: GatewayClient) -> MCPServer:
         task_profile: Annotated[dict[str, Any] | None, _TASK_PROFILE] = None,
         review_of: Annotated[str | None, _REVIEW_OF] = None,
         request_id: Annotated[str | None, _REQUEST_ID] = None,
+        result_path: Annotated[str | None, _RESULT_PATH] = None,
+        overwrite: Annotated[bool, _OVERWRITE] = False,
     ) -> dict[str, Any]:
         if review_of is not None and kind not in (None, "review"):
             raise ToolError("review_of requires kind=review")
@@ -243,11 +254,18 @@ def build_server(gateway: GatewayClient) -> MCPServer:
         if review_of is not None:
             body["kind"] = "review"
             body["review_of"] = review_of
+        if result_path is not None:
+            body["result_path"] = result_path
+        if overwrite:
+            body["overwrite"] = overwrite
         body["request_id"] = uuid.uuid4().hex if request_id is None else request_id
         return run(lambda: submit(body))
 
     def compact_job(job: dict[str, Any]) -> dict[str, Any]:
         compact = {key: job.get(key) for key in ("id", "status", "route", "text", "error")}
+        if "result_path" in job:
+            for key in ("result_path", "result_size", "result_head"):
+                compact[key] = job.get(key)
         changed_files = job.get("changed_files")
         compact["changed_files"] = list(changed_files[:20]) if changed_files is not None else None
         compact["changed_files_total"] = len(changed_files) if changed_files is not None else None
@@ -281,18 +299,26 @@ def build_server(gateway: GatewayClient) -> MCPServer:
         job_id: Annotated[str, _JOB_ID],
         timeout_s: Annotated[float, _WAIT_TIMEOUT] = 50,
         verbose: Annotated[bool, _JOB_VERBOSE] = False,
+        include_text: Annotated[bool | None, _INCLUDE_TEXT] = None,
     ) -> dict[str, Any]:
         if timeout_s < 0:
             raise ToolError("timeout must not be negative")
 
         def wait() -> dict[str, Any]:
+            params = {} if include_text is None else {"include_text": include_text}
             response = run(
-                lambda: gateway.get(f"/api/v1/jobs/{job_id}/wait", timeout=min(timeout_s, 100))
+                lambda: gateway.get(
+                    f"/api/v1/jobs/{job_id}/wait", timeout=min(timeout_s, 100), **params
+                )
             )
             if verbose:
                 return response
             compact = compact_job(response)
-            if response.get("status") == "running":
+            if (
+                response.get("status") == "running"
+                and include_text is not False
+                and (include_text is True or "result_path" not in response)
+            ):
                 summary = progress_summary(job_id)
                 if summary is not None:
                     compact["progress"] = summary
@@ -306,9 +332,12 @@ def build_server(gateway: GatewayClient) -> MCPServer:
 
     @server.tool(description=_RESULT_DESCRIPTION, structured_output=False)
     def job_result(
-        job_id: Annotated[str, _JOB_ID], verbose: Annotated[bool, _JOB_VERBOSE] = False
+        job_id: Annotated[str, _JOB_ID],
+        verbose: Annotated[bool, _JOB_VERBOSE] = False,
+        include_text: Annotated[bool | None, _INCLUDE_TEXT] = None,
     ) -> dict[str, Any]:
-        response = run(lambda: gateway.get(f"/api/v1/jobs/{job_id}"))
+        params = {} if include_text is None else {"include_text": include_text}
+        response = run(lambda: gateway.get(f"/api/v1/jobs/{job_id}", **params))
         if verbose:
             return response
         return compact_job(response)
