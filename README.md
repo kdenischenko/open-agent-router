@@ -216,8 +216,9 @@ with a login link instead.
   `/api/v1/health`. While any check is not ok a banner under the header lists the checks, worst
   first, with the reason, when the problem began and when the check last succeeded; it can be
   folded with a click.
-- **Jobs** — each row links to the job by project, any Claude worktree name and a one-line prompt
-  preview. The status sits beside the link and the job ID appears in the metadata below it.
+- **Jobs** — each row links to the job by project, any linked Git worktree name and a one-line
+  prompt preview. Linked worktrees appear under their repository in the project filter. The status
+  sits beside the link and the job ID appears in the metadata below it.
   Filter by status, route, caller or project, search by full job id or a prompt fragment, and sort
   by newest or oldest creation time or longest completed duration. The list shows 50 jobs per page.
   With a classifier configured, the page also shows how many of its hints matched the tier
@@ -404,6 +405,13 @@ agent-router is a local tool for a single user and **not a sandbox**: in `--mode
 the harness starts with auto-approved tools and can change any file your user can touch.
 The threat model and how to report a vulnerability are in
 [SECURITY.md](https://github.com/kdenischenko/open-agent-router/blob/main/SECURITY.md).
+
+The gateway replaces recognized credentials with `[redacted]` in error messages,
+failure diagnostics and log tails before shortening those texts. Built-in signatures
+cover common OpenAI, Anthropic, Google, Groq, Hugging Face, GitHub and AWS key formats,
+JWTs, PEM private keys and authorization bearer headers. Opaque tokens outside a
+recognized format and fragments cut off during log capture can remain visible. Prompts,
+answers, working files and raw harness logs are outside this masking.
 
 A `read_mode_files_changed` violation on a read-mode job means the working tree changed
 while the job ran. If someone else wrote to the same repository in parallel, the

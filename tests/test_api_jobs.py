@@ -1642,6 +1642,13 @@ def test_wait_releases_waiter_when_client_drops_connection(live_gateway) -> None
 def test_failed_startup_still_releases_resources(make_rig, monkeypatch) -> None:
     rig = make_rig(background=True)
     closed: list[str] = []
+    samplers: list[threading.Thread] = []
+    real_start = api_module.Background.start
+
+    def recording_start(background, name, target) -> None:
+        real_start(background, name, target)
+        if name == "counter-sampler":
+            samplers.append(background._threads[-1])
 
     def broken_recover() -> None:
         raise RuntimeError("recover failed")
@@ -1654,11 +1661,13 @@ def test_failed_startup_still_releases_resources(make_rig, monkeypatch) -> None:
 
     monkeypatch.setattr(rig.dispatcher, "recover", broken_recover)
     monkeypatch.setattr(rig.jobs, "close", recording_close)
+    monkeypatch.setattr(api_module.Background, "start", recording_start)
     with pytest.raises(RuntimeError), TestClient(rig.app, base_url=BASE_URL):
         pass
     assert closed == ["jobs"]
-    alive = [x for x in threading.enumerate() if x.name == "counter-sampler" and x.is_alive()]
-    assert not alive
+    (sampler,) = samplers
+    sampler.join(timeout=5)
+    assert not sampler.is_alive()
 
 
 @requires_git

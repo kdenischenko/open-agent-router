@@ -16,6 +16,7 @@ from agent_router.adapters.base import (
     settle,
 )
 from agent_router.config import Mode
+from agent_router.credential_mask import mask_credentials
 from agent_router.registry import HarnessSpec
 from agent_router.runner import Invocation, ResolvedExecutable
 
@@ -94,7 +95,8 @@ class ClineAdapter:
         usage = usage if isinstance(usage, dict) else {}
         raw_text = result.get("text") if result is not None else None
         text = raw_text if isinstance(raw_text, str) else ""
-        failed = exit_code != 0 or (result is not None and result.get("finishReason") == "error")
+        reported_error = result is not None and result.get("finishReason") == "error"
+        failed = exit_code != 0 or reported_error
         harness_error = (text or top_level_error or nested_error) if failed else None
         if result is None and harness_error is None:
             return RunOutcome("error", error=EMPTY_OUTPUT, session_id=session_id)
@@ -105,7 +107,7 @@ class ClineAdapter:
             limit_hint = limit_hint or looks_like_limit(harness_error)
         return settle(
             exit_code=1 if failed and exit_code == 0 else exit_code,
-            text=text,
+            text=mask_credentials(text) if reported_error else text,
             service=service,
             stderr=stderr,
             limit_hint=limit_hint,

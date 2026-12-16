@@ -103,6 +103,7 @@ class Job:
     tier_pending: bool = False  # tier undecided: awaiting the primary vote or the wait_s deadline
     result_size: int | None = None
     result_head: str | None = None
+    worktree_project: str | None = None
 
 
 @dataclass(frozen=True)

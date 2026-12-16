@@ -11,6 +11,7 @@ import sqlite3
 import tempfile
 import threading
 import time
+from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta, tzinfo
@@ -22,6 +23,7 @@ from agent_router.adapters import with_preamble
 from agent_router.classifier import resolve_tier
 from agent_router.clock import Clock, format_local
 from agent_router.config import Config, Route
+from agent_router.credential_mask import mask_credentials
 from agent_router.dispatcher_recovery import REAP_RETRY_PAUSE_S, RecoverFailed, RecoveryMixin
 from agent_router.dispatcher_support import (
     _CWD_CHANGED,
@@ -222,6 +224,17 @@ class Dispatcher(RecoveryMixin):
     def snapshot(self) -> Snapshot:
         return self._cache.get()
 
+    def running_counts(self) -> tuple[Counter[str], Counter[str]]:
+        active = self._active_snapshot()
+        return (
+            Counter(item.route.id for item in active),
+            Counter(item.route.pool for item in active),
+        )
+
+    def routing_snapshot(self) -> Snapshot:
+        route_running, pool_running = self.running_counts()
+        return replace(self.snapshot(), route_running=route_running, pool_running=pool_running)
+
     def _unavailable(self, route: Route, exes: dict[str, ResolvedExecutable]) -> str | None:
         backend = route.backend
         if backend is None:
@@ -371,7 +384,7 @@ class Dispatcher(RecoveryMixin):
 
     def _fail(self, job: Job, code: str, message: str) -> None:
         job.error_code = code
-        job.error_message = message
+        job.error_message = mask_credentials(message)
         self._move(job, "failed")
 
     def _must_get(self, job_id: str) -> Job:
@@ -418,6 +431,11 @@ class Dispatcher(RecoveryMixin):
             tier=tier,
             tier_source="caller" if req.tier is not None else "default",
             repo_root=checked.repo_root,
+            worktree_project=(
+                worktree.linked_worktree_project(checked.repo_root)
+                if checked.repo_root is not None
+                else None
+            ),
             created_at=self.clock.now(),
             prompt_sha256=hashlib.sha256(req.prompt.encode("utf-8")).hexdigest(),
             prompt_chars=len(req.prompt),
@@ -553,7 +571,7 @@ class Dispatcher(RecoveryMixin):
         route = job.approval_route
         timeout = self.config.tasks.approval_timeout_s
         job.error_code = "approval_expired"
-        job.error_message = (
+        job.error_message = mask_credentials(
             f"approval deadline expired: route {route} was not approved within {timeout} s"
         )
         job.approval_route = None
@@ -772,6 +790,8 @@ class Dispatcher(RecoveryMixin):
             return
         choice, decision = self._choose(job)
         if choice is None:
+            if decision.at_capacity:
+                return
             self._record_optimizer(job, len(attempts) + 1, None, decision)
             self._no_route(job, decision)
             return
@@ -821,7 +841,7 @@ class Dispatcher(RecoveryMixin):
             reviewed_model_group=model_group,
             reviewed_pool=pool,
         )
-        return decide(request, self.snapshot(), routes)
+        return decide(request, self.routing_snapshot(), routes)
 
     def _choose(self, job: Job) -> tuple[Choice | None, Decision]:
         views = self.views()
@@ -833,6 +853,8 @@ class Dispatcher(RecoveryMixin):
             decision = self._decide(job, pinned, explicit=True)
             if decision.chosen:
                 return decision.chosen[0], decision
+            if decision.at_capacity:
+                return None, decision
             # the pinned route no longer passes checks: exclude it and choose again
             job.excluded_routes = job.excluded_routes | {job.approved_route}
             job.approved_route = None
@@ -1084,7 +1106,9 @@ class Dispatcher(RecoveryMixin):
                     )
             except worktree.WorktreeError as exc:
                 # without a before snapshot, changes cannot be measured: the harness is not launched
-                failed = AttemptResult("error", error=f"working tree snapshot failed: {exc}")
+                failed = AttemptResult(
+                    "error", error=_safe_error(f"working tree snapshot failed: {exc}", cwd)
+                )
                 return failed, None, "", (None, None, None)
             self._write_attempt(attempt)  # recover() computes changes from the before snapshot
         duration: float | None = None

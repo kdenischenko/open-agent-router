@@ -27,7 +27,9 @@ The server exposes exactly these 9 tools:
 Concurrent `wait_job` calls use dedicated worker slots. On first use in each event loop,
 the wait pool takes its capacity from the general worker pool (40 slots with AnyIO's
 defaults). Additional waits queue in arrival order, and their gateway timeout starts
-when a slot becomes available. Other tools and API routes use the general worker pool.
+when a slot becomes available. The gateway wait and the progress lookup for a compact
+running result share dedicated worker capacity for store reads, so both can finish
+while the general pool is busy.
 
 ## Compact job results
 
