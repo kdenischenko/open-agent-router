@@ -7,6 +7,7 @@ import dataclasses
 import hashlib
 import json
 import logging
+import os
 import sqlite3
 import subprocess
 import sys
@@ -3709,6 +3710,48 @@ def test_adapter_error_loses_task_directory(make_rig) -> None:
     assert str(cwd) not in message
     assert cwd.as_posix() not in message
     assert "<dir>" in message
+
+
+@requires_git
+@pytest.mark.parametrize(
+    "sample",
+    [
+        "sk-" + "x" * 4500,
+        "sk-ant-api03-" + "x" * 40,
+        "AIza" + "x" * 35,
+        "gsk_" + "x" * 40,
+        "hf_" + "x" * 40,
+        "ghp_" + "x" * 36,
+        "AKIA" + "X" * 16,
+        "eyJ" + "x" * 12 + ".eyJ" + "y" * 12 + "." + "z" * 20,
+        "-----BEGIN PRIVATE KEY-----\nfixture\n-----END PRIVATE KEY-----",
+        "Authorization: bEaReR example-opaque/value==",
+    ],
+)
+def test_credentials_are_masked_in_diagnostics(make_rig, sample) -> None:
+    rig = make_rig()
+    cwd = rig.plain()
+    diagnostic = f"failed with {sample}; id=opaque-fixture"
+    expected = "failed with [redacted]"
+    if sample.startswith("Authorization:"):
+        expected = "failed with Authorization: bEaReR [redacted]"
+    expected += "; id=opaque-fixture"
+    rig.runner.add(Step(f"error:{diagnostic}", exit_code=2))
+    failed = rig.submit(cwd, route="a/main")
+
+    rig.tick(2)
+
+    attempt = rig.attempts(failed)[0]
+    assert rig.job(failed).error_message == expected
+    assert attempt.log_tail == f"error:{expected}"
+    assert attempt.result is not None
+    assert attempt.result.error == expected
+
+    rig.runner.add(Step(f"ok:{sample}"))
+    succeeded = rig.submit(cwd, route="a/main")
+    rig.tick(2)
+
+    assert rig.job(succeeded).text == sample.replace("\n", os.linesep)
 
 
 @requires_git

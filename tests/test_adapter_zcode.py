@@ -316,6 +316,14 @@ def test_parse_missing_sign_in_is_named() -> None:
     assert "ZCODE_CREDENTIALS_FILE" in outcome.error
 
 
+def test_parse_masks_multiline_credential_in_stderr_error() -> None:
+    pem = "-----BEGIN PRIVATE KEY-----\nfixture\n-----END PRIVATE KEY-----"
+
+    outcome = adapter().parse("", f"Error: invalid key {pem}\nother diagnostics", 1)
+
+    assert outcome.error == "invalid key [redacted]"
+
+
 def test_parse_error_without_prefix_is_the_last_stderr_line() -> None:
     stderr = DIAGNOSTIC + "--cwd path is not accessible: C:\\workspace\\missing\n"
 
