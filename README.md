@@ -74,8 +74,13 @@ To run the latest `main` instead, install with `uv tool install git+https://gith
 terminal. `serve` keeps running in its terminal; stop it with Ctrl+C.
 
 With the gateway running, `agent-router advice --tier standard` shows which routes can take a
-job. The `opencode-go` limits in the template are placeholders; replace them with your plan
-limits.
+job. The pool summary shows each window's used share, elapsed share, gap to pace and reset time.
+Check it before pinning a route or deciding to exclude pools, once before a batch and again during a
+long batch. If a pinned pool is ahead of pace, prefer a model of the same tier from a pool behind pace
+or keep the pin deliberately. The gateway accepts explicit route pins for manual selection and
+rejects `exclude_pools` with `routing_override`. Use `status` for full window detail.
+
+The `opencode-go` limits in the template are placeholders; replace them with your plan limits.
 
 The `open-agent-router` package installs the `agent-router` command. `init` creates the
 gateway home directory with `config.toml` and two tokens, adds `<directory>` to

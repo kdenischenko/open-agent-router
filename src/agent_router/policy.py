@@ -157,7 +157,7 @@ def _pace_reason(status: PoolStatus) -> str:
     detail = (
         f"{pace.window.id}: {_percent(expected)}% of time elapsed,"
         f" {_percent(pace.state.used or 0.0)}% used,"
-        f" {_percent(1.0 - expected)}% left"
+        f" {_percent(1.0 - expected)}% of time left"
     )
     if pace.forecast is not None:
         detail += f", forecast {_percent(pace.forecast)}% at reset"
