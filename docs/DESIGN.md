@@ -491,8 +491,9 @@ the attempt's liveness tracker. `GET /jobs/{id}/progress` turns that into the jo
 for a running attempt, elapsed time (the dispatcher's clock), the last sign of life with its age
 and the time left before the idle and hard-cap limits (the runner's monotonic clock), and the
 end of the attempt logs — read from the tail of the files in bounded chunks, joined like the
-stored log tail, with the job directory paths removed (`worktree.without_paths`; the stored tail
-keeps them). The CLI shows it with `agent-router logs` (`--follow` polls and prints only new
+stored log tail. Both tails mask recognized credentials before the final character limit.
+The live tail also removes job directory paths with `worktree.without_paths`.
+The CLI shows it with `agent-router logs` (`--follow` polls and prints only new
 lines, holding back a line until it is complete), the MCP server as `job_progress` and a summary inside a still-running `wait_job`, and the job page of the
 dashboard renders it inside the block its refresh fragment already replaces.
 
@@ -761,7 +762,9 @@ session task inherits the port from the opening request, and that port remains v
 the gateway's lifetime. Blocking API routes and synchronous tools share AnyIO's default
 worker capacity. The asynchronous `wait_job` tool uses a separate limiter that takes its
 capacity from the general worker pool on first use in each event loop (40 slots with
-AnyIO's defaults). It also covers the progress lookup for compact results.
+AnyIO's defaults). The wait holds its slot through the progress lookup for compact
+results. The wait and progress routes check authorization on the event loop and share
+a dedicated worker slot for store reads, so they can finish while the general pool is busy.
 Additional waits queue in arrival order and begin their gateway request when a slot
 becomes available. A wait lasts 50 seconds by default, capped at 100; the cap applies to
 the gateway wait after admission.
@@ -809,7 +812,7 @@ the gateway wait after admission.
 | `policy.py` | Deterministic route filters and ordering |
 | `prices.py` | Price-file parsing and token-based cost estimation |
 | `progress.py` | Live state of a running attempt: bounded log-tail reads and the progress payload |
-| `projects.py` | Project name of a job derived from its directory, including Claude worktrees |
+| `projects.py` | Project name and worktree label for the Jobs list and project filter |
 | `registry.py` | Harness/counter specs, backend resolution, config validation |
 | `route_report.py` | Route scorecard core: rows per route, tier and mode from jobs, attempts, ratings and config quality |
 | `runner.py` | Child-process execution, log capture, timeouts, process-tree kill |

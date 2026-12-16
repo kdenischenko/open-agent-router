@@ -11,8 +11,11 @@ from pathlib import PureWindowsPath
 import pytest
 from fastapi.testclient import TestClient
 
+from agent_router import projects
 from agent_router import web as web_module
 from agent_router.clock import format_local
+from agent_router.jobs import JobRequest
+from helpers import git, make_empty_git_repo, requires_git
 from test_web_dashboard import login
 from test_web_jobs import WebRig
 
@@ -90,6 +93,47 @@ def test_project_marker_has_full_cwd_and_filter_groups_worktrees(web, rig, monke
     assert 'href="/jobs?project=aTLAS" rel="prev"' in second
     assert "Jobs 2–2 of 2" in second
     assert "Page 2 of 2" in second
+
+
+@requires_git
+@pytest.mark.parametrize("layout", [".claude-backup/worktrees", "../.scratch/wt"])
+def test_linked_worktree_uses_repository_project(web, rig, layout, monkeypatch) -> None:
+    config = rig.dispatcher.config
+    monkeypatch.setattr(
+        rig.dispatcher,
+        "config",
+        replace(config, tasks=replace(config.tasks, allowed_roots=(rig.home.resolve(),))),
+    )
+    repo = make_empty_git_repo(rig.home / "Atlas")
+    checkout = (repo / layout / "fix").resolve()
+    checkout.parent.mkdir(parents=True)
+    git(repo, "worktree", "add", "--orphan", "-b", "fix", str(checkout))
+    job = rig.dispatcher.submit(JobRequest(prompt="inspect sources", cwd=checkout))
+    legacy = rig.add_job(repo_root=checkout)
+    lookups = []
+    lookup = projects.linked_worktree_project
+
+    def track_lookup(root):
+        lookups.append(root)
+        return lookup(root)
+
+    now = 0
+    monkeypatch.setattr(projects, "monotonic", lambda: now)
+    monkeypatch.setattr(projects, "linked_worktree_project", track_lookup)
+
+    page = web.get("/jobs?project=Atlas").text
+    assert set(listed(page)) == {job.id, legacy.id}
+    assert ">Atlas</a>" in page
+    assert '<span class="job-row__worktree">· fix</span>' in page
+    assert listed(web.get("/jobs?project=fix").text) == []
+    assert lookups == [checkout]
+
+    git(repo, "worktree", "remove", str(checkout))
+    assert set(listed(web.get("/jobs?project=Atlas").text)) == {job.id, legacy.id}
+    now += 60
+    assert listed(web.get("/jobs?project=Atlas").text) == [job.id]
+    assert listed(web.get("/jobs?project=Atlas").text) == [job.id]
+    assert lookups == [checkout, checkout]
 
 
 def test_search_by_id_and_prompt_text(web, rig) -> None:
