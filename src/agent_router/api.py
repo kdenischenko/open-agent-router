@@ -57,7 +57,7 @@ from agent_router.jobs import (
 from agent_router.ledger import window_state
 from agent_router.periods import parse_span
 from agent_router.registry import Counter, load_counter
-from agent_router.service import Gateway, decision_json, worker_loop
+from agent_router.service import Gateway, advice_pool_summary, advise, decision_json, worker_loop
 from agent_router.sinks import EventSink, SinkMonitor, attach_sinks
 from agent_router.store import Observation, Store
 from agent_router.task_profile import (
@@ -731,8 +731,20 @@ def api_router(gateway: Gateway) -> APIRouter:
             if reviewed is None:
                 raise ApiError(422, "bad_request", f"unknown job: {review_of}")
             reviewed_route = reviewed.route
-        decision = gateway.advise(tier, caller, mode, reviewed_route)  # type: ignore[arg-type]
-        return decision_json(tier, decision, mode)  # type: ignore[arg-type]
+        snapshot = gateway.snapshot()
+        decision = advise(
+            gateway.config,
+            snapshot,
+            tier,  # type: ignore[arg-type]
+            caller,
+            mode,  # type: ignore[arg-type]
+            gateway.views(),
+            reviewed_route,
+        )
+        return {
+            "pool_summary": advice_pool_summary(snapshot),
+            **decision_json(tier, decision, mode),  # type: ignore[arg-type]
+        }
 
     @router.get("/health")
     def get_health(role: Role = client) -> dict[str, Any]:
