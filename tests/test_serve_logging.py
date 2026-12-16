@@ -2,6 +2,7 @@
 
 import logging
 import os
+from pathlib import Path
 
 import pytest
 import uvicorn
@@ -15,12 +16,12 @@ BACKUPS = 2
 LOG = logging.getLogger("agent_router.test_serve_logging")
 
 
-def _serve_with_logging(tmp_path, monkeypatch, emit, *, limit=LIMIT):
+def _serve_with_logging(tmp_path, monkeypatch, emit, *, limit=LIMIT, backups=BACKUPS):
     monkeypatch.setenv("AGENT_ROUTER_HOME", str(tmp_path))
     (tmp_path / "config.toml").write_text(
         full_config_text().replace(
             "[server]",
-            f"[server]\nlog_max_bytes = {limit}\nlog_backup_count = {BACKUPS}",
+            f"[server]\nlog_max_bytes = {limit}\nlog_backup_count = {backups}",
             1,
         ),
         encoding="utf-8",
@@ -67,6 +68,41 @@ def test_serve_keeps_logging_with_open_reader(tmp_path, monkeypatch):
         assert "after closing reader" in path.read_text(encoding="utf-8")
 
     result = _serve_with_logging(tmp_path, monkeypatch, emit)
+    assert "Logging error" not in result.output
+
+
+def test_serve_preserves_backups_when_reader_blocks_rotation(tmp_path, monkeypatch):
+    def emit(path):
+        backups = [path.with_suffix(f".log.{index}") for index in range(1, 4)]
+        for index in range(12):
+            LOG.warning("initial %02d %s", index, "x" * 100)
+        originals = [backup.read_bytes() for backup in backups]
+
+        with path.open(encoding="utf-8") as reader, monkeypatch.context() as blocked:
+            if os.name != "nt":
+                rename = os.rename
+
+                def rename_unless_active(source, destination):
+                    if Path(source) == path:
+                        raise PermissionError("active log is open")
+                    rename(source, destination)
+
+                blocked.setattr(os, "rename", rename_unless_active)
+
+            for index in range(4):
+                LOG.warning("blocked %02d %s", index, "x" * 100)
+                assert sorted(tmp_path.glob("serve.log.*")) == backups
+                assert [backup.read_bytes() for backup in backups] == originals
+            assert path.stat().st_size > LIMIT
+            assert "blocked 03" in reader.read()
+            oversized_log = path.read_bytes()
+
+        LOG.warning("after closing reader")
+        assert sorted(tmp_path.glob("serve.log.*")) == backups
+        assert [backup.read_bytes() for backup in backups] == [oversized_log, *originals[:2]]
+        assert "after closing reader" in path.read_text(encoding="utf-8")
+
+    result = _serve_with_logging(tmp_path, monkeypatch, emit, backups=3)
     assert "Logging error" not in result.output
 
 
