@@ -216,8 +216,9 @@ with a login link instead.
   `/api/v1/health`. While any check is not ok a banner under the header lists the checks, worst
   first, with the reason, when the problem began and when the check last succeeded; it can be
   folded with a click.
-- **Jobs** — each row links to the job by project, any Claude worktree name and a one-line prompt
-  preview. The status sits beside the link and the job ID appears in the metadata below it.
+- **Jobs** — each row links to the job by project, any linked Git worktree name and a one-line
+  prompt preview. Linked worktrees appear under their repository in the project filter. The status
+  sits beside the link and the job ID appears in the metadata below it.
   Filter by status, route, caller or project, search by full job id or a prompt fragment, and sort
   by newest or oldest creation time or longest completed duration. The list shows 50 jobs per page.
   With a classifier configured, the page also shows how many of its hints matched the tier

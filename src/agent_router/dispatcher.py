@@ -411,6 +411,11 @@ class Dispatcher(RecoveryMixin):
             tier=tier,
             tier_source="caller" if req.tier is not None else "default",
             repo_root=checked.repo_root,
+            worktree_project=(
+                worktree.linked_worktree_project(checked.repo_root)
+                if checked.repo_root is not None
+                else None
+            ),
             created_at=self.clock.now(),
             prompt_sha256=hashlib.sha256(req.prompt.encode("utf-8")).hexdigest(),
             prompt_chars=len(req.prompt),
