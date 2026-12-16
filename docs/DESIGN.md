@@ -762,7 +762,9 @@ session task inherits the port from the opening request, and that port remains v
 the gateway's lifetime. Blocking API routes and synchronous tools share AnyIO's default
 worker capacity. The asynchronous `wait_job` tool uses a separate limiter that takes its
 capacity from the general worker pool on first use in each event loop (40 slots with
-AnyIO's defaults). It also covers the progress lookup for compact results.
+AnyIO's defaults). The wait holds its slot through the progress lookup for compact
+results. The wait and progress routes check authorization on the event loop and share
+a dedicated worker slot for store reads, so they can finish while the general pool is busy.
 Additional waits queue in arrival order and begin their gateway request when a slot
 becomes available. A wait lasts 50 seconds by default, capped at 100; the cap applies to
 the gateway wait after admission.
