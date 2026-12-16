@@ -202,7 +202,9 @@ history its length, and so its pace, is unknown. The configured window `duration
 the pace. The same
 function backs the `advice` API and CLI, so the shown recommendation is exactly what a job with
 the same tier, mode and caller would get. `GET /advice` takes `review_of` as a job id; its
-`preferred` field is always an empty list.
+`preferred` field is always an empty list. Each chosen and excluded entry includes a stable
+`code` alongside its display `reason`. The snapshot uses the same codes for active pool
+closures and exhausted windows. See [MCP reason codes](MCP.md#advice-reason-codes).
 
 ## Usage tracking
 

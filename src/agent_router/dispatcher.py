@@ -54,10 +54,10 @@ from agent_router.jobs import (
 from agent_router.jobstore import JobStore
 from agent_router.liveness import Liveness
 from agent_router.policy import (
-    CALLER_POOL_REASON,
     Choice,
     Decision,
     PoolBlock,
+    ReasonCode,
     RouteRequest,
     RouteView,
     Snapshot,
@@ -257,7 +257,12 @@ class Dispatcher(RecoveryMixin):
         if excluded_until is not None and excluded_until > now:
             # one model-unavailable report takes the route out of rotation at once
             reason = f"model unavailable, retry after {format_local(excluded_until, self.tz)}"
-            return replace(view, available=False, unavailable_reason=reason)
+            return replace(
+                view,
+                available=False,
+                unavailable_reason=reason,
+                unavailable_code=ReasonCode.MODEL_UNAVAILABLE_COOLDOWN,
+            )
         count, last = self.jobs.route_errors_in_row(view.route.id)
         if last is None or count < ROUTE_ERROR_STREAK:
             return view
@@ -265,7 +270,12 @@ class Dispatcher(RecoveryMixin):
         if until <= now:
             return view
         reason = f"{count} errors in a row, retry after {format_local(until, self.tz)}"
-        return replace(view, available=False, unavailable_reason=reason)
+        return replace(
+            view,
+            available=False,
+            unavailable_reason=reason,
+            unavailable_code=ReasonCode.ERROR_COOLDOWN,
+        )
 
     def views(self) -> list[RouteView]:
         """Routes with executable availability and error-streak/model health; the cached list is
@@ -833,7 +843,10 @@ class Dispatcher(RecoveryMixin):
             decision = self._decide(job, only, explicit=True)
             if decision.chosen:
                 # the caller pinned the route: the reason names that, not the pool pace
-                return replace(decision.chosen[0], reason=EXPLICIT_REASON), decision
+                choice = replace(
+                    decision.chosen[0], reason=EXPLICIT_REASON, code=ReasonCode.EXPLICIT_ROUTE
+                )
+                return choice, decision
             return None, decision
         decision = self._decide(job, views, explicit=False)
         return (decision.chosen[0] if decision.chosen else None), decision
@@ -865,7 +878,7 @@ class Dispatcher(RecoveryMixin):
 
     def _caller_pool(self, job: Job, decision: Decision) -> str | None:
         """The caller's pool, but only when a route was excluded for it."""
-        if not any(item.reason == CALLER_POOL_REASON for item in decision.excluded):
+        if not any(item.code == ReasonCode.CALLER_POOL for item in decision.excluded):
             return None
         pool = self.config.callers.get(job.request.caller)
         if pool is None:
@@ -873,7 +886,7 @@ class Dispatcher(RecoveryMixin):
                 (
                     item.route.pool
                     for item in decision.excluded
-                    if item.reason == CALLER_POOL_REASON
+                    if item.code == ReasonCode.CALLER_POOL
                 ),
                 None,
             )

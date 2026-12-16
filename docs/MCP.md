@@ -29,6 +29,34 @@ the wait pool takes its capacity from the general worker pool (40 slots with Any
 defaults). Additional waits queue in arrival order, and their gateway timeout starts
 when a slot becomes available. Other tools and API routes use the general worker pool.
 
+## Advice reason codes
+
+Each entry in `advice.chosen` and `advice.excluded` has a stable `code` and a
+human-readable `reason`. Use the code to decide how to respond.
+
+| Code | Meaning |
+|---|---|
+| `behind_pace` | Usage is at or below the expected share for the controlling window |
+| `ahead_of_pace` | Usage exceeds the expected share for the controlling window |
+| `usage_unknown` | The pool is eligible and lacks enough usage data to calculate pace |
+| `route_disabled` | The route is disabled |
+| `harness_unavailable` | The configured harness is unavailable |
+| `model_unavailable_cooldown` | The route is cooling down after a model-unavailable report |
+| `error_cooldown` | The route is cooling down after consecutive errors |
+| `review_author` | The route shares the model group or pool of the reviewed job |
+| `tier_not_served` | The route does not serve the requested tier |
+| `mode_not_supported` | The route does not support the requested mode |
+| `excluded_for_job` | The job excludes the route or pool |
+| `caller_pool` | The route uses the caller's own pool |
+| `pool_limit_hit` | A job reported a usage limit and the pool is temporarily closed |
+| `window_exhausted` | A usage window is at or above its blocking threshold |
+| `reserve` | Remaining usage is reserved for jobs at a higher tier |
+
+In `status`, an active pool closure has `block.code = "pool_limit_hit"`. A blocked
+window has `windows[].code = "window_exhausted"`. An unblocked window has a null
+code. Usage read failures, including missing credentials, are reported separately
+in `usage.last_error` for pools with a usage source.
+
 ## Compact job results
 
 By default, `wait_job` and `job_result` return only `id`, `status`, `route`, `text`,

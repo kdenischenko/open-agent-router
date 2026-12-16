@@ -4056,6 +4056,7 @@ def test_route_with_error_streak_is_unavailable_until_cooldown(make_rig) -> None
     assert marked.unavailable_reason == (
         f"2 errors in a row, retry after {format_local(until, rig.dispatcher.tz)}"
     )
+    assert marked.unavailable_code == "error_cooldown"
     assert views_of(rig)["b/main"].available
     free = rig.submit(rig.plain())
     rig.tick(3)
@@ -4235,6 +4236,7 @@ def test_advice_shows_model_unavailable_reason(make_rig) -> None:
     )
     excluded = {item.route.id: item.reason for item in decision.excluded}
     assert excluded["a/main"].startswith("harness unavailable: model unavailable, retry after ")
+    assert decision.excluded[0].code == "model_unavailable_cooldown"
     assert [choice.route.id for choice in decision.chosen] == ["b/main"]
 
 
