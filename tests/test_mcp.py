@@ -970,7 +970,35 @@ def test_tools_describe_the_two_routing_modes() -> None:
     assert "two modes" in submit
     assert "routing_override" in submit
     assert "gateway's own choice" in tools["advice"].description
-    assert "whole choice" in tools["submit_job"].input_schema["properties"]["route"]["description"]
+    assert "before pinning" in tools["advice"].description
+    assert "during a long batch" in tools["advice"].description
+    assert "pool_summary" in tools["advice"].description
+    assert "full window detail per pool" in tools["status"].description
+    properties = tools["submit_job"].input_schema["properties"]
+    assert "whole choice" in properties["route"]["description"]
+    assert "pace, tier and reserve" in properties["route"]["description"]
+    assert "Exhausted windows" in properties["route"]["description"]
+    assert "Call advice first" in properties["exclude_pools"]["description"]
+    assert "change files in the working directory" in properties["mode"]["description"]
+    for tool in tools.values():
+        assert tool.description
+        properties = tool.input_schema.get("properties", {})
+        assert all(prop.get("description") for prop in properties.values())
+
+
+def test_advice_returns_pool_summary() -> None:
+    gateway = FakeGateway()
+    gateway.answer = {
+        "pool_summary": {
+            "kimi-code": [
+                {"id": "month", "used": 0.6, "expected": 0.5, "lag": -0.1, "resets_at": None}
+            ]
+        },
+        "chosen": [],
+        "excluded": [],
+    }
+
+    assert _payload(_call(gateway, "advice", {})) == gateway.answer
 
 
 def test_advice_sends_prefer_routes() -> None:

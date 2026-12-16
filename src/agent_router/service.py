@@ -305,6 +305,22 @@ def snapshot_json(
     return result
 
 
+def advice_pool_summary(snapshot: Snapshot) -> dict[str, list[dict[str, Any]]]:
+    return {
+        pool_id: [
+            {
+                "id": pace.window.id,
+                "used": pace.state.used,
+                "expected": pace.expected,
+                "lag": pace.lag,
+                "resets_at": _iso(pace.state.resets_at),
+            }
+            for pace in status.windows
+        ]
+        for pool_id, status in sorted(snapshot.pools.items())
+    }
+
+
 def decision_json(
     tier: Tier,
     decision: Decision,

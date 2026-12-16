@@ -220,6 +220,17 @@ function backs the `advice` API and CLI, so the shown recommendation is exactly 
 the same tier, mode and caller would get. `GET /advice` takes `review_of` as a job id; its
 `preferred` field is always an empty list.
 
+Advice puts one line per pool above the routes in CLI output. HTTP and MCP return the same summary
+in `pool_summary`, keyed by pool ID with a list of windows. Each window has `id`, `used` (quota share),
+`expected` (elapsed time share used for pacing), `lag` (expected minus used) and `resets_at` (UTC).
+Shares are fractions, and unavailable values are null. Guard windows have no pace calculation.
+Use status for full window detail.
+
+Check advice before pinning a route or deciding to exclude pools, once before a batch and again
+during a long batch. If the intended pool is ahead of pace, prefer a model of the same tier in a
+pool behind pace or keep the pin deliberately. Pace, tier and reserve checks do not constrain a pin.
+Exhausted windows and other route eligibility checks still apply.
+
 ## Usage tracking
 
 The ledger computes each window's state from observations and spend records:
