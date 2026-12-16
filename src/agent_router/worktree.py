@@ -255,6 +255,26 @@ def repo_root(cwd: Path) -> Path | None:
     raise _failure(cwd, "rev-parse", done)
 
 
+def linked_worktree_project(root: Path) -> str | None:
+    """Get the main checkout's name from Git's linked worktree metadata."""
+    try:
+        # A linked checkout has a .git file. Separate git dirs and submodules can too.
+        if not (root / ".git").is_file():
+            return None
+        listing = _git(root, "worktree", "list", "--porcelain", "-z")
+    except (OSError, WorktreeError):
+        return None
+    records = listing.split("\0\0")
+    paths = [
+        Path(record.partition("\0")[0].removeprefix("worktree "))
+        for record in records
+        if record.startswith("worktree ")
+    ]
+    if root in paths[1:]:
+        return paths[0].name
+    return None
+
+
 def _require_root(cwd: Path, command: str) -> Path:
     root = repo_root(cwd)
     if root is None:

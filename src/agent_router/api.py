@@ -9,11 +9,12 @@ import json
 import logging
 import sqlite3
 import threading
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import Annotated, Any
 
+from anyio import CapacityLimiter, to_thread
 from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
@@ -282,10 +283,10 @@ class BodyLimit:
         await response(scope, receive, send)
 
 
-def require(gateway: Gateway, role: Role) -> Callable[[Request], Role]:
+def require(gateway: Gateway, role: Role) -> Callable[[Request], Awaitable[Role]]:
     """FastAPI dependency: role from the Authorization header; admin works wherever client does."""
 
-    def check(request: Request) -> Role:
+    async def check(request: Request) -> Role:
         scheme, _, value = request.headers.get("authorization", "").partition(" ")
         found = role_for(value.strip(), gateway.tokens) if scheme.lower() == "bearer" else None
         if found is None:
@@ -675,6 +676,7 @@ def api_router(gateway: Gateway) -> APIRouter:
     router = APIRouter(prefix="/api/v1")
     client = Depends(require(gateway, "client"))
     admin = Depends(require(gateway, "admin"))
+    wait_read_limiter = CapacityLimiter(1)
 
     @router.get("/snapshot")
     def get_snapshot(role: Role = client) -> dict[str, Any]:
@@ -819,9 +821,10 @@ def api_router(gateway: Gateway) -> APIRouter:
         )
 
     @router.get("/jobs/{job_id}/progress")
-    def get_progress(job_id: str, role: Role = client) -> dict[str, Any]:
+    async def get_progress(job_id: str, role: Role = client) -> dict[str, Any]:
         dispatcher = tasks()
-        found = dispatcher.progress(job_id)
+        # A compact MCP wait holds its slot until this lookup returns.
+        found = await to_thread.run_sync(dispatcher.progress, job_id, limiter=wait_read_limiter)
         if found is None:
             raise not_found(job_id)
         return found
@@ -842,18 +845,35 @@ def api_router(gateway: Gateway) -> APIRouter:
         with gateway.waiters.watch(job_id) as changed:
             while True:
                 changed.clear()  # before reading: a notification issued after it will not be lost
-                job = await run_in_threadpool(dispatcher.jobs.get, job_id)
+                job = await to_thread.run_sync(
+                    dispatcher.jobs.get, job_id, limiter=wait_read_limiter
+                )
                 if job is None:
                     raise not_found(job_id)
                 left = deadline - loop.time()
                 if _settled(job, dispatcher.clock.now()) or left <= 0:
-                    attempts = await run_in_threadpool(dispatcher.jobs.attempts, job_id)
-                    rating = await run_in_threadpool(dispatcher.jobs.last_rating, job_id)
-                    return stored_job_json(dispatcher.jobs, job, attempts, rating)
+                    attempts = await to_thread.run_sync(
+                        dispatcher.jobs.attempts, job_id, limiter=wait_read_limiter
+                    )
+                    rating = await to_thread.run_sync(
+                        dispatcher.jobs.last_rating, job_id, limiter=wait_read_limiter
+                    )
+                    return await to_thread.run_sync(
+                        stored_job_json,
+                        dispatcher.jobs,
+                        job,
+                        attempts,
+                        rating,
+                        limiter=wait_read_limiter,
+                    )
                 if await request.is_disconnected():
                     # uvicorn does not cancel the handler on disconnect: leave on our own
-                    rating = await run_in_threadpool(dispatcher.jobs.last_rating, job_id)
-                    return stored_job_json(dispatcher.jobs, job, (), rating)
+                    rating = await to_thread.run_sync(
+                        dispatcher.jobs.last_rating, job_id, limiter=wait_read_limiter
+                    )
+                    return await to_thread.run_sync(
+                        stored_job_json, dispatcher.jobs, job, (), rating, limiter=wait_read_limiter
+                    )
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(changed.wait(), min(WAIT_SAFETY_S, left))
 

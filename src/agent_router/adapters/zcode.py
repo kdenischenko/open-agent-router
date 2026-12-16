@@ -23,6 +23,7 @@ from agent_router.adapters.base import (
     settle,
 )
 from agent_router.config import Mode, home_dir
+from agent_router.credential_mask import mask_credentials
 from agent_router.registry import HarnessSpec
 from agent_router.runner import Invocation, ResolvedExecutable
 
@@ -122,7 +123,7 @@ def _failure(error: dict[str, object]) -> str:
 
 def _stderr_error(stderr: str) -> str | None:
     """The last `Error:` line of stderr, without the prefix: diagnostics may follow it."""
-    for line in reversed(stderr.splitlines()):
+    for line in reversed(mask_credentials(stderr).splitlines()):
         line = line.strip()
         if line.startswith("Error: "):
             message = line[len("Error: ") :].strip()
