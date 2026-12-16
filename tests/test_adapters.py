@@ -776,6 +776,15 @@ def test_settle_shows_an_unknown_ntstatus_exit_code_in_hex() -> None:
     assert outcome.error == f"exit code {0xC0001234} (0xC0001234)"
 
 
+def test_settle_masks_diagnostics_before_selecting_or_shortening_error_text() -> None:
+    pem = "-----BEGIN PRIVATE KEY-----\nfixture\n-----END PRIVATE KEY-----"
+    assert settle(exit_code=1, text="", service=[], stderr=pem).error == "[redacted]"
+
+    message = "invalid credential: sk-" + "x" * 1000
+    outcome = settle(exit_code=1, text="", service=[], stderr="", harness_error=message)
+    assert outcome.error == "invalid credential: [redacted]"
+
+
 @pytest.mark.parametrize("code", [1, 2, 255, 0xBFFFFFFF, -9])
 def test_settle_keeps_an_ordinary_exit_code(code: int) -> None:
     outcome = settle(exit_code=code, text="", service=[], stderr="")

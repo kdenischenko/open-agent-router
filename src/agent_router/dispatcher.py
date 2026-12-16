@@ -21,6 +21,7 @@ from agent_router.adapters import with_preamble
 from agent_router.classifier import resolve_tier
 from agent_router.clock import Clock, format_local
 from agent_router.config import Config, Route
+from agent_router.credential_mask import mask_credentials
 from agent_router.dispatcher_recovery import REAP_RETRY_PAUSE_S, RecoverFailed, RecoveryMixin
 from agent_router.dispatcher_support import (
     _CWD_CHANGED,
@@ -364,7 +365,7 @@ class Dispatcher(RecoveryMixin):
 
     def _fail(self, job: Job, code: str, message: str) -> None:
         job.error_code = code
-        job.error_message = message
+        job.error_message = mask_credentials(message)
         self._move(job, "failed")
 
     def _must_get(self, job_id: str) -> Job:
@@ -549,7 +550,7 @@ class Dispatcher(RecoveryMixin):
         route = job.approval_route
         timeout = self.config.tasks.approval_timeout_s
         job.error_code = "approval_expired"
-        job.error_message = (
+        job.error_message = mask_credentials(
             f"approval deadline expired: route {route} was not approved within {timeout} s"
         )
         job.approval_route = None
@@ -1070,7 +1071,9 @@ class Dispatcher(RecoveryMixin):
                 tree_before = worktree.tree_snapshot(cwd)
             except worktree.WorktreeError as exc:
                 # without a before snapshot, changes cannot be measured: the harness is not launched
-                failed = AttemptResult("error", error=f"working tree snapshot failed: {exc}")
+                failed = AttemptResult(
+                    "error", error=_safe_error(f"working tree snapshot failed: {exc}", cwd)
+                )
                 return failed, None, "", (None, None, None)
             attempt.head_before = head_before
             attempt.tree_before = tree_before

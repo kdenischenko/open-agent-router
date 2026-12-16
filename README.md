@@ -391,6 +391,13 @@ the harness starts with auto-approved tools and can change any file your user ca
 The threat model and how to report a vulnerability are in
 [SECURITY.md](https://github.com/kdenischenko/open-agent-router/blob/main/SECURITY.md).
 
+The gateway replaces recognized credentials with `[redacted]` in error messages,
+failure diagnostics and log tails before shortening those texts. Built-in signatures
+cover common OpenAI, Anthropic, Google, Groq, Hugging Face, GitHub and AWS key formats,
+JWTs, PEM private keys and authorization bearer headers. Opaque tokens outside a
+recognized format and fragments cut off during log capture can remain visible. Prompts,
+answers, working files and raw harness logs are outside this masking.
+
 A `read_mode_files_changed` violation on a read-mode job means the working tree changed
 while the job ran. If someone else wrote to the same repository in parallel, the
 violation is attributed to the job even though the executor changed nothing.

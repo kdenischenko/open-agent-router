@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import logging
+import os
 import sys
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
@@ -20,6 +21,35 @@ class ServeLogHandler(RotatingFileHandler):
             self.baseFilename, self.mode, encoding=self.encoding, errors=self.errors, newline="\n"
         )
 
+    def doRollover(self) -> None:
+        if self.stream:
+            self.stream.close()
+            self.stream = None
+
+        try:
+            if self.backupCount <= 0:
+                return
+
+            pending = self.baseFilename + ".rotating"
+            if os.path.exists(pending):
+                raise PermissionError("a staged gateway log already exists")
+
+            # Move the active log before touching any backup, since a reader may block it.
+            os.rename(self.baseFilename, pending)
+            try:
+                for index in range(self.backupCount - 1, 0, -1):
+                    source = self.rotation_filename(f"{self.baseFilename}.{index}")
+                    if os.path.exists(source):
+                        destination = self.rotation_filename(f"{self.baseFilename}.{index + 1}")
+                        os.replace(source, destination)
+                os.replace(pending, self.rotation_filename(self.baseFilename + ".1"))
+            except OSError:
+                os.rename(pending, self.baseFilename)
+                raise
+        finally:
+            if not self.delay:
+                self.stream = self._open()
+
     def emit(self, record: logging.LogRecord) -> None:
         try:
             message = self.format(record)
@@ -30,11 +60,9 @@ class ServeLogHandler(RotatingFileHandler):
                     prefix = data[: self.maxBytes - len(suffix)]
                     data = prefix.decode("utf-8", "ignore").encode("utf-8") + suffix
                 if self.stream.tell() + len(data) > self.maxBytes:
-                    try:
+                    # A reader can prevent renames on Windows. Retry on the next record.
+                    with suppress(PermissionError):
                         self.doRollover()
-                    except PermissionError:
-                        # A reader can prevent renames on Windows. Retry on the next record.
-                        self.stream = self._open()
                 self.stream.write(data.decode("utf-8"))
             else:
                 self.stream.write(message + "\n")
