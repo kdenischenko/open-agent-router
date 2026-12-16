@@ -10,6 +10,7 @@ import sqlite3
 import tempfile
 import threading
 import time
+from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta, tzinfo
@@ -216,6 +217,17 @@ class Dispatcher(RecoveryMixin):
 
     def snapshot(self) -> Snapshot:
         return self._cache.get()
+
+    def running_counts(self) -> tuple[Counter[str], Counter[str]]:
+        active = self._active_snapshot()
+        return (
+            Counter(item.route.id for item in active),
+            Counter(item.route.pool for item in active),
+        )
+
+    def routing_snapshot(self) -> Snapshot:
+        route_running, pool_running = self.running_counts()
+        return replace(self.snapshot(), route_running=route_running, pool_running=pool_running)
 
     def _unavailable(self, route: Route, exes: dict[str, ResolvedExecutable]) -> str | None:
         backend = route.backend
@@ -769,6 +781,8 @@ class Dispatcher(RecoveryMixin):
             return
         choice, decision = self._choose(job)
         if choice is None:
+            if decision.at_capacity:
+                return
             self._record_optimizer(job, len(attempts) + 1, None, decision)
             self._no_route(job, decision)
             return
@@ -818,7 +832,7 @@ class Dispatcher(RecoveryMixin):
             reviewed_model_group=model_group,
             reviewed_pool=pool,
         )
-        return decide(request, self.snapshot(), routes)
+        return decide(request, self.routing_snapshot(), routes)
 
     def _choose(self, job: Job) -> tuple[Choice | None, Decision]:
         views = self.views()
@@ -830,6 +844,8 @@ class Dispatcher(RecoveryMixin):
             decision = self._decide(job, pinned, explicit=True)
             if decision.chosen:
                 return decision.chosen[0], decision
+            if decision.at_capacity:
+                return None, decision
             # the pinned route no longer passes checks: exclude it and choose again
             job.excluded_routes = job.excluded_routes | {job.approved_route}
             job.approved_route = None

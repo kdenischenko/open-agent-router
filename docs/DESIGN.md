@@ -65,7 +65,17 @@ Flow per dispatcher tick:
    measurement. If either resolves elsewhere later, the job fails with `cwd_changed`; an attempt
    in progress ends with an error and unknown changes. After `tasks.max_attempts` (default 3) it
    fails with `attempts_exhausted`.
-4. The policy chooses a route. With no route: `declined` if a confirmation was refused earlier,
+4. The policy chooses a route. Optional positive integer `max_parallel` settings in
+   `[[routes]]` and `[[pools]]` cap active attempts on one route and across all routes in one
+   pool, respectively. Both settings apply alongside `tasks.max_parallel`. For example,
+   set `max_parallel = 1` on a pool shared by models that use one GPU. An omitted setting
+   adds no cap. The policy skips a route at capacity, and `advice` reports the scope and
+   current count in the exclusion reason. If capacity is the only obstacle for any matching
+   route, the job stays queued until a later tick. This also applies to pinned and approved
+   routes. `status` and the snapshot API show active counts and configured caps. The API
+   adds `concurrency.routes` and `concurrency.pools` when a cap is configured. Each capped
+   entry is keyed by ID and reports `running` and `max_parallel`.
+   With no matching route, a job becomes `declined` if a confirmation was refused earlier,
    otherwise `failed` with code `no_route` and per-route exclusion reasons.
 5. A `confirm` route moves the job to `awaiting_approval` with a deadline
    (`tasks.approval_timeout_s`, default 600 s). Approval pins the route and requeues; denial

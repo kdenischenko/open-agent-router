@@ -25,6 +25,7 @@ import pytest
 from agent_router import dispatcher as dispatcher_module
 from agent_router import worktree
 from agent_router.adapters import RunOutcome
+from agent_router.auth import Tokens
 from agent_router.clock import format_local
 from agent_router.config import ClassifierModel, ClassifierSettings
 from agent_router.dispatcher import Dispatcher
@@ -33,6 +34,7 @@ from agent_router.jobs import Attempt, Job, JobRequest, RequestRejected, Vote, W
 from agent_router.policy import PoolBlock
 from agent_router.registry import HarnessSpec
 from agent_router.runner import Invocation, ProcessQueryError, ProcessResult, ResolvedExecutable
+from agent_router.service import Gateway
 from agent_router.store import Observation
 from helpers import break_index, git, make_empty_git_repo, make_git_repo, requires_git, write_config
 
@@ -277,7 +279,7 @@ CONFIRM_ROUTES = (
 )
 
 
-def config_text(root: Path, routes, tasks: dict) -> str:
+def config_text(root: Path, routes, tasks: dict, pool_limits) -> str:
     settings = {"max_parallel": 3, "max_queued": 200, "max_attempts": 3, **tasks}
     lines = ["[tasks]", f"allowed_roots = ['{root.as_posix()}']"]
     lines += [f"{key} = {value}" for key, value in settings.items()]
@@ -287,6 +289,8 @@ def config_text(root: Path, routes, tasks: dict) -> str:
     lines.append("")
     for pool in pools:
         lines += ["[[pools]]", f'id = "{pool}"', f'title = "{pool}"', 'unit = "percent"']
+        if pool in pool_limits:
+            lines.append(f"max_parallel = {pool_limits[pool]}")
         if pool == "pool-a":
             lines += ["reserve = 0.15", 'reserve_tier = "strong"']
         lines += [
@@ -314,6 +318,8 @@ def config_text(root: Path, routes, tasks: dict) -> str:
             lines.append(f'model_key = "{item["model_key"]}"')
         if item.get("sandbox_write_roots"):
             lines.append("sandbox_write_roots = true")
+        if "max_parallel" in item:
+            lines.append(f"max_parallel = {item['max_parallel']}")
         lines += [
             f"tiers = {json.dumps(item['tiers'])}",
             f"quality = {item['quality']}",
@@ -339,12 +345,13 @@ class Rig:
         routes,
         *,
         votes=None,
+        pool_limits=None,
         **tasks,
     ) -> None:
         self.root = tmp_path / "рабочие каталоги"  # non-ascii on purpose
         self.root.mkdir(exist_ok=True)
         self.home = home
-        self.config = write_config(home, config_text(self.root, routes, tasks))
+        self.config = write_config(home, config_text(self.root, routes, tasks, pool_limits or {}))
         self.store = store
         self.jobs = jobstore
         self.clock = clock
@@ -1270,6 +1277,90 @@ def test_writers_of_one_repo_in_other_case_run_in_turn(make_rig) -> None:
 
 
 @requires_git
+@pytest.mark.parametrize("scope", ["route", "pool"])
+@pytest.mark.parametrize("pinned", [False, True])
+def test_saturated_capacity_skips_or_waits(make_rig, scope, pinned) -> None:
+    executor = ManualExecutor()
+    primary = ROUTES[0]
+    sibling = route("a/other", "pool-a", 4)
+    if scope == "route":
+        primary = {**primary, "max_parallel": 1}
+    rig = make_rig(
+        executor,
+        routes=(primary, sibling, ROUTES[1]),
+        pool_limits={"pool-a": 1} if scope == "pool" else {},
+    )
+    gateway = Gateway(
+        rig.config,
+        rig.store,
+        rig.clock,
+        Tokens(client="client", admin="admin"),
+        home=rig.home,
+        tz=rig.dispatcher.tz,
+        bus=rig.bus,
+        dispatcher=rig.dispatcher,
+    )
+    cwd = rig.plain()
+    first = rig.submit(cwd, route="a/main")
+    rig.tick()
+    assert rig.status(first) == "running"
+    decision = gateway.advise("standard", None, "read")
+    assert decision.chosen[0].route.id == ("a/other" if scope == "route" else "b/main")
+    busy = {entry.route.id: entry.reason for entry in decision.excluded}
+    assert busy["a/main"] == f"{scope} concurrency limit reached (1/1)"
+    assert ("a/other" in busy) == (scope == "pool")
+    key = "a/main" if scope == "route" else "pool-a"
+    assert gateway.snapshot_view()["concurrency"][f"{scope}s"][key] == {
+        "running": 1,
+        "max_parallel": 1,
+    }
+
+    if pinned:
+        waiting = rig.submit(cwd, route="a/main" if scope == "route" else "a/other")
+    else:
+        waiting = rig.submit(cwd, tier="strong")
+    fallback = rig.submit(cwd)
+    rig.tick()
+    assert rig.status(waiting) == "queued"
+    assert not rig.attempts(waiting)
+    assert rig.job(fallback).route == decision.chosen[0].route.id
+
+    executor.run_all()
+    rig.tick()
+    assert rig.status(waiting) == "running"
+    executor.run_all()
+    rig.tick()
+    assert rig.status(waiting) == "completed"
+    assert gateway.snapshot_view()["concurrency"][f"{scope}s"][key]["running"] == 0
+
+
+def test_approved_route_waits_for_pool_capacity(make_rig) -> None:
+    executor = ManualExecutor()
+    routes = (*CONFIRM_ROUTES, route("a/other", "pool-a", 3))
+    rig = make_rig(executor, routes=routes, pool_limits={"pool-a": 1})
+    cwd = rig.plain()
+    approval = rig.submit(cwd)
+    rig.tick()
+    assert rig.status(approval) == "awaiting_approval"
+
+    holder = rig.submit(cwd, route="a/other")
+    rig.tick()
+    assert rig.status(holder) == "running"
+    rig.dispatcher.approve(approval.id)
+    rig.tick()
+    assert rig.status(approval) == "queued"
+    assert rig.job(approval).approved_route == "a/main"
+    assert not rig.attempts(approval)
+
+    executor.run_all()
+    rig.tick()
+    assert rig.status(approval) == "running"
+    assert rig.job(approval).route == "a/main"
+    executor.run_all()
+    rig.tick()
+    assert rig.status(approval) == "completed"
+
+
 def test_max_parallel_is_respected(make_rig) -> None:
     executor = ManualExecutor()
     rig = make_rig(executor, max_parallel=2)
@@ -3911,6 +4002,34 @@ def test_review_stays_off_the_author_model_group_and_pool(make_rig) -> None:
     excluded = {item["route"]: item["reason"] for item in attempt.decision["excluded"]}
     assert excluded == {"a/main": "author of reviewed job", "b/twin": "author of reviewed job"}
     assert attempt.decision["note"] is None
+
+
+@requires_git
+def test_review_waits_for_independent_route_capacity(make_rig) -> None:
+    executor = ManualExecutor()
+    independent = {**REVIEW_ROUTES[-1], "max_parallel": 1}
+    rig = make_rig(executor, routes=(*REVIEW_ROUTES[:-1], independent))
+    cwd = rig.plain()
+    author = rig.submit(cwd, route="a/main")
+    rig.tick()
+    executor.run_all()
+    rig.tick()
+    assert rig.status(author) == "completed"
+
+    holder = rig.submit(cwd, route="c/other")
+    rig.tick()
+    assert rig.status(holder) == "running"
+    review = rig.submit(cwd, kind="review", review_of=author.id)
+    rig.tick()
+    assert rig.status(review) == "queued"
+    assert not rig.attempts(review)
+
+    executor.run_all()
+    rig.tick()
+    assert (rig.status(review), rig.job(review).route) == ("running", "c/other")
+    executor.run_all()
+    rig.tick()
+    assert rig.status(review) == "completed"
 
 
 @requires_git
