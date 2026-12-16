@@ -143,6 +143,18 @@ def test_parse_error_finish_reason_wins_over_zero_exit_code() -> None:
     assert "Invalid credential" in (outcome.error or "")
 
 
+def test_parse_masks_reported_failure_text() -> None:
+    event = {
+        "type": "run_result",
+        "finishReason": "error",
+        "text": "invalid credential: sk-" + "x" * 40,
+    }
+
+    outcome = adapter().parse(json.dumps(event), "", 1)
+
+    assert outcome.text == outcome.error == "invalid credential: [redacted]"
+
+
 def test_parse_top_level_error_line() -> None:
     stdout = json.dumps({"type": "error", "message": 'Unknown or disabled provider "x".'})
     outcome = adapter().parse(stdout + "\n", "", 1)
