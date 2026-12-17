@@ -1312,11 +1312,19 @@ def test_posix_harness_runs_in_own_group(
     work: Path, logs: Path, wall_clock_bound: Callable[[float], float]
 ) -> None:
     pids: list[int] = []
+    containment: list[str] = []
     inv = Invocation((sys.executable, "-c", "import os; print(os.getpgid(0))"))
+
+    def on_spawn(pid: int, kind: str) -> None:
+        pids.append(pid)
+        containment.append(kind)
+
     try:
-        result = run(inv, work, logs, on_start=pids.append)
+        result = run(inv, work, logs, on_spawn=on_spawn)
         assert result.exit_code == 0
-        assert int(read(result.stdout_path).strip()) != os.getpgid(0)
+        assert int(read(result.stdout_path).strip()) == pids[0]
+        assert pids[0] != os.getpgid(0)
+        assert containment == ["posix_group"]
     finally:
         if pids:
             kill_tree(pids[0])
@@ -1530,11 +1538,17 @@ def test_windows_job_is_assigned_before_the_process_runs(
     monkeypatch.setattr(job, "assign", assign_spy)
     monkeypatch.setattr(runner_module, "resume_process", resume_spy)
     monkeypatch.setattr(runner_module.subprocess, "Popen", popen_spy)
-    result = run(harness("sleep", "0.1"), work, logs, on_start=lambda _pid: events.append("start"))
+    result = run(
+        harness("sleep", "0.1"),
+        work,
+        logs,
+        on_spawn=lambda _pid, kind: events.append(kind),
+        on_start=lambda _pid: events.append("start"),
+    )
     assert result.exit_code == 0
     assert creation_flags[0] & 0x00000004  # CREATE_SUSPENDED closes the assignment race
     assert job.assigned
-    assert events == ["assign", "resume", "start"]
+    assert events == ["assign", "windows_job", "resume", "start"]
 
 
 def test_job_stops_the_tree_on_timeout(
@@ -1603,8 +1617,17 @@ def test_job_assign_failure_falls_back_to_the_tree_kill(
 ) -> None:
     job = with_job(monkeypatch, assign=False)
     pids: list[int] = []
-    result = run(harness("sleep", "120"), work, logs, timeout_s=1, on_start=pids.append)
+    containment: list[str] = []
+    result = run(
+        harness("sleep", "120"),
+        work,
+        logs,
+        timeout_s=1,
+        on_start=pids.append,
+        on_spawn=lambda _pid, kind: containment.append(kind),
+    )
     assert result.timed_out and result.survived is False
+    assert containment == ["uncontained" if sys.platform == "win32" else "posix_group"]
     assert job.terminated == 0 and job.closed is True
     assert wait_dead(
         pids[0], wall_clock_bound(5)

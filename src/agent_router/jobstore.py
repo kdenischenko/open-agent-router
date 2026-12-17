@@ -1,4 +1,4 @@
-"""Job store: the JobStore protocol and a SQLite implementation (schema version 13)."""
+"""Job store: the JobStore protocol and a SQLite implementation."""
 
 from __future__ import annotations
 
@@ -400,6 +400,7 @@ def migrate_jobs_schema(store: Store) -> None:
     store.migrate(11, _SCHEMA_V11)
     store.migrate(12, ["ALTER TABLE observations ADD COLUMN length_s INTEGER"])
     store.migrate(13, _SCHEMA_V13)
+    store.migrate(14, ["ALTER TABLE attempts ADD COLUMN containment TEXT"])
     # a new migration also raises store.LATEST_SCHEMA
 
 
@@ -408,6 +409,7 @@ _ATTEMPT_COLUMNS = (
     " tokens_out, cost_usd, head_before, tree_before, log_tail, pid, exe_name, proc_started,"
     " result, spend_source, decision, cost_estimated"
 )
+_STORED_ATTEMPT_COLUMNS = _ATTEMPT_COLUMNS + ", containment"
 
 _SPEND_COLUMNS = (
     "pool, at, source, route, tokens_in, tokens_out, cost_usd, estimated, prices_version,"
@@ -644,6 +646,7 @@ def _attempt_values(a: Attempt) -> tuple[Any, ...]:
         a.spend_source,
         _decision_data(a.decision),
         int(a.cost_estimated),
+        a.containment,
     )
 
 
@@ -676,6 +679,7 @@ def _attempt(row: Sequence[Any]) -> Attempt:
         spend_source=row[18],
         decision=_decision(row[19]),
         cost_estimated=bool(row[20]),
+        containment=row[21] if len(row) > 21 else None,
     )
 
 
@@ -1187,15 +1191,16 @@ class SqliteJobStore:
     # --- attempts --------------------------------------------------------------
 
     def add_attempt(self, a: Attempt) -> None:
-        marks = ", ".join("?" * 21)
+        marks = ", ".join("?" * 22)
         with self._store.transaction() as conn:
             conn.execute(
-                f"INSERT INTO attempts ({_ATTEMPT_COLUMNS}) VALUES ({marks})", _attempt_values(a)
+                f"INSERT INTO attempts ({_STORED_ATTEMPT_COLUMNS}) VALUES ({marks})",
+                _attempt_values(a),
             )
 
     def start_attempt(self, job: Job, a: Attempt) -> None:
         """The attempt row and the job row are one transaction."""
-        marks = ", ".join("?" * 21)
+        marks = ", ".join("?" * 22)
         with self._store.transaction() as conn:
             done = conn.execute(
                 "UPDATE jobs SET status = ?, finished_at = ?, data = ? WHERE id = ?",
@@ -1204,7 +1209,8 @@ class SqliteJobStore:
             if done.rowcount != 1:
                 raise KeyError(job.id)
             conn.execute(
-                f"INSERT INTO attempts ({_ATTEMPT_COLUMNS}) VALUES ({marks})", _attempt_values(a)
+                f"INSERT INTO attempts ({_STORED_ATTEMPT_COLUMNS}) VALUES ({marks})",
+                _attempt_values(a),
             )
 
     @staticmethod
@@ -1225,7 +1231,7 @@ class SqliteJobStore:
                 " outcome = ?, duration_s = ?, tokens_in = ?, tokens_out = ?, cost_usd = ?,"
                 " head_before = ?, tree_before = ?, log_tail = ?, pid = ?, exe_name = ?,"
                 " proc_started = ?, result = ?, spend_source = ?, decision = ?,"
-                " cost_estimated = ?"
+                " cost_estimated = ?, containment = ?"
                 " WHERE job_id = ? AND n = ?",
                 (*values[2:], a.job_id, a.n),
             )
@@ -1237,7 +1243,7 @@ class SqliteJobStore:
 
     def attempts(self, job_id: str) -> builtins.list[Attempt]:
         rows = self._store.connection().execute(
-            f"SELECT {_ATTEMPT_COLUMNS} FROM attempts WHERE job_id = ? ORDER BY n", (job_id,)
+            f"SELECT {_STORED_ATTEMPT_COLUMNS} FROM attempts WHERE job_id = ? ORDER BY n", (job_id,)
         )
         return [_attempt(row) for row in rows.fetchall()]
 
