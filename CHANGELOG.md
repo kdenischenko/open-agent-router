@@ -25,6 +25,27 @@ All notable changes are documented here. The format follows
 - `GET /jobs/by-request-id`, `agent-router result --request-id` and the `request_id` parameter
   of the MCP `job_result` tool return the job stored under the `(caller, request_id)` key of a
   submit; the lookup submits nothing.
+- The MCP tool `wait_many` and `POST /jobs/wait` wait until any of up to 50 jobs settles or
+  awaits approval and return compact records of the jobs whose state the caller has not seen
+  yet. `known` keeps unchanged jobs out of the answer, a call takes one wait slot whatever the
+  number of jobs, and a file result returns its path, size and head without the text.
+- A terminal write job carries `no_changes`: `true` when every attempt measurably left the files
+  and HEAD unchanged, `false` when something changed, `null` when the tree was not measured. A
+  timed-out attempt carries `timeout_kind`, `hard` or `idle`.
+- Every attempt of a job runs with a random job-scoped bearer credential in
+  `AGENT_ROUTER_JOB_TOKEN`. The CLI and the stdio MCP server prefer it, MCP over HTTP forwards
+  it, and `POST /jobs` answers it with `422 nested_job`: a gateway job cannot submit a job.
+
+### Changed
+
+- The supported Python range starts at 3.14 (`requires-python` is `>=3.14`): CI and the release
+  jobs run on 3.14, and the required Windows job runs the browser smoke suite with Chromium.
+- The README and `docs/DESIGN.md` explain that a pool far behind its pace takes every eligible
+  job until it catches up, and the order of the levers: `priority` is compared before pace,
+  `weight` offsets the pace score, and `quality` only breaks ties.
+- The installation guide documents a local OpenAI-compatible router as the classifier backend:
+  a shadow-mode example, the strict JSON schema of the request and how a non-conforming server
+  shows up in the recorded votes.
 
 ### Fixed
 
@@ -35,6 +56,11 @@ All notable changes are documented here. The format follows
   containment is stored per attempt and checked during recovery: a descendant that cannot be
   confirmed is recorded with `orphan_process` and `changes_unknown`, and a write job that cannot
   be confirmed ends as partial. The store schema moves to version 14.
+- The idle limit counts from the launch of the harness process: a slow launch no longer stops
+  a harness as idle before it has done anything. The hard cap still starts before the launch.
+- `usage refresh` waits up to 65 seconds per pool instead of the 5-second default of the
+  client and no longer reports a slow read as `gateway unavailable`. `GatewayClient.post`
+  takes a per-request timeout, and a read timeout raises `GatewayReadTimeout`.
 
 ### Security
 
