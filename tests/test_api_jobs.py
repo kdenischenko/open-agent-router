@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import math
 import sqlite3
 import statistics
@@ -17,6 +18,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import anyio
 import httpx
 import pytest
 import uvicorn
@@ -1350,6 +1352,223 @@ def rig_request(rig: Rig, scenario: str = "exit 0"):
     return JobRequest(f"{PREFIX} {scenario}", rig.plain(), "read")
 
 
+def wait_many_request(job_ids: list[str], timeout: Any = 0, **extra: Any) -> dict[str, Any]:
+    return {"job_ids": job_ids, "timeout": timeout, **extra}
+
+
+@requires_git
+def test_wait_many_wakes_on_first_completion_and_returns_all_current_states(
+    rig, monkeypatch
+) -> None:
+    monkeypatch.setattr(api_module, "WAIT_SAFETY_S", 30.0)
+    job_ids = [rig.dispatcher.submit(rig_request(rig)).id for _ in range(3)]
+    waiters = rig.app.state.waiters
+
+    async def body(client: httpx.AsyncClient) -> tuple[dict, float]:
+        async def cancel_first() -> None:
+            await asyncio.sleep(0.2)
+            await asyncio.to_thread(rig.dispatcher.cancel, job_ids[0])
+
+        started = time.monotonic()
+        request = asyncio.create_task(
+            client.post(
+                "/api/v1/jobs/wait",
+                json=wait_many_request(job_ids, 60),
+                headers=cl(rig),
+            )
+        )
+        for _ in range(100):
+            if waiters.watching() == 3:
+                break
+            await asyncio.sleep(0.02)
+        assert waiters.watching() == 3
+        canceller = asyncio.create_task(cancel_first())
+        response = await request
+        await canceller
+        assert response.status_code == 200, response.text
+        return response.json(), time.monotonic() - started
+
+    payload, elapsed = asyncio.run(_in_app(rig, body))
+    assert elapsed < 5
+    assert [job["id"] for job in payload["jobs"]] == job_ids
+    # one cancelled job is enough: a second cancel would race the wake and the snapshot
+    assert [job["status"] for job in payload["jobs"]] == ["cancelled", "queued", "queued"]
+    assert waiters.watching() == 0
+
+
+@requires_git
+def test_wait_many_returns_on_awaiting_approval(make_rig) -> None:
+    rig = make_rig(confirm=True)
+    with TestClient(rig.app, base_url=BASE_URL) as api:
+        first = awaiting(api, rig)
+        others = [post(api, rig) for _ in range(2)]
+        response = api.post(
+            "/api/v1/jobs/wait",
+            json=wait_many_request([first, *others], 60),
+            headers=cl(rig),
+        )
+        assert response.status_code == 200, response.text
+        assert [job["status"] for job in response.json()["jobs"]] == [
+            "awaiting_approval",
+            "queued",
+            "queued",
+        ]
+
+
+@requires_git
+def test_wait_many_known_omits_unchanged_and_does_not_rewake_for_terminal(api, rig) -> None:
+    job_ids = [rig.dispatcher.submit(rig_request(rig)).id for _ in range(3)]
+    rig.dispatcher.cancel(job_ids[0])
+    first = api.post("/api/v1/jobs/wait", json=wait_many_request(job_ids), headers=cl(rig)).json()
+    known = {job["id"]: job["status"] for job in first["jobs"]}
+
+    started = time.monotonic()
+    unchanged = api.post(
+        "/api/v1/jobs/wait",
+        json=wait_many_request(job_ids, 0.3, known=known),
+        headers=cl(rig),
+    )
+    elapsed = time.monotonic() - started
+    assert unchanged.status_code == 200, unchanged.text
+    assert unchanged.json() == {"jobs": []}
+    assert 0.25 <= elapsed < 5
+
+    rig.dispatcher.cancel(job_ids[1])
+    changed = api.post(
+        "/api/v1/jobs/wait",
+        json=wait_many_request(job_ids, known=known),
+        headers=cl(rig),
+    )
+    assert changed.status_code == 200, changed.text
+    assert [job["id"] for job in changed.json()["jobs"]] == [job_ids[1]]
+
+
+@requires_git
+def test_wait_many_cancellation_removes_all_watchers(rig) -> None:
+    job_ids = [rig.dispatcher.submit(rig_request(rig)).id for _ in range(3)]
+    waiters = rig.app.state.waiters
+
+    async def body(client: httpx.AsyncClient) -> tuple[int, int]:
+        request = asyncio.create_task(
+            client.post("/api/v1/jobs/wait", json=wait_many_request(job_ids, 60), headers=cl(rig))
+        )
+        for _ in range(100):
+            await asyncio.sleep(0.02)
+            if waiters.watching():
+                break
+        during = waiters.watching()
+        request.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+        await asyncio.sleep(0.05)
+        return during, waiters.watching()
+
+    during, after = asyncio.run(_in_app(rig, body))
+    assert during == 3
+    assert after == 0
+
+
+@requires_git
+def test_wait_many_validates_ids_known_states_and_timeout(api, rig) -> None:
+    job_id = post(api, rig)
+    cases = [
+        (wait_many_request([]), 422, "bad_request"),
+        (wait_many_request([job_id, job_id]), 422, "bad_request"),
+        (wait_many_request([f"j_missing_{n}" for n in range(51)]), 422, "bad_request"),
+        (wait_many_request(["j_missing"]), 404, "not_found"),
+        (wait_many_request([job_id], known={"j_missing": "queued"}), 422, "bad_request"),
+        (wait_many_request([job_id], known={job_id: "finished"}), 422, "bad_request"),
+    ]
+    for body, status, code in cases:
+        response = api.post("/api/v1/jobs/wait", json=body, headers=cl(rig))
+        assert response.status_code == status, response.text
+        assert response.json()["error"]["code"] == code
+
+    for timeout in (-1, float("nan"), "x"):
+        response = api.post(
+            "/api/v1/jobs/wait",
+            content=json.dumps(wait_many_request([job_id], timeout)),
+            headers={**cl(rig), "Content-Type": "application/json"},
+        )
+        assert response.status_code == 422, response.text
+        assert response.json()["error"]["code"] == "bad_request"
+
+
+@requires_git
+def test_wait_many_response_is_bounded_and_utf8_safe(api, rig) -> None:
+    job_ids = [rig.dispatcher.submit(rig_request(rig)).id for _ in range(50)]
+    rig.dispatcher.cancel(job_ids[0])
+    job = rig.jobs.get(job_ids[0])
+    assert job is not None
+    job.text = "a" * 8191 + "é" + "unused"
+    job.changed_files = tuple(f"src/file_{n}.py" for n in range(25))
+    rig.jobs.update(job)
+
+    response = api.post("/api/v1/jobs/wait", json=wait_many_request(job_ids), headers=cl(rig))
+    assert response.status_code == 200, response.text
+    jobs = response.json()["jobs"]
+    assert len(jobs) == 50
+    first = jobs[0]
+    assert len(first["text"].encode("utf-8")) <= 8192
+    assert first["text"] == "a" * 8191
+    assert first["text_truncated"] is True
+    assert first["changed_files"] == [f"src/file_{n}.py" for n in range(20)]
+    assert first["changed_files_total"] == 25
+    assert first["changed_files_truncated"] is True
+    assert jobs[1]["text_truncated"] is False
+
+
+@requires_git
+def test_wait_many_finishes_with_general_pool_busy(rig) -> None:
+    job_ids = [rig.dispatcher.submit(rig_request(rig)).id for _ in range(3)]
+    rig.dispatcher.cancel(job_ids[0])
+
+    @rig.app.middleware("http")
+    async def occupy_general_pool(request, call_next):
+        if request.url.path != "/api/v1/jobs/wait":
+            return await call_next(request)
+        limiter = anyio.to_thread.current_default_thread_limiter()
+        capacity = limiter.total_tokens
+        limiter.total_tokens = 1
+        try:
+            async with limiter:
+                with anyio.fail_after(2):
+                    return await call_next(request)
+        finally:
+            limiter.total_tokens = capacity
+
+    async def body(client: httpx.AsyncClient) -> dict:
+        response = await client.post(
+            "/api/v1/jobs/wait",
+            json=wait_many_request(job_ids),
+            headers=cl(rig),
+        )
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    payload = asyncio.run(_in_app(rig, body))
+    assert [job["status"] for job in payload["jobs"]] == ["cancelled", "queued", "queued"]
+
+
+@requires_git
+def test_wait_many_file_result_returns_metadata_without_text(api, rig) -> None:
+    job = run_job(api, rig, result_path="report.md")
+
+    response = api.post(
+        "/api/v1/jobs/wait",
+        json=wait_many_request([job["id"]]),
+        headers=cl(rig),
+    )
+
+    assert response.status_code == 200, response.text
+    [record] = response.json()["jobs"]
+    assert record["result_path"] == "report.md"
+    assert record["result_size"] == len(b"exiting")
+    assert record["result_head"] == "exiting"
+    assert record["text"] is None
+    assert record["text_truncated"] is False
+
+
 # --- worker loop --------------------------------------------------------------------------
 
 
@@ -1727,6 +1946,35 @@ def test_wait_releases_waiter_when_client_drops_connection(live_gateway) -> None
         while waiters.watching() == 0:
             assert time.monotonic() < deadline, "wait was not registered"
             time.sleep(0.02)
+    deadline = time.monotonic() + 5
+    while waiters.watching():
+        assert time.monotonic() < deadline, "wait remained after the disconnect"
+        time.sleep(0.05)
+    rig.dispatcher.cancel(job_id)
+
+
+@requires_git
+def test_wait_many_releases_watchers_when_client_drops_connection(live_gateway) -> None:
+    import socket
+
+    rig = live_gateway.rig
+    job_id = live_post(live_gateway, "sleep 60")
+    waiters = rig.app.state.waiters
+    host, port = live_gateway.url.removeprefix("http://").split(":")
+    token = cl(rig)["Authorization"]
+    body = json.dumps(wait_many_request([job_id], 60)).encode()
+    request = (
+        "POST /api/v1/jobs/wait HTTP/1.1\r\n"
+        f"Host: {host}:{port}\r\nAuthorization: {token}\r\n"
+        f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n"
+    ).encode() + body
+    with socket.create_connection((host, int(port)), timeout=10) as sock:
+        sock.sendall(request)
+        deadline = time.monotonic() + 5
+        while waiters.watching() == 0:
+            assert time.monotonic() < deadline, "wait was not registered"
+            time.sleep(0.02)
+        assert waiters.watching() == 1
     deadline = time.monotonic() + 5
     while waiters.watching():
         assert time.monotonic() < deadline, "wait remained after the disconnect"

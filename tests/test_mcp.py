@@ -28,6 +28,7 @@ from helpers import requires_git
 EXPECTED_TOOLS = {
     "submit_job",
     "wait_job",
+    "wait_many",
     "job_result",
     "job_progress",
     "list_jobs",
@@ -342,6 +343,62 @@ def test_wait_job_default_timeout() -> None:
     assert gateway.calls[0] == ("GET", "/api/v1/jobs/j_1/wait", {"timeout": 50})
 
 
+def test_wait_many_caps_timeout_and_forwards_ids_and_known() -> None:
+    gateway = FakeGateway()
+    answer = {
+        "jobs": [
+            {"id": "j_1", "status": "completed"},
+            {"id": "j_3", "status": "running"},
+        ]
+    }
+    gateway.answer = answer
+    known = {"j_1": "running", "j_2": "completed", "j_3": "queued"}
+
+    payload = _payload(
+        _call(
+            gateway,
+            "wait_many",
+            {
+                "job_ids": ["j_1", "j_2", "j_3"],
+                "timeout_s": 500,
+                "known": known,
+            },
+        )
+    )
+
+    assert payload == answer
+    assert gateway.calls == [
+        (
+            "POST",
+            "/api/v1/jobs/wait",
+            {"job_ids": ["j_1", "j_2", "j_3"], "timeout": 100, "known": known},
+        )
+    ]
+
+
+@pytest.mark.parametrize("timeout", [-1, float("nan")])
+def test_wait_many_rejects_invalid_timeout_without_a_request(timeout: float) -> None:
+    gateway = FakeGateway()
+
+    message = _error(_call(gateway, "wait_many", {"job_ids": ["j_1"], "timeout_s": timeout}))
+
+    assert "timeout" in message
+    assert gateway.calls == []
+
+
+def test_wait_many_description_mentions_any_known_bounds_and_cap() -> None:
+    tools = {tool.name: tool for tool in _tools(FakeGateway())}
+
+    description = tools["wait_many"].description or ""
+    assert "any" in description.lower()
+    assert "known" in description
+    assert "50" in description
+    assert "100" in description
+    assert "8" in description
+    properties = tools["wait_many"].input_schema["properties"]
+    assert "capped at 100" in properties["timeout_s"]["description"]
+
+
 def test_concurrent_wait_jobs_leave_workers_for_other_tools() -> None:
     wait_count = 45
     wait_timeout = 6
@@ -471,6 +528,79 @@ def test_wait_job_pool_matches_general_worker_capacity() -> None:
     anyio.run(main)
     assert finished == wait_count
     assert peak <= capacity, f"{peak} concurrent gateway waits exceeded capacity {capacity}"
+
+
+def test_wait_many_and_wait_job_share_one_token_per_call() -> None:
+    capacity = 2
+    release_waits = Event()
+    lock = Lock()
+    active = peak = finished = 0
+
+    class WaitingGateway(FakeGateway):
+        def entered(self) -> None:
+            nonlocal active, peak
+            with lock:
+                active += 1
+                peak = max(peak, active)
+
+        def left(self) -> None:
+            nonlocal active
+            with lock:
+                active -= 1
+
+        def get(self, path: str, **params: Any) -> dict:
+            assert path == "/api/v1/jobs/j_1/wait"
+            self.entered()
+            try:
+                assert release_waits.wait(60), "waits were not released"
+                return JOB
+            finally:
+                self.left()
+
+        def post(self, path: str, body: dict | None = None) -> dict:
+            assert path == "/api/v1/jobs/wait"
+            self.entered()
+            try:
+                assert release_waits.wait(60), "waits were not released"
+                return {"jobs": []}
+            finally:
+                self.left()
+
+    async def main() -> None:
+        nonlocal finished
+        anyio.to_thread.current_default_thread_limiter().total_tokens = capacity
+        server = mcp_server.build_server(WaitingGateway())
+        calls = [
+            ("wait_many", {"job_ids": ["j_1", "j_2", "j_3"]}),
+            ("wait_job", {"job_id": "j_1", "verbose": True}),
+            ("wait_many", {"job_ids": ["j_4", "j_5"]}),
+        ]
+
+        async def wait(name: str, arguments: dict[str, Any]) -> None:
+            nonlocal finished
+            async with Client(server) as client:
+                result = await client.call_tool(name, arguments)
+                assert not result.is_error, result.content
+            finished += 1
+
+        async with anyio.create_task_group() as waits:
+            for name, arguments in calls:
+                waits.start_soon(wait, name, arguments)
+            try:
+                with anyio.fail_after(15):
+                    while True:
+                        limiter = mcp_server._wait_limiter.get()
+                        queued = limiter.statistics().tasks_waiting if limiter else 0
+                        with lock:
+                            if active + queued == len(calls):
+                                break
+                        await anyio.sleep(0)
+            finally:
+                release_waits.set()
+
+    anyio.run(main)
+    assert finished == 3
+    assert peak == capacity
 
 
 def test_wait_job_rejects_a_negative_timeout_without_a_request() -> None:

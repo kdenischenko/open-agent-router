@@ -701,8 +701,9 @@ routes; only `127.0.0.1`/`localhost` Host headers are accepted):
 
 - Client: `GET /snapshot`, `POST /signals/claude-statusline`, `GET /advice`, `GET /events/stats`,
   `GET /health` (see below), job operations — `POST /jobs`, `GET /jobs`, `GET /jobs/{id}`,
-  `GET /jobs/{id}/wait` (long-poll, capped), `GET /jobs/{id}/progress` (live attempt state),
-  `POST /jobs/{id}/cancel`, `POST /jobs/{id}/rating`.
+  `GET /jobs/{id}/wait` and `POST /jobs/wait` (long-polls, capped; the latter waits for any of
+  up to 50 jobs and accepts known states for delta responses), `GET /jobs/{id}/progress` (live
+  attempt state), `POST /jobs/{id}/cancel`, `POST /jobs/{id}/rating`.
 - Admin: `POST /observations` (calibration), `POST /jobs/{id}/approve`, `POST /jobs/{id}/deny`,
   `POST /pools/{id}/unblock`.
 - `GET /healthz` is unauthenticated. Its `status` only says that the process answers;
@@ -840,14 +841,15 @@ incoming request through a `GatewayClient` whose port and credential come from c
 so an HTTP answer is byte-identical to what the stdio server returns for the same call. The
 session task inherits them from the opening request, and that port remains valid for
 the gateway's lifetime. Blocking API routes and synchronous tools share AnyIO's default
-worker capacity. The asynchronous `wait_job` tool uses a separate limiter that takes its
-capacity from the general worker pool on first use in each event loop (40 slots with
-AnyIO's defaults). The wait holds its slot through the progress lookup for compact
-results. The wait and progress routes check authorization on the event loop and share
-a dedicated worker slot for store reads, so they can finish while the general pool is busy.
-Additional waits queue in arrival order and begin their gateway request when a slot
-becomes available. A wait lasts 50 seconds by default, capped at 100; the cap applies to
-the gateway wait after admission.
+worker capacity. The asynchronous `wait_job` and `wait_many` tools use a separate limiter that
+takes its capacity from the general worker pool on first use in each event loop (40 slots with
+AnyIO's defaults). Each invocation takes one token, including a multi-job wait; the server uses
+one event watcher per requested job and no per-job thread. The limiter also covers the progress
+lookup for compact single-job results. The wait and progress routes check authorization on the
+event loop and share a dedicated worker slot for store reads, so they can finish while the general
+pool is busy. Additional waits queue in arrival order and begin their gateway request when a slot
+becomes available. A wait lasts 50 seconds by default, capped at 100; the cap applies to the
+gateway wait after admission.
 
 ## Module map
 
