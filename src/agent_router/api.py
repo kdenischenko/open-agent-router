@@ -533,11 +533,15 @@ def job_json(
                 "tokens_in": a.tokens_in,
                 "tokens_out": a.tokens_out,
                 "cost_usd": a.cost_usd,
+                "timeout_kind": a.result.timeout_kind
+                if a.outcome == "timeout" and a.result is not None
+                else None,
             }
             for a in attempts
         ],
         "text": job.text,
         "changed_files": None if job.changed_files is None else list(job.changed_files),
+        **({"no_changes": job.no_changes} if job.request.mode == "write" else {}),
         "violations": list(job.violations),
         "error": None
         if job.error_code is None

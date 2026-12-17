@@ -119,6 +119,7 @@ class RecoveryMixin:
         changed: set[str] = set()
         moved = False
         unknown = False
+        measured = False
         in_git = job.repo_root is not None
         checked = self._checked_cwds.get(job.id)
         violations = list(job.violations)
@@ -131,6 +132,7 @@ class RecoveryMixin:
             ):
                 violations.append("orphan_process")
             if in_git and attempt.tree_before is not None:
+                measured = True
                 try:
                     if checked is not None and not _cwd_matches(job, checked):
                         raise worktree.WorktreeError(_CWD_CHANGED)
@@ -147,7 +149,7 @@ class RecoveryMixin:
                 attempt.finished_at = self.clock.now()
                 attempt.outcome = "gateway_restarted"
                 self._finalize_attempt(attempt)
-        if in_git:
+        if measured:
             job.changed_files = tuple(sorted(changed | set(job.changed_files or ())))
         if moved and "head_moved" not in violations:
             violations.append("head_moved")

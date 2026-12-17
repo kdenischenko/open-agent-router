@@ -13,7 +13,7 @@ import threading
 import time
 from collections.abc import Iterator
 from dataclasses import replace
-from datetime import UTC, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -26,7 +26,7 @@ from agent_router import api as api_module
 from agent_router.adapters import RunOutcome
 from agent_router.api import create_app
 from agent_router.events import EventBus
-from agent_router.jobs import TERMINAL, Job, JobRequest
+from agent_router.jobs import TERMINAL, Attempt, AttemptResult, Job, JobRequest
 from agent_router.jobstore import open_jobstore
 from agent_router.policy import PoolBlock
 from agent_router.runner import Invocation, ProcessResult
@@ -285,8 +285,10 @@ def test_job_runs_to_success_and_has_fields(api, rig) -> None:
     assert job["route"] == "fake/main" and job["mode"] == "read"
     assert job["tier"] == "standard" and job["tier_source"] == "default"
     assert job["error"] is None and job["approval"] is None
+    assert "no_changes" not in job
     [attempt] = job["attempts"]
     assert attempt["route"] == "fake/main" and attempt["pool"] == "pool-a"
+    assert attempt["timeout_kind"] is None
     assert attempt["tokens_in"] == 3 and attempt["tokens_out"] == 2
     assert job["created_at"] and job["finished_at"]
 
@@ -1019,12 +1021,21 @@ def test_build_dispatcher_wires_classifier_executor(make_rig, monkeypatch, kind,
 
 
 @requires_git
+def test_clean_write_job_reports_no_changes(api, rig) -> None:
+    job = run_job(api, rig, cwd=rig.repo(), mode="write")
+    assert job["status"] == "completed", job
+    assert job["changed_files"] == []
+    assert job["no_changes"] is True
+
+
+@requires_git
 def test_write_job_reports_changed_files(api, rig) -> None:
     repo = rig.repo()
     new_file = "новый.txt"  # non-ascii on purpose
     job = run_job(api, rig, scenario=f"write {new_file}", cwd=repo, mode="write")
     assert job["status"] == "completed", job
     assert job["changed_files"] == [new_file]
+    assert job["no_changes"] is False
     assert job["violations"] == []
 
 
@@ -1033,6 +1044,52 @@ def test_commit_by_harness_is_a_violation(api, rig) -> None:
     repo = rig.repo()
     job = run_job(api, rig, scenario="commit", cwd=repo, mode="write")
     assert "head_moved" in job["violations"]
+    assert job["no_changes"] is False
+
+
+def test_job_json_reports_unknown_no_changes_for_write(rig) -> None:
+    job = Job(
+        id="j_unknown",
+        request=JobRequest("job", rig.plain(), mode="write"),
+        status="failed",
+        tier="standard",
+        tier_source="default",
+        repo_root=None,
+        no_changes=None,
+    )
+    assert api_module.job_json(job, [])["no_changes"] is None
+
+
+@pytest.mark.parametrize(
+    ("outcome", "timeout_kind", "expected"),
+    [
+        ("timeout", "hard", "hard"),
+        ("timeout", "idle", "idle"),
+        ("timeout", None, None),
+        ("ok", None, None),
+    ],
+)
+def test_job_json_reports_attempt_timeout_kind(rig, outcome, timeout_kind, expected) -> None:
+    started = datetime(2026, 1, 1, tzinfo=UTC)
+    attempt = Attempt(
+        "j_timeout",
+        1,
+        "fake/main",
+        "pool-a",
+        started,
+        finished_at=started,
+        outcome=outcome,
+        result=AttemptResult(outcome, timeout_kind=timeout_kind),
+    )
+    job = Job(
+        id="j_timeout",
+        request=JobRequest("job", rig.plain()),
+        status="completed" if outcome == "ok" else "failed",
+        tier="standard",
+        tier_source="default",
+        repo_root=None,
+    )
+    assert api_module.job_json(job, [attempt])["attempts"][0]["timeout_kind"] == expected
 
 
 @requires_git

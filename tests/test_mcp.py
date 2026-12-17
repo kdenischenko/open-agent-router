@@ -523,6 +523,7 @@ def _job_answer() -> dict[str, Any]:
         "reason": "most capacity",
         "text": "A long result",
         "changed_files": ["src/example.py"],
+        "no_changes": False,
         "error": None,
         "log_tail": "executor output",
         "attempts": [{"route": "opencode-cli/glm-5.3"}],
@@ -545,8 +546,20 @@ def test_job_tools_return_compact_results_by_default(name: str) -> None:
         "text": "A long result",
         "changed_files": ["src/example.py"],
         "changed_files_total": 1,
+        "no_changes": False,
         "error": None,
     }
+
+
+@pytest.mark.parametrize("name", ["wait_job", "job_result"])
+def test_job_tools_omit_no_changes_when_the_api_omits_it(name: str) -> None:
+    gateway = FakeGateway()
+    gateway.answer = _job_answer()
+    gateway.answer.pop("no_changes")
+
+    payload = _payload(_call(gateway, name, {"job_id": "j_1"}))
+
+    assert "no_changes" not in payload
 
 
 @pytest.mark.parametrize("name", ["wait_job", "job_result"])

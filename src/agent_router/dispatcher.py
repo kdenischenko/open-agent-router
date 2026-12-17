@@ -294,6 +294,19 @@ class Dispatcher(RecoveryMixin):
         job.status = status
         if status in TERMINAL:
             job.finished_at = self.clock.now()
+            if job.request.mode == "write":
+                confirmed = bool(job.changed_files) or "head_moved" in job.violations
+                unknown = (
+                    job.changed_files is None
+                    or "changes_unknown" in job.violations
+                    or "orphan_process" in job.violations
+                )
+                if confirmed:
+                    job.no_changes = False
+                elif unknown:
+                    job.no_changes = None
+                else:
+                    job.no_changes = True
         if attempt is None:
             self.jobs.update(job)
         else:
@@ -1057,7 +1070,7 @@ class Dispatcher(RecoveryMixin):
             return AttemptResult("cancelled"), None, "", (None, None, None)
         in_git = job.repo_root is not None
         if not _cwd_matches(job, cwd):
-            failed = AttemptResult("error", error=_CWD_CHANGED, changed=() if in_git else None)
+            failed = AttemptResult("error", error=_CWD_CHANGED, changed=None)
             return failed, None, "", (None, None, None)
         if in_git:
             try:
@@ -1171,7 +1184,12 @@ class Dispatcher(RecoveryMixin):
                     error = f"{error}; {detail}"
             else:
                 error = "executor exceeded the allotted time"
-            result = AttemptResult("timeout", error=error, survived=done.survived)
+            result = AttemptResult(
+                "timeout",
+                error=error,
+                survived=done.survived,
+                timeout_kind="idle" if done.idle else "hard",
+            )
             # the output up to the timeout may end with the usage line: keep tokens and cost
             try:
                 parsed = adapter.parse(stdout, stderr, done.exit_code)

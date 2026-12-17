@@ -114,6 +114,13 @@ when the harness prints nothing to stdout or stderr for `tasks.idle_timeout_s` (
 accepts 30 to 14400 seconds inclusive. The idle limit still applies. Claude Code emits JSON
 events while it runs, so the idle limit applies to its jobs too.
 
+In `GET /api/v1/jobs/{id}`, each attempt has `timeout_kind`: `idle` when the idle limit stopped
+it, `hard` when the hard cap stopped it, and `null` for non-timeout and legacy attempts. Terminal
+write jobs have a job-level `no_changes`: `true` when all attempts measurably left files and HEAD
+unchanged, `false` when any attempt changed files or moved HEAD, and `null` when measurement is
+unknown or no attempt was measured. Unknown measurements and surviving harness processes cannot
+report `true`. Read-job results omit `no_changes`.
+
 Kimi Code prints one JSON line per finished message, so it is silent while the model writes a
 long answer or a subagent works. Codex is also silent while the model reasons, and ZCode while a
 tool runs. For kimi, codex and zcode jobs the CPU time of the harness process tree and the files
