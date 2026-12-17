@@ -509,8 +509,13 @@ visible to the survivor check. On POSIX, stopping still uses `SIGTERM` then `SIG
 group. Output is streamed to per-attempt log files, capped at 20 MiB per stream with a truncation
 marker.
 Timeouts: per-job `timeout_s`, else `route.timeout_s`, else `tasks.default_timeout_s`
-(14400 s, a hard cap). A harness that produces no stdout or stderr for `tasks.idle_timeout_s`
-(600 s) is stopped as idle; `0` disables the check. An explicit per-job or route `timeout_s`
+(14400 s, a hard cap). The hard-cap clock starts when the runner begins the launch, before
+environment preparation and Job Object creation. The idle clock
+starts after successful process launch; on Windows this is after the suspended process has been
+assigned to its Job Object and resumed. Process startup therefore consumes the hard cap but not
+the idle budget. A launched harness with no stdout, stderr or other enabled sign of life for the
+full `tasks.idle_timeout_s` (600 s) is stopped as idle, before the hard cap when that cap is
+later; `0` disables the idle check. An explicit per-job or route `timeout_s`
 replaces the hard cap and accepts 30 to 14400 seconds inclusive. Configurations that previously
 loaded with a route `timeout_s` outside this range are now rejected with
 `routes[N].timeout_s: out of range 30..14400`. The idle limit still applies. Each adapter declares
@@ -525,9 +530,13 @@ character set.
 
 Live progress: while an attempt runs, the dispatcher keeps its in-memory state (`progress.py` —
 attempt number, route, start time, log paths, idle and hard-cap limits) and the runner hands it
-the attempt's liveness tracker. `GET /jobs/{id}/progress` turns that into the job status plus,
+the attempt's liveness tracker before the start callback, so progress during that callback uses
+the launch marker. `GET /jobs/{id}/progress` turns that into the job status plus,
 for a running attempt, elapsed time (the dispatcher's clock), the last sign of life with its age
-and the time left before the idle and hard-cap limits (the runner's monotonic clock), and the
+and the time left before the idle and hard-cap limits (the runner's monotonic clock). Before the
+launch marker, idle time left is the full configured budget. From the launch marker until the
+first sign of life it counts down from the marker, then from the latest sign of life. Hard-cap
+time left starts before launch. The response also includes the
 end of the attempt logs — read from the tail of the files in bounded chunks, joined like the
 stored log tail. Both tails mask recognized credentials before the final character limit.
 The live tail also removes job directory paths with `worktree.without_paths`.

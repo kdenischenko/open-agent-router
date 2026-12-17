@@ -50,7 +50,7 @@ class AttemptLive:
     n: int
     route: str
     started_at: datetime  # the dispatcher's clock, like the attempt row
-    started_mono: float  # monotonic start, like the runner's liveness and hard cap
+    started_mono: float  # monotonic start before launch, like the runner's hard cap
     cwd: Path
     log_dir: Path
     timeout_s: float  # the hard cap the runner enforces
@@ -68,7 +68,7 @@ class AttemptLive:
         elapsed = max(0, int((now - self.started_at).total_seconds()))
         signal: str | None = None
         signal_age_s: int | None = None
-        activity = self.started_mono
+        activity: float | None = None
         if self.liveness is not None:
             signal = self.liveness.last_signal
             at = self.liveness.last_signal_at
@@ -76,7 +76,11 @@ class AttemptLive:
             activity = self.liveness.last_activity
         idle_left_s = None
         if self.idle_timeout_s is not None:
-            idle_left_s = max(0, int(self.idle_timeout_s - (mono - activity)))
+            idle_left_s = (
+                int(self.idle_timeout_s)
+                if activity is None
+                else max(0, int(self.idle_timeout_s - (mono - activity)))
+            )
         cap_left_s = max(0, int(self.timeout_s - (mono - self.started_mono)))
         return {
             "n": self.n,
