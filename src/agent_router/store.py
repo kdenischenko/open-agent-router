@@ -133,7 +133,7 @@ _SCHEMA_V1 = (
 
 
 # Latest schema version this build reads and writes; the job store migrations end here
-LATEST_SCHEMA = 15
+LATEST_SCHEMA = 16
 
 
 class SchemaTooNewError(sqlite3.DatabaseError):

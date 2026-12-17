@@ -48,10 +48,10 @@ def test_migration_from_1_keeps_observations(tmp_path: Path) -> None:
         obs = Observation("claude-pro", "5h", 0.42, T0, T0 + timedelta(hours=3), "manual")
         store.add_observation(obs)
         SqliteJobStore(store)  # a fresh database runs all migrations up to the latest version
-        assert store.schema_version() == 15
+        assert store.schema_version() == 16
         assert store.last_observation("claude-pro", "5h") == obs
         SqliteJobStore(store)  # reopening does not touch the schema
-        assert store.schema_version() == 15
+        assert store.schema_version() == 16
     finally:
         store.close()
 
@@ -62,7 +62,7 @@ def test_open_jobstore_sqlite(tmp_path: Path) -> None:
         jobstore = open_jobstore(StorageSettings(), tmp_path, store)
         assert isinstance(jobstore, SqliteJobStore)
         jobstore.close()  # connections belong to SqliteStore
-        assert store.schema_version() == 15
+        assert store.schema_version() == 16
         with pytest.raises(ConfigError):
             open_jobstore(StorageSettings(), tmp_path, object())  # type: ignore[arg-type]
     finally:
@@ -267,6 +267,7 @@ def test_attempt_roundtrip_and_update(jobstore) -> None:
         },
         pid=4321,
         exe_name="kimi.exe",
+        patch_unavailable="patch_too_large",
         containment="posix_group",
         observed_model="kimi-code/k3",
         model_evidence="reported",
@@ -401,7 +402,7 @@ def test_schema_v2_database_migrates(tmp_path: Path) -> None:
                 (to_us(T0),),
             )
         jobstore = SqliteJobStore(store)
-        assert store.schema_version() == 15
+        assert store.schema_version() == 16
         stored = jobstore.get("j_a")
         assert stored is not None and stored.status == "running"
         (attempt,) = jobstore.attempts("j_a")
@@ -614,7 +615,7 @@ def test_schema_3_database_opens_as_4(tmp_path: Path) -> None:
                 (to_us(T0),),
             )
         jobstore = SqliteJobStore(store)
-        assert store.schema_version() == 15
+        assert store.schema_version() == 16
         (attempt,) = jobstore.attempts("j_a")
         assert (attempt.pid, attempt.exe_name, attempt.proc_started) == (4321, "kimi.exe", None)
         assert attempt.containment is None
@@ -625,7 +626,7 @@ def test_schema_3_database_opens_as_4(tmp_path: Path) -> None:
         (stored,) = jobstore.attempts("j_a")
         assert (stored.proc_started, stored.containment) == (1731000000.25, "posix_group")
         SqliteJobStore(store)  # reopening does not touch the schema
-        assert store.schema_version() == 15
+        assert store.schema_version() == 16
     finally:
         store.close()
 
@@ -639,7 +640,7 @@ def test_schema_5_database_opens_as_12(tmp_path: Path) -> None:
         store.migrate(5, jobstore_module._SCHEMA_V5)
         assert store.schema_version() == 5
         jobstore = SqliteJobStore(store)
-        assert store.schema_version() == 15
+        assert store.schema_version() == 16
         tables = {
             row[0]
             for row in store.connection().execute(
@@ -649,7 +650,7 @@ def test_schema_5_database_opens_as_12(tmp_path: Path) -> None:
         assert "settings" in tables
         jobstore.close()
         SqliteJobStore(store)  # reopening does not touch the schema
-        assert store.schema_version() == 15
+        assert store.schema_version() == 16
     finally:
         store.close()
 
@@ -676,12 +677,12 @@ def test_schema_6_database_opens_as_12(tmp_path: Path) -> None:
                 (to_us(T0),),
             )
         jobstore = SqliteJobStore(store)
-        assert store.schema_version() == 15
+        assert store.schema_version() == 16
         (attempt,) = jobstore.attempts("j_a")
         assert attempt.decision is None and attempt.outcome == "ok"
         jobstore.close()
         SqliteJobStore(store)  # reopening does not touch the schema
-        assert store.schema_version() == 15
+        assert store.schema_version() == 16
     finally:
         store.close()
 
@@ -705,7 +706,7 @@ def test_schema_7_database_opens_as_12(tmp_path: Path) -> None:
                 (job.id, job.status, to_us(job.created_at), jobstore_module._job_data(job)),
             )
         jobstore = SqliteJobStore(store)
-        assert store.schema_version() == 15
+        assert store.schema_version() == 16
         tables = {
             row[0]
             for row in store.connection().execute(
@@ -716,7 +717,7 @@ def test_schema_7_database_opens_as_12(tmp_path: Path) -> None:
         assert jobstore.last_rating("j_a") is None
         jobstore.close()
         SqliteJobStore(store)  # reopening does not touch the schema
-        assert store.schema_version() == 15
+        assert store.schema_version() == 16
     finally:
         store.close()
 
@@ -748,7 +749,7 @@ def test_schema_8_database_opens_as_12(tmp_path: Path) -> None:
                 (to_us(T0),),
             )
         jobstore = SqliteJobStore(store)
-        assert store.schema_version() == 15
+        assert store.schema_version() == 16
         (attempt,) = jobstore.attempts("j_a")
         assert attempt.cost_usd == 0.25 and attempt.cost_estimated is False
         sample = store.last_counter("opencode-go")
@@ -759,7 +760,7 @@ def test_schema_8_database_opens_as_12(tmp_path: Path) -> None:
         jobstore.update_attempt(attempt)
         assert jobstore.attempts("j_a")[0].cost_estimated is True
         SqliteJobStore(store)  # reopening does not touch the schema
-        assert store.schema_version() == 15
+        assert store.schema_version() == 16
     finally:
         store.close()
 
@@ -1060,9 +1061,74 @@ def test_upgrade_v12_adds_shadow_storage_and_preserves_jobs(tmp_path, monkeypatc
             old.create(make_job("j_before_profiles"))
         assert store.schema_version() == 12
         upgraded = SqliteJobStore(store)
-        assert store.schema_version() == 15
+        assert store.schema_version() == 16
         assert upgraded.get("j_before_profiles").status == "queued"
         assert upgraded.profile_records("j_before_profiles") == []
         assert list(upgraded.optimizer_report_rows()) == []
+    finally:
+        store.close()
+
+
+def test_upgrade_v14_adds_revert_capture_column_and_keeps_containment(tmp_path, monkeypatch):
+    store = SqliteStore(tmp_path / "old.sqlite")
+    try:
+        migrate = store.migrate
+        with monkeypatch.context() as patch:
+            patch.setattr(store, "migrate", lambda n, sql: migrate(n, sql) if n < 15 else None)
+            old = SqliteJobStore(store)
+            old.create(make_job("j_a"))
+        with store.transaction() as conn:
+            conn.execute(
+                "INSERT INTO attempts (job_id, n, route, pool, started_at, pid, exe_name,"
+                " containment) VALUES ('j_a', 1, 'kimi-code/model', 'kimi-code', ?, 4321,"
+                " 'kimi.exe', 'windows_job')",
+                (to_us(T0),),
+            )
+        assert store.schema_version() == 14
+        upgraded = SqliteJobStore(store)
+        assert store.schema_version() == 16
+        (attempt,) = upgraded.attempts("j_a")
+        # an attempt written before the revert capture existed has no patch to revert
+        assert (attempt.pid, attempt.containment, attempt.patch_unavailable) == (
+            4321,
+            "windows_job",
+            None,
+        )
+        attempt.patch_unavailable = "capture_failed"
+        upgraded.update_attempt(attempt)
+        (stored,) = upgraded.attempts("j_a")
+        assert (stored.containment, stored.patch_unavailable) == ("windows_job", "capture_failed")
+    finally:
+        store.close()
+
+
+def test_upgrade_v15_adds_the_observed_model_columns(tmp_path, monkeypatch):
+    store = SqliteStore(tmp_path / "old.sqlite")
+    try:
+        migrate = store.migrate
+        with monkeypatch.context() as patch:
+            patch.setattr(store, "migrate", lambda n, sql: migrate(n, sql) if n < 16 else None)
+            old = SqliteJobStore(store)
+            old.create(make_job("j_a"))
+        with store.transaction() as conn:
+            conn.execute(
+                "INSERT INTO attempts (job_id, n, route, pool, started_at, pid, exe_name,"
+                " containment, patch_unavailable)"
+                " VALUES ('j_a', 1, 'kimi-code/model', 'kimi-code', ?, 4321, 'kimi.exe',"
+                " 'windows_job', 'capture_failed')",
+                (to_us(T0),),
+            )
+        assert store.schema_version() == 15
+        upgraded = SqliteJobStore(store)
+        assert store.schema_version() == 16
+        (attempt,) = upgraded.attempts("j_a")
+        # an attempt written before the model was recorded keeps its columns and reports none
+        assert (attempt.containment, attempt.patch_unavailable) == ("windows_job", "capture_failed")
+        assert (attempt.observed_model, attempt.model_evidence) == (None, "unknown")
+        attempt.observed_model, attempt.model_evidence = "kimi-code/k3", "reported"
+        upgraded.update_attempt(attempt)
+        (stored,) = upgraded.attempts("j_a")
+        assert (stored.observed_model, stored.model_evidence) == ("kimi-code/k3", "reported")
+        assert (stored.containment, stored.patch_unavailable) == ("windows_job", "capture_failed")
     finally:
         store.close()

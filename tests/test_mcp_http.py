@@ -270,6 +270,26 @@ def test_http_submit_records_the_mcp_client_as_caller(live, gateway) -> None:
     assert response.json()["caller"] == "kimi-code"
 
 
+def test_http_job_credential_rejects_nested_submit_without_creating_a_job(live, gateway) -> None:
+    token = gateway.dispatcher.credentials.issue("j_parent")
+
+    async def main():
+        async with over_http(live, token) as client:
+            status = await client.call_tool("status", {})
+            assert not status.is_error, status.content
+            return await client.call_tool(
+                "submit_job",
+                {"prompt": "nested", "cwd": gateway.cwd(), "mode": "write"},
+            )
+
+    result = anyio.run(main)
+
+    assert result.is_error
+    assert "nested_job" in result.content[0].text
+    assert "j_parent" in result.content[0].text
+    assert gateway.jobs.list() == []
+
+
 def test_legacy_http_client_is_caller_after_initialize(live, gateway) -> None:
     async def main():
         body = {

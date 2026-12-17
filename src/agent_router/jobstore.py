@@ -5,8 +5,10 @@ from __future__ import annotations
 import builtins
 import contextlib
 import json
+import os
 import re
 import shutil
+import stat
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -35,6 +37,11 @@ from agent_router.task_profile import TaskProfile, TaskProfileRecord
 from agent_router.task_profile_report import ProfileSample
 
 _JOB_DIR_NAME = re.compile(r"j_[0-9a-f]{12}")
+
+
+def _remove_readonly(function, path, _exc) -> None:
+    os.chmod(path, os.stat(path).st_mode | stat.S_IWRITE)
+    function(path)
 
 
 @dataclass(frozen=True)
@@ -339,7 +346,7 @@ _SCHEMA_V13 = (
     "CREATE INDEX task_profiles_work ON task_profiles (work, source)",
 )
 
-_SCHEMA_V15 = (
+_SCHEMA_V16 = (
     "ALTER TABLE attempts ADD COLUMN observed_model TEXT",
     "ALTER TABLE attempts ADD COLUMN model_evidence TEXT NOT NULL DEFAULT 'unknown'",
 )
@@ -406,14 +413,15 @@ def migrate_jobs_schema(store: Store) -> None:
     store.migrate(12, ["ALTER TABLE observations ADD COLUMN length_s INTEGER"])
     store.migrate(13, _SCHEMA_V13)
     store.migrate(14, ["ALTER TABLE attempts ADD COLUMN containment TEXT"])
-    store.migrate(15, _SCHEMA_V15)
+    store.migrate(15, ["ALTER TABLE attempts ADD COLUMN patch_unavailable TEXT"])
+    store.migrate(16, _SCHEMA_V16)
     # a new migration also raises store.LATEST_SCHEMA
 
 
 _ATTEMPT_COLUMNS = (
     "job_id, n, route, pool, started_at, finished_at, outcome, duration_s, tokens_in,"
     " tokens_out, cost_usd, head_before, tree_before, log_tail, pid, exe_name, proc_started,"
-    " result, spend_source, decision, cost_estimated"
+    " result, spend_source, decision, cost_estimated, patch_unavailable"
 )
 _STORED_ATTEMPT_COLUMNS = _ATTEMPT_COLUMNS + ", containment, observed_model, model_evidence"
 
@@ -662,6 +670,7 @@ def _attempt_values(a: Attempt) -> tuple[Any, ...]:
         a.spend_source,
         _decision_data(a.decision),
         int(a.cost_estimated),
+        a.patch_unavailable,
         a.containment,
         a.observed_model,
         a.model_evidence,
@@ -697,9 +706,10 @@ def _attempt(row: Sequence[Any]) -> Attempt:
         spend_source=row[18],
         decision=_decision(row[19]),
         cost_estimated=bool(row[20]),
-        containment=row[21] if len(row) > 21 else None,
-        observed_model=row[22] if len(row) > 22 else None,
-        model_evidence=row[23] if len(row) > 23 else "unknown",
+        patch_unavailable=row[21],
+        containment=row[22] if len(row) > 22 else None,
+        observed_model=row[23] if len(row) > 23 else None,
+        model_evidence=row[24] if len(row) > 24 else "unknown",
     )
 
 
@@ -1090,7 +1100,7 @@ class SqliteJobStore:
                 directory = Path(jobs_dir) / job_id
                 try:
                     with contextlib.suppress(FileNotFoundError):
-                        shutil.rmtree(directory)
+                        shutil.rmtree(directory, onexc=_remove_readonly)
                 except OSError:
                     failed_dirs.append(directory)
 
@@ -1122,7 +1132,7 @@ class SqliteJobStore:
                     if dry_run:
                         job_ids.append(job_id)
                     else:
-                        shutil.rmtree(directory)
+                        shutil.rmtree(directory, onexc=_remove_readonly)
                         job_ids.append(job_id)
                 except FileNotFoundError:
                     continue
@@ -1211,7 +1221,7 @@ class SqliteJobStore:
     # --- attempts --------------------------------------------------------------
 
     def add_attempt(self, a: Attempt) -> None:
-        marks = ", ".join("?" * 24)
+        marks = ", ".join("?" * 25)
         with self._store.transaction() as conn:
             conn.execute(
                 f"INSERT INTO attempts ({_STORED_ATTEMPT_COLUMNS}) VALUES ({marks})",
@@ -1220,7 +1230,7 @@ class SqliteJobStore:
 
     def start_attempt(self, job: Job, a: Attempt) -> None:
         """The attempt row and the job row are one transaction."""
-        marks = ", ".join("?" * 24)
+        marks = ", ".join("?" * 25)
         with self._store.transaction() as conn:
             done = conn.execute(
                 "UPDATE jobs SET status = ?, finished_at = ?, data = ? WHERE id = ?",
@@ -1251,7 +1261,8 @@ class SqliteJobStore:
                 " outcome = ?, duration_s = ?, tokens_in = ?, tokens_out = ?, cost_usd = ?,"
                 " head_before = ?, tree_before = ?, log_tail = ?, pid = ?, exe_name = ?,"
                 " proc_started = ?, result = ?, spend_source = ?, decision = ?,"
-                " cost_estimated = ?, containment = ?, observed_model = ?, model_evidence = ?"
+                " cost_estimated = ?, patch_unavailable = ?, containment = ?,"
+                " observed_model = ?, model_evidence = ?"
                 " WHERE job_id = ? AND n = ?",
                 (*values[2:], a.job_id, a.n),
             )

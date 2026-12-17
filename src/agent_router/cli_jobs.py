@@ -1,8 +1,9 @@
-"""Job commands: run, wait, result, rate, cancel, jobs, approve, deny and unblock."""
+"""Job commands: run, wait, logs, result, rate, cancel, revert, jobs, approve, deny and unblock."""
 
 from __future__ import annotations
 
 import json
+import sqlite3
 import sys
 import time
 import uuid
@@ -12,11 +13,14 @@ from typing import Any, NoReturn
 
 import typer
 
-from agent_router.cli_common import _gateway
+from agent_router import worktree
+from agent_router.cli_common import _config, _gateway
 from agent_router.client import GatewayClient, GatewayError, GatewayUnavailable
 from agent_router.clock import format_local
 from agent_router.config import home_dir
 from agent_router.jobs import KINDS, TERMINAL
+from agent_router.jobstore import open_jobstore
+from agent_router.store import open_store
 
 retry_pause = time.sleep  # pause between submit retries; tests monkeypatch it
 
@@ -547,6 +551,58 @@ def unblock(pool: str = typer.Argument(..., help="Pool identifier")) -> None:
     )
 
 
+def revert(
+    job_id: str = typer.Argument(..., help="Job identifier"),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Show intended paths without changing files"
+    ),
+) -> None:
+    """Reverse a completed or partial write job after checking its saved after-state."""
+    home = home_dir()
+    config = _config(home)
+    if config.storage.backend != "sqlite":
+        typer.echo("revert supports only the sqlite store", err=True)
+        raise typer.Exit(1)
+    store = None
+    try:
+        store = open_store(config.storage, home)
+        jobs_store = open_jobstore(config.storage, home, store)
+        job = jobs_store.get(job_id)
+        if job is None:
+            typer.echo(f"unknown job: {job_id}", err=True)
+            raise typer.Exit(1)
+        if job.request.mode != "write" or job.status not in {"completed", "partial"}:
+            typer.echo("revert requires a completed or partial write job", err=True)
+            raise typer.Exit(1)
+        attempts = jobs_store.attempts(job_id)
+        if not attempts:
+            typer.echo("job has no write attempts to revert", err=True)
+            raise typer.Exit(1)
+        for attempt in attempts:
+            if attempt.patch_unavailable is not None:
+                typer.echo(
+                    f"attempt {attempt.n}: revert unavailable: {attempt.patch_unavailable}",
+                    err=True,
+                )
+                raise typer.Exit(1)
+        cwd = Path(job.request.cwd)
+        for position, attempt in enumerate(reversed(attempts)):
+            attempt_dir = home / "jobs" / job_id / f"attempt-{attempt.n}"
+            if dry_run and position:
+                paths = worktree.attempt_paths(attempt_dir)
+            else:
+                paths = worktree.revert_attempt(cwd, attempt_dir, dry_run=dry_run)
+            typer.echo(f"{'would revert' if dry_run else 'reverted'} attempt {attempt.n}")
+            for path in paths:
+                typer.echo(f"  {path}")
+    except (OSError, sqlite3.Error, worktree.WorktreeError, worktree.RevertRefusal) as exc:
+        typer.echo(f"revert refused: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    finally:
+        if store is not None:
+            store.close()
+
+
 def register(app: typer.Typer) -> None:
     """Register the job commands on the root app."""
     app.command()(run)
@@ -555,6 +611,7 @@ def register(app: typer.Typer) -> None:
     app.command()(result)
     app.command()(rate)
     app.command()(cancel)
+    app.command()(revert)
     app.command()(jobs)
     app.command()(approve)
     app.command()(deny)
