@@ -307,6 +307,22 @@ def snapshot_json(
     return result
 
 
+def advice_pool_summary(snapshot: Snapshot) -> dict[str, list[dict[str, Any]]]:
+    return {
+        pool_id: [
+            {
+                "id": pace.window.id,
+                "used": pace.state.used,
+                "expected": pace.expected,
+                "lag": pace.lag,
+                "resets_at": _iso(pace.state.resets_at),
+            }
+            for pace in status.windows
+        ]
+        for pool_id, status in sorted(snapshot.pools.items())
+    }
+
+
 def decision_json(
     tier: Tier,
     decision: Decision,
@@ -398,7 +414,8 @@ class Gateway:
         The counter and gateway spend change only together with a bus event, and an event
         rebuilds the snapshot. Usage read state changes only together with a bus event
         too (a read publishes usage.read or usage.read_failed), so it is safe to gather
-        here. The returned dict is shared: do not modify it.
+        here. Active attempt counts are read separately on every call. The result can share
+        data with the cache and should be treated as read-only.
         """
         snapshot = self.snapshot()
         with self._view_lock:
@@ -412,7 +429,29 @@ class Gateway:
                     snapshot,
                     snapshot_json(snapshot, self.store, self.jobs, self.config, states),
                 )
-            return self._view[1]
+            view = self._view[1]
+        routes = {route.id: route.max_parallel for route in self.config.routes}
+        pools = {pool.id: pool.max_parallel for pool in self.config.pools}
+        if not any(routes.values()) and not any(pools.values()):
+            return view
+        route_running, pool_running = (
+            ({}, {}) if self.dispatcher is None else self.dispatcher.running_counts()
+        )
+        return {
+            **view,
+            "concurrency": {
+                "routes": {
+                    key: {"running": route_running.get(key, 0), "max_parallel": limit}
+                    for key, limit in routes.items()
+                    if limit is not None
+                },
+                "pools": {
+                    key: {"running": pool_running.get(key, 0), "max_parallel": limit}
+                    for key, limit in pools.items()
+                    if limit is not None
+                },
+            },
+        }
 
     def views(self) -> list[RouteView]:
         if self.dispatcher is not None:
@@ -426,9 +465,10 @@ class Gateway:
         mode: Mode | None = None,
         reviewed_route: str | None = None,
     ) -> Decision:
-        return advise(
-            self.config, self.snapshot(), tier, caller, mode, self.views(), reviewed_route
+        snapshot = (
+            self.snapshot() if self.dispatcher is None else self.dispatcher.routing_snapshot()
         )
+        return advise(self.config, snapshot, tier, caller, mode, self.views(), reviewed_route)
 
     def pool(self, pool_id: str) -> Pool | None:
         return next((pool for pool in self.config.pools if pool.id == pool_id), None)

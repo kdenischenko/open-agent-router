@@ -27,7 +27,9 @@ The server exposes exactly these 9 tools:
 Concurrent `wait_job` calls use dedicated worker slots. On first use in each event loop,
 the wait pool takes its capacity from the general worker pool (40 slots with AnyIO's
 defaults). Additional waits queue in arrival order, and their gateway timeout starts
-when a slot becomes available. Other tools and API routes use the general worker pool.
+when a slot becomes available. The gateway wait and the progress lookup for a compact
+running result share dedicated worker capacity for store reads, so both can finish
+while the general pool is busy.
 
 ## Advice reason codes
 
@@ -51,6 +53,7 @@ human-readable `reason`. Use the code to decide how to respond.
 | `pool_limit_hit` | A job reported a usage limit and the pool is temporarily closed |
 | `window_exhausted` | A usage window is at or above its blocking threshold |
 | `reserve` | Remaining usage is reserved for jobs at a higher tier |
+| `at_capacity` | The route or its pool is at its `max_parallel` limit; the job waits for a slot |
 
 In `status`, an active pool closure has `block.code = "pool_limit_hit"`. A blocked
 window has `windows[].code = "window_exhausted"`. An unblocked window has a null
@@ -59,12 +62,20 @@ in `usage.last_error` for pools with a usage source.
 
 ## Compact job results
 
-By default, `wait_job` and `job_result` return only `id`, `status`, `route`, `text`,
+Set `result_path` on a read-mode `submit_job` to save a successful answer as UTF-8.
+Use a relative path inside `cwd` with an existing parent directory. Set `overwrite=true`
+to replace an existing file. Both result tools return `result_path`,
+`result_size` in bytes and `result_head` with up to five lines from the first 1,000
+characters. Size and preview are null until publication succeeds. For file results,
+`text` and the log tail are suppressed by default. Use `include_text=true` to include
+the answer, or `include_text=false` to suppress the answer for any job.
+
+The base compact response from `wait_job` and `job_result` includes `id`, `status`, `route`, `text`,
 `changed_files`, `changed_files_total` and `error`. The `changed_files` list contains at most
 the first 20 entries, and `changed_files_total` gives the full count. Both fields are `null`
 when the job has no changed-file list. For a job whose status is `failed`, the compact result
-also includes the last 20 lines of `log_tail`.
-A compact `wait_job` that returns while the job is still `running` also includes a short
+also includes the last 20 lines of `log_tail` when text is enabled.
+A compact `wait_job` that returns while the job is still `running` and text is enabled includes a short
 `progress` summary of the running attempt: route, elapsed seconds, last sign of life and the
 last output line; `job_progress` returns the full live progress including the output tail.
 

@@ -36,6 +36,7 @@ class ReasonCode(StrEnum):
     POOL_LIMIT_HIT = "pool_limit_hit"
     WINDOW_EXHAUSTED = "window_exhausted"
     RESERVE = "reserve"
+    AT_CAPACITY = "at_capacity"
 
 
 @dataclass(frozen=True)
@@ -80,6 +81,8 @@ class Snapshot:
     tz: tzinfo | None  # None: the system zone at the moment of formatting
     pools: Mapping[str, PoolStatus]
     blocks: Mapping[str, PoolBlock]
+    route_running: Mapping[str, int] = field(default_factory=dict)
+    pool_running: Mapping[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -95,6 +98,7 @@ class Exclusion:
     route: Route
     reason: str
     code: ReasonCode
+    at_capacity: bool = False
 
 
 @dataclass(frozen=True)
@@ -119,6 +123,10 @@ class Decision:
     metrics: Mapping[str, RouteMetrics] = field(default_factory=dict, compare=False)
     # set when an exclusion was dropped to keep the job runnable, e.g. REVIEW_FALLBACK_NOTE
     note: str | None = field(default=None, compare=False)
+
+    @property
+    def at_capacity(self) -> bool:
+        return any(item.at_capacity for item in self.excluded)
 
 
 def _clock(moment: datetime, snapshot: Snapshot) -> str:
@@ -180,6 +188,19 @@ def _exclusion(
     return None
 
 
+def _capacity_reason(snapshot: Snapshot, route: Route) -> str | None:
+    running = snapshot.route_running.get(route.id, 0)
+    if route.max_parallel is not None and running >= route.max_parallel:
+        return f"route concurrency limit reached ({running}/{route.max_parallel})"
+    status = snapshot.pools.get(route.pool)
+    if status is not None:
+        limit = status.pool.max_parallel
+        running = snapshot.pool_running.get(route.pool, 0)
+        if limit is not None and running >= limit:
+            return f"pool concurrency limit reached ({running}/{limit})"
+    return None
+
+
 def _pace_reason(status: PoolStatus) -> tuple[str, ReasonCode]:
     """Choice reason from the window that determines the pool's urgency (the smallest urgency)."""
     paces = [pace for pace in status.windows if pace.urgency is not None]
@@ -194,7 +215,7 @@ def _pace_reason(status: PoolStatus) -> tuple[str, ReasonCode]:
     detail = (
         f"{pace.window.id}: {_percent(expected)}% of time elapsed,"
         f" {_percent(pace.state.used or 0.0)}% used,"
-        f" {_percent(1.0 - expected)}% left"
+        f" {_percent(1.0 - expected)}% of time left"
     )
     if pace.forecast is not None:
         detail += f", forecast {_percent(pace.forecast)}% at reset"
@@ -231,9 +252,8 @@ def _ordinal(rank: int) -> str:
 def decide(request: RouteRequest, snapshot: Snapshot, routes: Sequence[RouteView]) -> Decision:
     """Eligible routes in preference order and excluded ones; each carries its reason and code.
 
-    A review exclusion that leaves nothing to choose is dropped and the choice runs again
-    without it; the decision then carries REVIEW_FALLBACK_NOTE. An empty retry keeps the
-    original decision, so the failure names the author exclusion.
+    A review can fall back to the author's model when no independent route is eligible.
+    A review waits when an otherwise eligible independent route is at capacity.
     """
     decision = _decide(request, snapshot, routes)
     if decision.chosen or request.explicit:
@@ -243,6 +263,10 @@ def decide(request: RouteRequest, snapshot: Snapshot, routes: Sequence[RouteView
     relaxed = replace(request, reviewed_model_group=None, reviewed_pool=None)
     retried = _decide(relaxed, snapshot, routes)
     if not retried.chosen:
+        if retried.at_capacity and not decision.at_capacity:
+            return retried
+        return decision
+    if decision.at_capacity:
         return decision
     return replace(retried, note=REVIEW_FALLBACK_NOTE)
 
@@ -261,6 +285,12 @@ def _decide(request: RouteRequest, snapshot: Snapshot, routes: Sequence[RouteVie
         if excluded_reason is not None:
             reason, code = excluded_reason
             excluded.append(Exclusion(route, reason, code))
+            continue
+        capacity_reason = _capacity_reason(snapshot, route)
+        if capacity_reason is not None:
+            excluded.append(
+                Exclusion(route, capacity_reason, ReasonCode.AT_CAPACITY, at_capacity=True)
+            )
             continue
         priority = 0 if request.explicit else view.priority
         weight = 0.0 if request.explicit else view.weight
