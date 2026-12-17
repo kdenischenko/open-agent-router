@@ -4,9 +4,10 @@ agent-router ships an MCP (Model Context Protocol) server. It lets a coding harn
 delegate jobs to another executor, follow their progress and rate the results — without
 leaving the harness chat.
 
-The server talks to the local gateway over HTTP and uses the client token. A running
-`agent-router serve` is required: without it the tools return an error saying the gateway
-is not running. Start the gateway before the harness, so the harness process can reach it.
+The server talks to the local gateway over HTTP and uses the client token, or the job-scoped
+credential when it runs inside a gateway job. A running `agent-router serve` is required: without
+it the tools return an error saying the gateway is not running. Start the gateway before the
+harness, so the harness process can reach it.
 
 ## Tools
 
@@ -156,15 +157,34 @@ mode.
   and the constraints. Do not submit a second write job in the same directory until
   the first one has finished.
 
+## Jobs cannot submit nested jobs
+
+A running gateway job receives `AGENT_ROUTER_JOB_TOKEN` in its environment, and its
+`AGENT_ROUTER_TOKEN` is replaced with the same credential for the HTTP MCP configurations below.
+The CLI and the stdio MCP server use that credential instead of `client.token` for client
+operations; MCP-over-HTTP forwards the credential supplied by the client. The gateway therefore
+knows which job is making the request. `submit_job` with a job credential fails with `nested_job`
+and names the parent job; no child is queued, even for a write in the same repository. Other client
+tools still work.
+
+The credential is random, is replaced for each attempt, and stops working when its attempt or job
+ends or the gateway restarts. It does not grant admin access. This rule applies only to new gateway
+jobs: the harness can still use its own sub-agents and subprocesses.
+
+Jobs run as the same OS user as the gateway and can read the global token files. A process that
+deliberately uses `client.token` can bypass nested-job detection, and one that uses `admin.token`
+can perform admin actions. The credential policy handles normal CLI and MCP delegation; it does not
+provide OS-level isolation.
+
 ## Approvals stay with the human
 
 The server has no `approve`, `deny`, `calibrate` or `unblock` tools, and it never will.
 A job that needs approval waits until a human approves it with `agent-router approve`,
 denies it with `agent-router deny` or does either in the dashboard; `wait_job` and `wait_many`
 return as soon as a job awaits approval. A denied route makes the job look for another one; when
-the approval deadline passes, the job ends `declined` with `approval_expired`. The MCP
-server authenticates with the client token, never the admin token, so a harness cannot
-approve its own jobs.
+the approval deadline passes, the job ends `declined` with `approval_expired`. The MCP tools
+expose no admin operation. The same-user access to `admin.token` described above remains part of
+the trust model.
 
 ## Accepting results
 
@@ -367,9 +387,10 @@ route is then not served at all (404).
 
 HTTP clients authenticate with `Authorization: Bearer <token>` using the client token:
 the `client.token` file in the gateway home directory (the path `agent-router init`
-prints; `AGENT_ROUTER_HOME` overrides the directory). The admin token is accepted too,
-as on the client API, but gives the tools nothing more: they always call the gateway
-with the client token, so keep the admin token out of harness configs. The dashboard
+prints; `AGENT_ROUTER_HOME` overrides the directory). A gateway job uses its
+`AGENT_ROUTER_JOB_TOKEN` value instead. The admin token is accepted too, as on the client API,
+but gives the tools nothing more; keep it out of harness configs. Tool calls forward the same
+credential to the gateway, which preserves job identity and enforces `nested_job`. The dashboard
 session cookie gives no access to `/mcp`.
 
 Pass the token through an environment variable, never as a literal value in a config

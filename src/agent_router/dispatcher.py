@@ -20,6 +20,7 @@ from typing import Any
 
 from agent_router import worktree
 from agent_router.adapters import with_preamble
+from agent_router.auth import CLIENT_TOKEN_ENV, JOB_TOKEN_ENV, JobCredentials
 from agent_router.classifier import resolve_tier
 from agent_router.clock import Clock, format_local
 from agent_router.config import Config, Route
@@ -173,6 +174,7 @@ class Dispatcher(RecoveryMixin):
         self.executor = executor
         self.home = Path(home)
         self.tz = tz
+        self.credentials = JobCredentials()
         self._resolve = resolve
         self._kill = kill
         self._image = image
@@ -341,6 +343,7 @@ class Dispatcher(RecoveryMixin):
         else:
             self.jobs.start_attempt(job, attempt)
         if status in TERMINAL:
+            self.credentials.revoke(job.id)
             self._profile_cache.pop(job.id, None)
             self.refresh_optimizer(job.id)
             self._checked_cwds.pop(job.id, None)
@@ -1202,6 +1205,15 @@ class Dispatcher(RecoveryMixin):
             )
         else:
             invocation = adapter.build(text, mode, route.model or "", exe, prompt_file)
+        credential = self.credentials.issue(job.id)
+        invocation = replace(
+            invocation,
+            env={
+                **invocation.env,
+                CLIENT_TOKEN_ENV: credential,
+                JOB_TOKEN_ENV: credential,
+            },
+        )
 
         def on_spawn(pid: int, containment: str) -> None:
             attempt.pid = pid
@@ -1321,6 +1333,7 @@ class Dispatcher(RecoveryMixin):
         with self._active_lock:
             self._active.pop(active.job_id, None)
             self._live.pop(active.job_id, None)
+        self.credentials.revoke(active.job_id)
         self._clear_guard_failures(active.job_id)
         if active.repo is not None and self._writers.get(active.repo) == active.job_id:
             del self._writers[active.repo]

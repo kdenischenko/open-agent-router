@@ -156,6 +156,31 @@ Violations recorded on the job: `head_moved` (git HEAD changed during the attemp
 recovery could not confirm process cleanup), `orphan_process` (a harness or descendant survived
 its stop, or restart recovery could not confirm process cleanup).
 
+## Nested jobs and job credentials
+
+A gateway job has no gateway children. Every attempt receives a random job-scoped bearer
+credential in `AGENT_ROUTER_JOB_TOKEN`; `AGENT_ROUTER_TOKEN` is set to the same value for HTTP MCP
+client configs. The dispatcher keeps only its SHA-256 hash, keyed to the parent job id; the
+plaintext goes only into the attempt environment. A new attempt replaces the
+previous credential, and the credential is revoked when the attempt is released or the job reaches
+a terminal status. A gateway restart also invalidates all job credentials. A revoked or otherwise
+unknown credential receives the normal `401 unauthorized` response.
+
+The CLI and the stdio MCP client prefer `AGENT_ROUTER_JOB_TOKEN` over `client.token` for client
+operations, while HTTP MCP clients read the replaced `AGENT_ROUTER_TOKEN`. Admin commands continue
+to require `admin.token`; a job credential has client
+capabilities, except that `POST /jobs` always rejects it with `422 nested_job` and a message naming
+the parent job. This check happens before idempotent replay, directory validation or queue
+insertion, so a nested same-repository write neither waits for the writer lock nor consumes an
+execution slot. Top-level submissions with the client or admin token are unchanged. The policy
+restricts new gateway jobs only: a harness may still organize its own subprocesses and sub-agents.
+
+The gateway and its job processes run as the same OS user. A job can therefore read
+`client.token` and `admin.token` in the gateway home, bypass the job credential, and perform admin
+actions such as approving a blocked route. This same-user trust assumption is part of the security
+model; the nested-job policy prevents accidental recursion and resource deadlocks, while OS-level
+user separation would be required to contain a deliberately bypassing job process.
+
 ## Route choice
 
 Routing has exactly two modes. In automatic mode (no `route`) the gateway alone picks the route
@@ -729,7 +754,8 @@ carry them too. A static file that is actually served keeps its normal caching a
 other three; errors under `/static/` are marked `no-store` like any other response.
 
 Intake validation failures answer `422` with an `error.code` naming what was wrong: `POST /jobs`
-rejects `exclude_pools` or `prefer_routes` with `routing_override`, alongside `bad_route`,
+with a job credential rejects a nested submission with `nested_job`; it rejects `exclude_pools`
+or `prefer_routes` with `routing_override`, alongside `bad_route`,
 `bad_tier`, `bad_caller` and the other field codes, and a `review_of` without `kind=review` or
 naming an unknown job with `bad_review_of`. `GET /advice` rejects the same two parameters with
 `routing_override` and reports other invalid query values — an unknown tier, mode or reviewed
@@ -801,8 +827,8 @@ running executable cannot be replaced, so a detached PowerShell waits for the pr
 installs and starts `serve`; elsewhere the install runs in place and the process `exec`s the new
 version. Any failure leaves the installed version running.
 
-Auth is `Authorization: Bearer` with the client or admin token through the same role
-check as the API routes; the dashboard session cookie is not accepted on `/mcp`. The
+Auth is `Authorization: Bearer` with the client, admin or live job credential through the same
+identity check as the API routes; the dashboard session cookie is not accepted on `/mcp`. The
 Host header check that guards the API applies unchanged. The gateway's own `/mcp` gate
 then checks `Origin`: when present it must be exactly `http://127.0.0.1:<port>` or
 `http://localhost:<port>` of the receiving port, otherwise the request is rejected with
@@ -810,10 +836,10 @@ then checks `Origin`: when present it must be exactly `http://127.0.0.1:<port>` 
 `TransportSecuritySettings` repeats a looser loopback Host/Origin check behind it. No new
 tools are added: approving jobs stays a human action.
 
-Each tool handler calls the gateway's own loopback API with the client token through a
-`GatewayClient` whose port comes from the incoming request via a context variable, so an
-HTTP answer is byte-identical to what the stdio server returns for the same call. The
-session task inherits the port from the opening request, and that port remains valid for
+Each tool handler calls the gateway's own loopback API with the bearer credential from the
+incoming request through a `GatewayClient` whose port and credential come from context variables,
+so an HTTP answer is byte-identical to what the stdio server returns for the same call. The
+session task inherits them from the opening request, and that port remains valid for
 the gateway's lifetime. Blocking API routes and synchronous tools share AnyIO's default
 worker capacity. The asynchronous `wait_job` and `wait_many` tools use a separate limiter that
 takes its capacity from the general worker pool on first use in each event loop (40 slots with
@@ -831,7 +857,7 @@ gateway wait after admission.
 |---|---|
 | `activity.py` | Signs of life of a silent harness: CPU time of the process tree and files changed in the working tree |
 | `api.py` | FastAPI app: routes, token checks, host guard, lifespan wiring |
-| `auth.py` | Token files, dashboard session cookies, CSRF tokens |
+| `auth.py` | Token files, job credentials, dashboard session cookies, CSRF tokens |
 | `backup.py` | Consistent SQLite backups, target checks against the live database, retention of timestamped copies |
 | `classifier.py` | facade re-exporting the classifier modules; tier resolution and dashboard snapshot |
 | `classifier_backends.py` | systemone/ollama/openai backend clients, prompts and answer parsing |

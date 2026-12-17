@@ -35,7 +35,14 @@ from starlette.routing import Route
 from starlette.staticfiles import StaticFiles
 
 from agent_router import __version__, health, mcp_server
-from agent_router.auth import Role, Tokens, host_allowed, role_for
+from agent_router.auth import (
+    Identity,
+    JobCredentials,
+    Role,
+    Tokens,
+    host_allowed,
+    identity_for,
+)
 from agent_router.clock import Clock, to_utc
 from agent_router.collectors.claude_statusline import (
     accept_statusline,
@@ -118,17 +125,18 @@ class HostCheck:
 
 
 class McpGate:
-    """Bearer auth and strict origin check for the MCP endpoint, plus the request port.
+    """Bearer auth and strict origin check for MCP, plus the request port and credential.
 
     The SDK transport accepts any loopback port in the Origin header, so the gateway
     checks the origin itself: only the exact receiving loopback origin passes. The
-    receiving port is pinned into a contextvar that the MCP tools read to self-call
-    the gateway. Pure ASGI for the same reason as HostCheck.
+    receiving port and credential are pinned into contextvars that the MCP tools read to
+    self-call the gateway. Pure ASGI for the same reason as HostCheck.
     """
 
-    def __init__(self, app: Any, tokens: Tokens) -> None:
+    def __init__(self, app: Any, tokens: Tokens, job_credentials: JobCredentials) -> None:
         self.app = app
         self.tokens = tokens
+        self.job_credentials = job_credentials
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
         if scope["type"] != "http":
@@ -152,18 +160,26 @@ class McpGate:
         scheme, _, value = (raw_auth.decode("latin-1") if raw_auth is not None else "").partition(
             " "
         )
-        if scheme.lower() != "bearer" or role_for(value.strip(), self.tokens) is None:
+        token = value.strip()
+        if (
+            scheme.lower() != "bearer"
+            or identity_for(token, self.tokens, self.job_credentials) is None
+        ):
             response = error_response(401, "unauthorized", "missing or invalid token")
             await response(scope, receive, send)
             return
-        if not isinstance(port, int):
-            await self.app(scope, receive, send)
-            return
-        reset = mcp_server.request_port.set(port)
+        reset_token = mcp_server.request_token.set(token)
         try:
-            await self.app(scope, receive, send)
+            if not isinstance(port, int):
+                await self.app(scope, receive, send)
+                return
+            reset_port = mcp_server.request_port.set(port)
+            try:
+                await self.app(scope, receive, send)
+            finally:
+                mcp_server.request_port.reset(reset_port)
         finally:
-            mcp_server.request_port.reset(reset)
+            mcp_server.request_token.reset(reset_token)
 
 
 SECURITY_HEADERS = (
@@ -288,15 +304,19 @@ class BodyLimit:
         await response(scope, receive, send)
 
 
-def require(gateway: Gateway, role: Role) -> Callable[[Request], Awaitable[Role]]:
-    """FastAPI dependency: role from the Authorization header; admin works wherever client does."""
+def require(gateway: Gateway, role: Role) -> Callable[[Request], Awaitable[Identity]]:
+    """FastAPI dependency: identity from the Authorization header; admin satisfies client."""
 
-    async def check(request: Request) -> Role:
+    async def check(request: Request) -> Identity:
         scheme, _, value = request.headers.get("authorization", "").partition(" ")
-        found = role_for(value.strip(), gateway.tokens) if scheme.lower() == "bearer" else None
+        found = (
+            identity_for(value.strip(), gateway.tokens, gateway.job_credentials)
+            if scheme.lower() == "bearer"
+            else None
+        )
         if found is None:
             raise ApiError(401, "unauthorized", "missing or invalid token")
-        if role == "admin" and found != "admin":
+        if role == "admin" and found.role != "admin":
             raise ApiError(403, "forbidden", "admin token required")
         return found
 
@@ -758,16 +778,16 @@ def api_router(gateway: Gateway) -> APIRouter:
     wait_read_limiter = CapacityLimiter(1)
 
     @router.get("/snapshot")
-    def get_snapshot(role: Role = client) -> dict[str, Any]:
+    def get_snapshot(role: Identity = client) -> dict[str, Any]:
         return gateway.snapshot_view()
 
     @router.post("/observations")
-    def post_observation(body: ObservationBody, role: Role = admin) -> dict[str, Any]:
+    def post_observation(body: ObservationBody, role: Identity = admin) -> dict[str, Any]:
         return calibrate(gateway, body)
 
     @router.post("/usage/refresh")
     def post_usage_refresh(
-        body: UsageRefreshBody | None = None, role: Role = admin
+        body: UsageRefreshBody | None = None, role: Identity = admin
     ) -> dict[str, Any]:
         reader = gateway.usage_reader
         if reader is None:
@@ -779,7 +799,7 @@ def api_router(gateway: Gateway) -> APIRouter:
         return result.to_json()
 
     @router.post("/signals/claude-statusline")
-    async def post_statusline(request: Request, role: Role = client) -> dict[str, Any]:
+    async def post_statusline(request: Request, role: Identity = client) -> dict[str, Any]:
         try:
             payload = await request.json()
         except Exception:  # not JSON or not UTF-8: the signal is simply not accepted
@@ -794,7 +814,7 @@ def api_router(gateway: Gateway) -> APIRouter:
         exclude_pools: Annotated[list[Annotated[str, Field(min_length=1)]] | None, Query()] = None,
         prefer_routes: Annotated[list[Annotated[str, Field(min_length=1)]] | None, Query()] = None,
         review_of: str | None = None,
-        role: Role = client,
+        role: Identity = client,
     ) -> dict[str, Any]:
         if tier not in TIERS:
             raise ApiError(422, "bad_request", f"unknown tier: {tier}")
@@ -826,11 +846,11 @@ def api_router(gateway: Gateway) -> APIRouter:
         }
 
     @router.get("/health")
-    def get_health(role: Role = client) -> dict[str, Any]:
+    def get_health(role: Identity = client) -> dict[str, Any]:
         return health.health_json(collect_health(gateway))
 
     @router.get("/events/stats")
-    def get_event_stats(role: Role = client) -> dict[str, Any]:
+    def get_event_stats(role: Identity = client) -> dict[str, Any]:
         return {"seq": gateway.bus.seq, "subscribers": gateway.bus.stats()}
 
     # --- jobs ----------------------------------------------------------------------
@@ -857,7 +877,13 @@ def api_router(gateway: Gateway) -> APIRouter:
         )
 
     @router.post("/jobs", status_code=201)
-    def post_job(body: JobBody, response: Response, role: Role = client) -> dict[str, Any]:
+    def post_job(body: JobBody, response: Response, role: Identity = client) -> dict[str, Any]:
+        if role.parent_job is not None:
+            raise ApiError(
+                422,
+                "nested_job",
+                f"gateway jobs cannot submit nested jobs: parent job {role.parent_job}",
+            )
         job, created = submit_job_created(gateway, body)
         if not created:
             response.status_code = 200
@@ -865,7 +891,7 @@ def api_router(gateway: Gateway) -> APIRouter:
 
     @router.get("/jobs")
     def list_jobs(
-        status: str | None = None, limit: int = 50, role: Role = client
+        status: str | None = None, limit: int = 50, role: Identity = client
     ) -> dict[str, Any]:
         dispatcher = tasks()
         if status is not None and status not in STATUSES:
@@ -887,7 +913,7 @@ def api_router(gateway: Gateway) -> APIRouter:
 
     @router.post("/jobs/wait")
     async def wait_many(
-        body: WaitManyBody, request: Request, role: Role = client
+        body: WaitManyBody, request: Request, role: Identity = client
     ) -> dict[str, Any]:
         """Waits for any newly settled job and returns only states the caller has not seen."""
         dispatcher = tasks()
@@ -957,7 +983,7 @@ def api_router(gateway: Gateway) -> APIRouter:
         caller: str = "",
         verbose: bool = False,
         include_text: bool | None = None,
-        role: Role = client,
+        role: Identity = client,
     ) -> dict[str, Any]:
         jobs = tasks().jobs
         job = jobs.by_request_id(caller, request_id)
@@ -967,7 +993,10 @@ def api_router(gateway: Gateway) -> APIRouter:
 
     @router.get("/jobs/{job_id}")
     def get_job(
-        job_id: str, role: Role = client, verbose: bool = False, include_text: bool | None = None
+        job_id: str,
+        role: Identity = client,
+        verbose: bool = False,
+        include_text: bool | None = None,
     ) -> dict[str, Any]:
         jobs = tasks().jobs
         job = jobs.get(job_id)
@@ -976,7 +1005,7 @@ def api_router(gateway: Gateway) -> APIRouter:
         return job_detail(jobs, job, verbose, include_text)
 
     @router.get("/jobs/{job_id}/progress")
-    async def get_progress(job_id: str, role: Role = client) -> dict[str, Any]:
+    async def get_progress(job_id: str, role: Identity = client) -> dict[str, Any]:
         dispatcher = tasks()
         # A compact MCP wait holds its slot until this lookup returns.
         found = await to_thread.run_sync(dispatcher.progress, job_id, limiter=wait_read_limiter)
@@ -989,7 +1018,7 @@ def api_router(gateway: Gateway) -> APIRouter:
         job_id: str,
         request: Request,
         timeout: float = WAIT_MAX_S,
-        role: Role = client,
+        role: Identity = client,
         include_text: bool | None = None,
     ) -> Any:
         """Waits for a terminal status or an approval prompt without holding a server thread.
@@ -1048,23 +1077,23 @@ def api_router(gateway: Gateway) -> APIRouter:
                     await asyncio.wait_for(changed.wait(), min(WAIT_SAFETY_S, left))
 
     @router.post("/jobs/{job_id}/cancel")
-    def cancel_job(job_id: str, role: Role = client) -> dict[str, Any]:
+    def cancel_job(job_id: str, role: Identity = client) -> dict[str, Any]:
         return act(job_id, tasks().cancel)
 
     @router.post("/jobs/{job_id}/approve")
-    def approve_job(job_id: str, role: Role = admin) -> dict[str, Any]:
+    def approve_job(job_id: str, role: Identity = admin) -> dict[str, Any]:
         return act(job_id, tasks().approve)
 
     @router.post("/jobs/{job_id}/deny")
-    def deny_job(job_id: str, role: Role = admin) -> dict[str, Any]:
+    def deny_job(job_id: str, role: Identity = admin) -> dict[str, Any]:
         return act(job_id, tasks().deny)
 
     @router.post("/jobs/{job_id}/rating")
-    def rate_job(job_id: str, body: RatingBody, role: Role = client) -> dict[str, Any]:
+    def rate_job(job_id: str, body: RatingBody, role: Identity = client) -> dict[str, Any]:
         return rate(gateway, job_id, body)
 
     @router.post("/pools/{pool_id}/unblock")
-    def unblock_pool(pool_id: str, role: Role = admin) -> dict[str, Any]:
+    def unblock_pool(pool_id: str, role: Identity = admin) -> dict[str, Any]:
         dispatcher = tasks()
         if gateway.pool(pool_id) is None:
             raise ApiError(404, "not_found", f"pool not found: {pool_id}")
@@ -1251,7 +1280,11 @@ def create_app(
         mcp_asgi, mcp_sessions = mcp_server.http_app(tokens)
         # the sub-app's own Route already sits at /mcp: wrap, do not mount
         app.routes.append(
-            Route("/mcp", endpoint=McpGate(mcp_asgi, tokens), include_in_schema=False)
+            Route(
+                "/mcp",
+                endpoint=McpGate(mcp_asgi, tokens, gateway.job_credentials),
+                include_in_schema=False,
+            )
         )
     app.mount(
         "/static",
