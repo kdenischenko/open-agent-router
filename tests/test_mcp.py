@@ -28,6 +28,7 @@ from helpers import requires_git
 EXPECTED_TOOLS = {
     "submit_job",
     "wait_job",
+    "wait_many",
     "job_result",
     "job_progress",
     "list_jobs",
@@ -214,6 +215,19 @@ def test_submit_job_uses_the_mcp_client_as_caller(client_name: str, expected_cal
     assert gateway.calls[0][2]["caller"] == expected_caller
 
 
+def test_submit_job_sends_file_options() -> None:
+    gateway = FakeGateway()
+    _call(
+        gateway,
+        "submit_job",
+        {"prompt": "summarize", "cwd": "C:/work", "result_path": "report.md", "overwrite": True},
+    )
+    body = gateway.calls[0][2]
+    assert body["mode"] == "read"
+    assert body["result_path"] == "report.md"
+    assert body["overwrite"] is True
+
+
 def test_submit_job_sends_task_profile() -> None:
     gateway = FakeGateway()
     profile = {"work": "review", "skills": ["code-review"], "scope": "multi_module"}
@@ -327,6 +341,62 @@ def test_wait_job_default_timeout() -> None:
     _call(gateway, "wait_job", {"job_id": "j_1"})
 
     assert gateway.calls[0] == ("GET", "/api/v1/jobs/j_1/wait", {"timeout": 50})
+
+
+def test_wait_many_caps_timeout_and_forwards_ids_and_known() -> None:
+    gateway = FakeGateway()
+    answer = {
+        "jobs": [
+            {"id": "j_1", "status": "completed"},
+            {"id": "j_3", "status": "running"},
+        ]
+    }
+    gateway.answer = answer
+    known = {"j_1": "running", "j_2": "completed", "j_3": "queued"}
+
+    payload = _payload(
+        _call(
+            gateway,
+            "wait_many",
+            {
+                "job_ids": ["j_1", "j_2", "j_3"],
+                "timeout_s": 500,
+                "known": known,
+            },
+        )
+    )
+
+    assert payload == answer
+    assert gateway.calls == [
+        (
+            "POST",
+            "/api/v1/jobs/wait",
+            {"job_ids": ["j_1", "j_2", "j_3"], "timeout": 100, "known": known},
+        )
+    ]
+
+
+@pytest.mark.parametrize("timeout", [-1, float("nan")])
+def test_wait_many_rejects_invalid_timeout_without_a_request(timeout: float) -> None:
+    gateway = FakeGateway()
+
+    message = _error(_call(gateway, "wait_many", {"job_ids": ["j_1"], "timeout_s": timeout}))
+
+    assert "timeout" in message
+    assert gateway.calls == []
+
+
+def test_wait_many_description_mentions_any_known_bounds_and_cap() -> None:
+    tools = {tool.name: tool for tool in _tools(FakeGateway())}
+
+    description = tools["wait_many"].description or ""
+    assert "any" in description.lower()
+    assert "known" in description
+    assert "50" in description
+    assert "100" in description
+    assert "8" in description
+    properties = tools["wait_many"].input_schema["properties"]
+    assert "capped at 100" in properties["timeout_s"]["description"]
 
 
 def test_concurrent_wait_jobs_leave_workers_for_other_tools() -> None:
@@ -460,6 +530,79 @@ def test_wait_job_pool_matches_general_worker_capacity() -> None:
     assert peak <= capacity, f"{peak} concurrent gateway waits exceeded capacity {capacity}"
 
 
+def test_wait_many_and_wait_job_share_one_token_per_call() -> None:
+    capacity = 2
+    release_waits = Event()
+    lock = Lock()
+    active = peak = finished = 0
+
+    class WaitingGateway(FakeGateway):
+        def entered(self) -> None:
+            nonlocal active, peak
+            with lock:
+                active += 1
+                peak = max(peak, active)
+
+        def left(self) -> None:
+            nonlocal active
+            with lock:
+                active -= 1
+
+        def get(self, path: str, **params: Any) -> dict:
+            assert path == "/api/v1/jobs/j_1/wait"
+            self.entered()
+            try:
+                assert release_waits.wait(60), "waits were not released"
+                return JOB
+            finally:
+                self.left()
+
+        def post(self, path: str, body: dict | None = None) -> dict:
+            assert path == "/api/v1/jobs/wait"
+            self.entered()
+            try:
+                assert release_waits.wait(60), "waits were not released"
+                return {"jobs": []}
+            finally:
+                self.left()
+
+    async def main() -> None:
+        nonlocal finished
+        anyio.to_thread.current_default_thread_limiter().total_tokens = capacity
+        server = mcp_server.build_server(WaitingGateway())
+        calls = [
+            ("wait_many", {"job_ids": ["j_1", "j_2", "j_3"]}),
+            ("wait_job", {"job_id": "j_1", "verbose": True}),
+            ("wait_many", {"job_ids": ["j_4", "j_5"]}),
+        ]
+
+        async def wait(name: str, arguments: dict[str, Any]) -> None:
+            nonlocal finished
+            async with Client(server) as client:
+                result = await client.call_tool(name, arguments)
+                assert not result.is_error, result.content
+            finished += 1
+
+        async with anyio.create_task_group() as waits:
+            for name, arguments in calls:
+                waits.start_soon(wait, name, arguments)
+            try:
+                with anyio.fail_after(15):
+                    while True:
+                        limiter = mcp_server._wait_limiter.get()
+                        queued = limiter.statistics().tasks_waiting if limiter else 0
+                        with lock:
+                            if active + queued == len(calls):
+                                break
+                        await anyio.sleep(0)
+            finally:
+                release_waits.set()
+
+    anyio.run(main)
+    assert finished == 3
+    assert peak == capacity
+
+
 def test_wait_job_rejects_a_negative_timeout_without_a_request() -> None:
     gateway = FakeGateway()
 
@@ -523,12 +666,33 @@ def _job_answer() -> dict[str, Any]:
         "reason": "most capacity",
         "text": "A long result",
         "changed_files": ["src/example.py"],
+        "no_changes": False,
         "error": None,
         "log_tail": "executor output",
         "attempts": [{"route": "opencode-cli/glm-5.3"}],
         "created_at": "2026-11-25T12:00:00+00:00",
         "finished_at": "2026-11-25T12:01:00+00:00",
     }
+
+
+@pytest.mark.parametrize("name", ["wait_job", "job_result"])
+def test_job_tools_return_file_metadata_without_text(name: str) -> None:
+    gateway = FakeGateway()
+    gateway.answer = {
+        **_job_answer(),
+        "text": None,
+        "result_path": "report.md",
+        "result_size": 1024,
+        "result_head": "summary",
+    }
+
+    payload = _payload(_call(gateway, name, {"job_id": "j_1", "include_text": False}))
+
+    assert gateway.calls[0][2]["include_text"] is False
+    assert payload["text"] is None
+    assert payload["result_path"] == "report.md"
+    assert payload["result_size"] == 1024
+    assert payload["result_head"] == "summary"
 
 
 @pytest.mark.parametrize("name", ["wait_job", "job_result"])
@@ -545,8 +709,20 @@ def test_job_tools_return_compact_results_by_default(name: str) -> None:
         "text": "A long result",
         "changed_files": ["src/example.py"],
         "changed_files_total": 1,
+        "no_changes": False,
         "error": None,
     }
+
+
+@pytest.mark.parametrize("name", ["wait_job", "job_result"])
+def test_job_tools_omit_no_changes_when_the_api_omits_it(name: str) -> None:
+    gateway = FakeGateway()
+    gateway.answer = _job_answer()
+    gateway.answer.pop("no_changes")
+
+    payload = _payload(_call(gateway, name, {"job_id": "j_1"}))
+
+    assert "no_changes" not in payload
 
 
 @pytest.mark.parametrize("name", ["wait_job", "job_result"])
@@ -937,7 +1113,35 @@ def test_tools_describe_the_two_routing_modes() -> None:
     assert "two modes" in submit
     assert "routing_override" in submit
     assert "gateway's own choice" in tools["advice"].description
-    assert "whole choice" in tools["submit_job"].input_schema["properties"]["route"]["description"]
+    assert "before pinning" in tools["advice"].description
+    assert "during a long batch" in tools["advice"].description
+    assert "pool_summary" in tools["advice"].description
+    assert "full window detail per pool" in tools["status"].description
+    properties = tools["submit_job"].input_schema["properties"]
+    assert "whole choice" in properties["route"]["description"]
+    assert "pace, tier and reserve" in properties["route"]["description"]
+    assert "Exhausted windows" in properties["route"]["description"]
+    assert "Call advice first" in properties["exclude_pools"]["description"]
+    assert "change files in the working directory" in properties["mode"]["description"]
+    for tool in tools.values():
+        assert tool.description
+        properties = tool.input_schema.get("properties", {})
+        assert all(prop.get("description") for prop in properties.values())
+
+
+def test_advice_returns_pool_summary() -> None:
+    gateway = FakeGateway()
+    gateway.answer = {
+        "pool_summary": {
+            "kimi-code": [
+                {"id": "month", "used": 0.6, "expected": 0.5, "lag": -0.1, "resets_at": None}
+            ]
+        },
+        "chosen": [],
+        "excluded": [],
+    }
+
+    assert _payload(_call(gateway, "advice", {})) == gateway.answer
 
 
 def test_advice_sends_prefer_routes() -> None:

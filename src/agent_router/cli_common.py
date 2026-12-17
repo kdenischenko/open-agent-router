@@ -14,7 +14,7 @@ from urllib.parse import urlparse
 
 import typer
 
-from agent_router.auth import TokenFileError, load_tokens
+from agent_router.auth import JOB_TOKEN_ENV, TokenFileError, load_tokens
 from agent_router.client import GatewayClient, GatewayError, GatewayUnavailable
 from agent_router.config import Config, ConfigError, Route, home_dir, load_config
 
@@ -54,7 +54,8 @@ def _gateway(admin: bool = False, *, err: bool = False) -> GatewayClient:
     if scheme not in {"http", "https"}:
         typer.echo("config error: AGENT_ROUTER_URL must use http or https", err=err)
         raise typer.Exit(1)
-    return make_client(base_url, tokens.admin if admin else tokens.client)
+    token = tokens.admin if admin else os.environ.get(JOB_TOKEN_ENV) or tokens.client
+    return make_client(base_url, token)
 
 
 def _request(call: Callable[[], dict]) -> dict:

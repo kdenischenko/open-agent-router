@@ -50,6 +50,7 @@ JOB_KEYS = {
     "finished_at",
     "timeout_s",
     "changed_count",
+    "no_changes",
     "error_chars",
     "repo",
     "cwd",
@@ -76,6 +77,7 @@ ATTEMPT_KEYS = {
     "head_moved",
     "changes_unknown",
     "changed_count",
+    "timeout_kind",
 }
 RATING_KEYS = {"value", "should_tier", "by", "at", "note_chars"}
 SPEND_KEYS = {
@@ -131,6 +133,7 @@ def make_job(job_id: str, *, created_at: datetime = T0, cwd: str = SECRET_PATH) 
         reason="выбран r-go",  # non-ascii on purpose
         text=f"ответ {secret}",  # non-ascii on purpose
         changed_files=(f"{SECRET_PATH}/a.py", f"{TOKEN}.txt"),
+        no_changes=False,
         violations=("head_moved",),
         error_code="harness_failed",
         error_message=f"ошибка {secret}",  # non-ascii on purpose
@@ -266,6 +269,7 @@ def test_export_jsonl_files_and_fields(tmp_path: Path) -> None:
     assert set(job) == JOB_KEYS
     assert job["id"] == "j_secret"
     assert job["changed_count"] == 2
+    assert job["no_changes"] is False
     assert job["error_chars"] == len(f"ошибка {SECRET_PATH} {TOKEN}")  # non-ascii on purpose
     assert job["cwd"]["name"] == "secret"
     assert len(job["cwd"]["hash"]) == 12
@@ -275,6 +279,7 @@ def test_export_jsonl_files_and_fields(tmp_path: Path) -> None:
         assert set(attempt) == ATTEMPT_KEYS
         assert attempt["changed_count"] == 1
         assert attempt["head_moved"] is True
+        assert attempt["timeout_kind"] is None
     assert job["attempts"][0]["decision"]["chosen"]["route"] == "r-go"
     assert set(job["rating"]) == RATING_KEYS
     assert job["rating"]["value"] == "good"  # latest rating is exported whole
@@ -289,6 +294,23 @@ def test_export_jsonl_files_and_fields(tmp_path: Path) -> None:
     [block] = read_jsonl(out / "pool_blocks.jsonl")
     assert set(block) == BLOCK_KEYS
     assert block["job_id"] == "j_secret"
+
+
+def test_export_includes_timeout_kind(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    store, jobs = open_db(home)
+    try:
+        jobs.create(make_job("j_timeout"))
+        for n, kind in enumerate(("hard", "idle"), start=1):
+            attempt = make_attempt("j_timeout", n)
+            attempt.outcome = "timeout"
+            attempt.result = AttemptResult("timeout", changed=(), timeout_kind=kind)
+            jobs.add_attempt(attempt)
+    finally:
+        store.close()
+
+    [job] = read_jsonl(run_export(home / "agent-router.sqlite", tmp_path / "out")[0])
+    assert [attempt["timeout_kind"] for attempt in job["attempts"]] == ["hard", "idle"]
 
 
 @pytest.mark.parametrize("fmt", ["jsonl", "csv"])
@@ -382,6 +404,8 @@ def test_export_csv_one_row_per_attempt(tmp_path: Path) -> None:
     assert first["cwd_name"] == "secret"
     assert len(first["cwd_hash"]) == 12
     assert first["rating_value"] == "good"
+    assert first["no_changes"] == "False"
+    assert first["attempt_timeout_kind"] == ""
     assert json.loads(first["attempt_decision"])["chosen"]["route"] == "r-go"
     assert json.loads(first["violations"]) == ["head_moved"]
     assert len(read_csv(out / "spend.csv")) == 1

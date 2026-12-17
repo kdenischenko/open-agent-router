@@ -18,6 +18,11 @@ from agent_router.service import build_dispatcher
 from helpers import BASE_URL, JOBSTORE_FACTORIES, STORE_FACTORIES, full_config_text, write_config
 
 
+@pytest.fixture(autouse=True)
+def isolate_job_environment(monkeypatch):
+    monkeypatch.delenv("AGENT_ROUTER_JOB_TOKEN", raising=False)
+
+
 @pytest.fixture(params=sorted(STORE_FACTORIES))
 def store(request, tmp_path):
     """A store for each backend in STORE_FACTORIES; closed after the test."""

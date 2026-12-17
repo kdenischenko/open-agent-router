@@ -6,6 +6,7 @@ import json
 import threading
 import time
 from collections.abc import Iterator
+from dataclasses import replace
 from typing import Any
 
 import anyio
@@ -243,10 +244,22 @@ def test_http_submit_records_the_mcp_client_as_caller(live, gateway) -> None:
                     "prompt": "test job\nfake: exit 0\n",
                     "cwd": gateway.cwd(),
                     "caller": "claude-code",
+                    "request_id": "req-1",
                 },
             )
             assert not result.is_error, result.content
-            return json.loads(result.content[0].text)["job_id"]
+            job_id = json.loads(result.content[0].text)["job_id"]
+            before = gateway.jobs.list(limit=10)
+            found = await client.call_tool(
+                "job_result", {"request_id": "req-1", "caller": "claude-code", "verbose": True}
+            )
+            assert not found.is_error, found.content
+            assert json.loads(found.content[0].text)["id"] == job_id
+            missing = await client.call_tool("job_result", {"request_id": "missing"})
+            assert missing.is_error
+            assert "not_found" in missing.content[0].text
+            assert gateway.jobs.list(limit=10) == before
+            return job_id
 
     job_id = anyio.run(main)
     response = httpx.get(
@@ -255,6 +268,26 @@ def test_http_submit_records_the_mcp_client_as_caller(live, gateway) -> None:
 
     assert response.status_code == 200, response.text
     assert response.json()["caller"] == "kimi-code"
+
+
+def test_http_job_credential_rejects_nested_submit_without_creating_a_job(live, gateway) -> None:
+    token = gateway.dispatcher.credentials.issue("j_parent")
+
+    async def main():
+        async with over_http(live, token) as client:
+            status = await client.call_tool("status", {})
+            assert not status.is_error, status.content
+            return await client.call_tool(
+                "submit_job",
+                {"prompt": "nested", "cwd": gateway.cwd(), "mode": "write"},
+            )
+
+    result = anyio.run(main)
+
+    assert result.is_error
+    assert "nested_job" in result.content[0].text
+    assert "j_parent" in result.content[0].text
+    assert gateway.jobs.list() == []
 
 
 def test_legacy_http_client_is_caller_after_initialize(live, gateway) -> None:
@@ -386,6 +419,52 @@ def test_long_wait_does_not_block_the_api(live, gateway) -> None:
         return elapsed
 
     assert anyio.run(main) < 5
+
+
+def test_compact_wait_returns_progress_with_the_general_pool_busy(gateway, monkeypatch) -> None:
+    @gateway.app.middleware("http")
+    async def occupy_general_pool_for_wait_and_progress(request, call_next):
+        if not request.url.path.endswith(("/wait", "/progress")):
+            return await call_next(request)
+        limiter = anyio.to_thread.current_default_thread_limiter()
+        capacity = limiter.total_tokens
+        limiter.total_tokens = 1
+        try:
+            async with limiter:
+                with anyio.fail_after(5):
+                    return await call_next(request)
+        finally:
+            limiter.total_tokens = capacity
+
+    async def main(live):
+        async with over_http(live, gateway.tokens.client) as client:
+            error, payload = result_view(
+                await client.call_tool("submit_job", {"prompt": "test job", "cwd": gateway.cwd()})
+            )
+            assert not error, payload
+            job_id = payload[0]["job_id"]
+            job = gateway.jobs.get(job_id)
+            assert job is not None
+            gateway.jobs.update(replace(job, status="running"))
+            monkeypatch.setattr(
+                gateway.dispatcher,
+                "progress",
+                lambda job_id: {
+                    "job": job_id,
+                    "status": "running",
+                    "attempt": {"route": "fake/main", "tail": "still working\n"},
+                },
+            )
+
+            error, payload = result_view(
+                await client.call_tool("wait_job", {"job_id": job_id, "timeout_s": 0})
+            )
+            assert not error, payload
+            assert payload[0]["status"] == "running"
+            assert payload[0]["progress"]["tail_line"] == "still working"
+
+    with LiveServer(gateway.app) as live:
+        anyio.run(main, live)
 
 
 # --- authentication ---

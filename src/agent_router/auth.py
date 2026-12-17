@@ -1,4 +1,4 @@
-"""Access: two tokens in the gateway home directory, Host header check, signed dashboard cookie."""
+"""Token files, job credentials, Host header check, and signed dashboard cookies."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import hashlib
 import hmac
 import os
 import secrets
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -17,9 +18,17 @@ from agent_router.settings_store import SqliteSettings
 
 CLIENT_FILE = "client.token"
 ADMIN_FILE = "admin.token"
+CLIENT_TOKEN_ENV = "AGENT_ROUTER_TOKEN"
+JOB_TOKEN_ENV = "AGENT_ROUTER_JOB_TOKEN"
 _ALLOWED_HOSTS = frozenset({"127.0.0.1", "localhost"})
 
-Role = Literal["client", "admin"]
+Role = Literal["client", "admin", "job"]
+
+
+@dataclass(frozen=True)
+class Identity:
+    role: Role
+    parent_job: str | None = None
 
 
 @dataclass(frozen=True)
@@ -33,6 +42,37 @@ class Tokens:
 
 def generate_token() -> str:
     return secrets.token_urlsafe(32)
+
+
+class JobCredentials:
+    """Random per-attempt credentials; only their hashes are retained for verification."""
+
+    def __init__(self) -> None:
+        self._by_hash: dict[bytes, str] = {}
+        self._by_job: dict[str, bytes] = {}
+        self._lock = threading.RLock()
+
+    def issue(self, job_id: str) -> str:
+        token = generate_token()
+        digest = hashlib.sha256(token.encode("utf-8")).digest()
+        with self._lock:
+            self.revoke(job_id)
+            self._by_hash[digest] = job_id
+            self._by_job[job_id] = digest
+        return token
+
+    def job_for(self, token: str) -> str | None:
+        if not isinstance(token, str) or not token:
+            return None
+        digest = hashlib.sha256(token.encode("utf-8")).digest()
+        with self._lock:
+            return self._by_hash.get(digest)
+
+    def revoke(self, job_id: str) -> None:
+        with self._lock:
+            digest = self._by_job.pop(job_id, None)
+            if digest is not None:
+                self._by_hash.pop(digest, None)
 
 
 class TokenFileError(ValueError):
@@ -86,6 +126,15 @@ def role_for(token: str, tokens: Tokens) -> Role | None:
     if is_client:
         return "client"
     return None
+
+
+def identity_for(token: str, tokens: Tokens, job_credentials: JobCredentials) -> Identity | None:
+    """Resolve global and job credentials without trusting caller-supplied job fields."""
+    role = role_for(token, tokens)
+    if role is not None:
+        return Identity(role)
+    parent_job = job_credentials.job_for(token)
+    return None if parent_job is None else Identity("job", parent_job)
 
 
 def host_allowed(host_header: str | None) -> bool:
