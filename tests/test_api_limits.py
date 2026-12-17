@@ -319,6 +319,19 @@ def test_advice_returns_chosen_and_excluded(client, tokens, store, clock):
     assert response.status_code == 200
     body = response.json()
     assert body["tier"] == "standard"
+    windows = {window["id"]: window for window in body["pool_summary"]["kimi-code"]}
+    assert windows["5h"] == {
+        "id": "5h",
+        "used": None,
+        "expected": None,
+        "lag": None,
+        "resets_at": None,
+    }
+    window = windows["month"]
+    assert window["used"] == pytest.approx(0.2)
+    assert window["expected"] == pytest.approx(2 / 3)
+    assert window["lag"] == pytest.approx(2 / 3 - 0.2)
+    assert window["resets_at"] == (now + timedelta(days=10)).isoformat()
     assert [item["route"] for item in body["chosen"]][0] == "kimi-cli/k3.1-pro"
     assert all(item["reason"] and item["pool"] for item in body["chosen"] + body["excluded"])
     excluded = {item["route"]: item["reason"] for item in body["excluded"]}

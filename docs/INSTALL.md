@@ -268,14 +268,54 @@ Open the file whose path was printed by `init`. At minimum, configure the follow
    Both local kinds (`systemone` and `ollama`) ask Ollama to keep the model loaded for 30 minutes.
    Set `timeout_s` high enough to cover a cold model load, which can happen after a longer idle
    period. A model can have its own `min_confidence` and `live = false` (only for `classifier eval`).
-   The third kind, `openai`, talks to any OpenAI-compatible chat completions server. A model outside
+   The third kind, `openai`, talks to an OpenAI-compatible chat completions server. A model outside
    loopback needs `url = "https://..."` and `api_key_env = "<VARIABLE>"`. Examples for every kind,
    the privacy note and measured results are in [CLASSIFIER.md](CLASSIFIER.md). The old
    single-model form (`kind`, `url`, `model`, and `timeout_s` directly in `[classifier]`) still
    works; do not mix it with `[[classifier.models]]`. `kind = "none"` disables the classifier.
+
+   A complete `shadow` configuration for a local OpenAI-compatible router is:
+
+   ```toml
+   [classifier]
+   mode = "shadow"
+   primary = "local-router"
+   min_confidence = 0.6
+   write_floor = "standard"
+
+   [[classifier.models]]
+   id = "local-router"
+   kind = "openai"
+   url = "http://127.0.0.1:8000/v1"
+   model = "<model name>"
+   timeout_s = 5
+   # api_key_env = "LOCAL_ROUTER_API_KEY"  # if the server requires a key
+   ```
+
+   Set `model` to the name the server expects. If it requires authorization, uncomment
+   `api_key_env` and set that environment variable to the key for the gateway process; otherwise
+   omit `api_key_env`. The gateway sends `POST {url}/chat/completions` with
+   `response_format.type = "json_schema"` and `json_schema.strict = true`. The endpoint must
+   accept this strict JSON schema: a closed object with required `tier` (`cheap`, `standard`, or
+   `strong`) and numeric `confidence` fields. A server that rejects the request produces the vote
+   error `http_<status>` (for example `http_400`). A server that ignores the schema but returns
+   HTTP 200 produces `bad_answer` if its content is not a JSON object with a valid tier and a
+   confidence from 0 to 1. Such a server lacks the strict structured-output support this backend
+   requires; the gateway does not retry without the schema.
+
+   No live router or engine was tested for acceptance of this strict schema. Check that your
+   router forwards `response_format` with `json_schema.strict = true` to an engine that can
+   return a response matching the schema. Submit jobs in `shadow` mode and run
+   `agent-router classifier report` to confirm that the configured model records successful votes
+   and to inspect any errors.
+
    Enable `active` mode after a week of `shadow` data and checking
-   `agent-router classifier report`. If the classifier does not respond within `wait_s` (by
-   default, the `primary` timeout plus 0.5 seconds), the job starts with `standard`.
+   `agent-router classifier report` (see [classifier reporting](CLASSIFIER.md#measuring)). In
+   `shadow` mode, votes and errors are only recorded. In `active` mode, a missing, failed, or
+   low-confidence primary vote gives the job `standard`; write jobs remain at or above
+   `write_floor`. If the classifier does not respond within `wait_s` (by default, the `primary`
+   timeout plus 0.5 seconds), the job starts with `standard`. An unavailable classifier never
+   rejects a job.
 
    Local rules record a shadow profile at submit. Add one or more OpenAI-compatible extractors
    using `[[task_profile.extractors]]` and pick their primary by ID in `[task_profile]`.
@@ -467,6 +507,13 @@ Open the file whose path was printed by `init`. At minimum, configure the follow
     - the **Refresh limits** button on each pool card of the dashboard, and one global button on
       the limits page;
     - `POST /api/v1/usage/refresh` with the admin token and an optional `{"pool": "<id>"}` body.
+
+    The CLI names the pool (or all pools) and shows the elapsed seconds while it waits, up to 65
+    seconds for one pool or 65 seconds per pool with a source outside `manual` mode for an
+    all-pools pass. If the refresh request times out but the gateway answers a short follow-up
+    request, the command exits `4` with `usage refresh may still be running`; any read still in
+    progress finishes, and `agent-router status` or a later refresh shows the recorded result.
+    A gateway that does not answer the follow-up either is `gateway unavailable` with exit code `5`.
 
     A pool whose last read (successful or not) is younger than 60 seconds is skipped with the
     reason `too_soon`; a pool in manual mode is never read and shows no button. A successful read
@@ -804,8 +851,12 @@ agent-router wait <job-id>
 ```
 
 `advice` shows which routes are suitable and why the others are excluded: the gateway's own
-choice, the one a job without `--route` gets. To run elsewhere, pin `--route`; excluding
-pools or preferring routes is rejected with `routing_override`. `run --no-wait` prints the
+choice, the one a job without `--route` gets. The pool lines above the routes show each
+window's used share, elapsed share, gap to pace and reset time. Check these lines before
+pinning `--route`, before starting a batch and again during a long batch.
+
+To run elsewhere, pin `--route`; excluding pools or preferring routes is rejected with
+`routing_override`. `run --no-wait` prints the
 job id. The template routes have `confirm = true`, so the job waits until you
 approve it with `agent-router approve` or on the dashboard; a route with `confirm = false`
 starts at once. Without `--no-wait`, `run` waits up to 100 seconds and prints
