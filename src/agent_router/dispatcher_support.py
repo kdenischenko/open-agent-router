@@ -7,6 +7,7 @@ from datetime import datetime
 from pathlib import Path
 
 from agent_router import worktree
+from agent_router.credential_mask import mask_credentials
 from agent_router.jobs import Job, directory_key
 from agent_router.policy import Choice, Decision, RouteMetrics
 
@@ -42,18 +43,21 @@ def _read(path: Path) -> str:
 
 
 def _tail(stdout: str, stderr: str) -> str:
-    joined = stdout if not stderr.strip() else f"{stdout}\n[stderr]\n{stderr}"
+    stdout = mask_credentials(stdout)
+    if not stderr.strip():
+        return stdout[-LOG_TAIL_CHARS:]
+    joined = f"{stdout}\n[stderr]\n{mask_credentials(stderr)}"
     return joined[-LOG_TAIL_CHARS:]
 
 
 def _safe_error(text: str, cwd: Path) -> str:
-    safe = worktree.without_paths(text, cwd)
+    safe = worktree.without_paths(mask_credentials(text), cwd)
     return safe if len(safe) <= ERROR_TEXT_MAX else safe[:ERROR_TEXT_MAX] + "…"
 
 
 def _measurement_tail(tail: str | None, exc: Exception) -> str:
     detail = str(exc) if isinstance(exc, worktree.WorktreeError) else type(exc).__name__
-    line = f"[agent-router: post-run measurement failed: {detail}]"
+    line = mask_credentials(f"[agent-router: post-run measurement failed: {detail}]")
     return f"{tail}\n{line}"[-LOG_TAIL_CHARS:] if tail else line[-LOG_TAIL_CHARS:]
 
 

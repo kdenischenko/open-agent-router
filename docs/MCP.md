@@ -16,7 +16,7 @@ The server exposes exactly these 9 tools:
 |---|---|
 | `submit_job` | Submit a job: prompt, working directory, mode, tier, kind, shadow task profile, caller, route, excluded pools, timeout, the reviewed job and an idempotency key |
 | `wait_job` | Wait for a job for 50 seconds by default, capped at 100 seconds, and return a compact result; `verbose=true` returns the full job record |
-| `job_result` | Get a compact job result without waiting; `verbose=true` returns the full job record |
+| `job_result` | Get a compact job result by `job_id` or `request_id` without waiting or submitting work. `verbose=true` returns the full job record |
 | `job_progress` | Get live progress of a job: status and, while an attempt runs, its route, elapsed time, last sign of life, time left before the idle and hard-cap limits, and the end of the output |
 | `list_jobs` | List compact jobs: `id`, `status`, `route`, `mode`, `caller`, `created_at`, `finished_at` and `error_code`, optionally filtered by status, with a limit; `verbose=true` returns full job records |
 | `cancel_job` | Cancel a queued or running job |
@@ -27,16 +27,60 @@ The server exposes exactly these 9 tools:
 Concurrent `wait_job` calls use dedicated worker slots. On first use in each event loop,
 the wait pool takes its capacity from the general worker pool (40 slots with AnyIO's
 defaults). Additional waits queue in arrival order, and their gateway timeout starts
-when a slot becomes available. Other tools and API routes use the general worker pool.
+when a slot becomes available. The gateway wait and the progress lookup for a compact
+running result share dedicated worker capacity for store reads, so both can finish
+while the general pool is busy.
+
+## Advice reason codes
+
+Each entry in `advice.chosen` and `advice.excluded` has a stable `code` and a
+human-readable `reason`. Use the code to decide how to respond.
+
+| Code | Meaning |
+|---|---|
+| `behind_pace` | Usage is at or below the expected share for the controlling window |
+| `ahead_of_pace` | Usage exceeds the expected share for the controlling window |
+| `usage_unknown` | The pool is eligible and lacks enough usage data to calculate pace |
+| `route_disabled` | The route is disabled |
+| `harness_unavailable` | The configured harness is unavailable |
+| `model_unavailable_cooldown` | The route is cooling down after a model-unavailable report |
+| `error_cooldown` | The route is cooling down after consecutive errors |
+| `review_author` | The route shares the model group or pool of the reviewed job |
+| `tier_not_served` | The route does not serve the requested tier |
+| `mode_not_supported` | The route does not support the requested mode |
+| `excluded_for_job` | The job excludes the route or pool |
+| `caller_pool` | The route uses the caller's own pool |
+| `pool_limit_hit` | A job reported a usage limit and the pool is temporarily closed |
+| `window_exhausted` | A usage window is at or above its blocking threshold |
+| `reserve` | Remaining usage is reserved for jobs at a higher tier |
+| `at_capacity` | The route or its pool is at its `max_parallel` limit; the job waits for a slot |
+
+In `status`, an active pool closure has `block.code = "pool_limit_hit"`. A blocked
+window has `windows[].code = "window_exhausted"`. An unblocked window has a null
+code. Usage read failures, including missing credentials, are reported separately
+in `usage.last_error` for pools with a usage source.
 
 ## Compact job results
 
-By default, `wait_job` and `job_result` return only `id`, `status`, `route`, `text`,
+Pass exactly one identifier to `job_result`. To recover a job after a lost submit response,
+call it with `{"request_id": "your-submit-key"}`. The lookup uses the same caller resolution
+as `submit_job`. For an unrecognized client, pass the same `caller` you used when submitting
+or omit it if the submit had no caller. A missing key in that namespace returns `not_found`.
+
+Set `result_path` on a read-mode `submit_job` to save a successful answer as UTF-8.
+Use a relative path inside `cwd` with an existing parent directory. Set `overwrite=true`
+to replace an existing file. Both result tools return `result_path`,
+`result_size` in bytes and `result_head` with up to five lines from the first 1,000
+characters. Size and preview are null until publication succeeds. For file results,
+`text` and the log tail are suppressed by default. Use `include_text=true` to include
+the answer, or `include_text=false` to suppress the answer for any job.
+
+The base compact response from `wait_job` and `job_result` includes `id`, `status`, `route`, `text`,
 `changed_files`, `changed_files_total` and `error`. The `changed_files` list contains at most
 the first 20 entries, and `changed_files_total` gives the full count. Both fields are `null`
 when the job has no changed-file list. For a job whose status is `failed`, the compact result
-also includes the last 20 lines of `log_tail`.
-A compact `wait_job` that returns while the job is still `running` also includes a short
+also includes the last 20 lines of `log_tail` when text is enabled.
+A compact `wait_job` that returns while the job is still `running` and text is enabled includes a short
 `progress` summary of the running attempt: route, elapsed seconds, last sign of life and the
 last output line; `job_progress` returns the full live progress including the output tail.
 

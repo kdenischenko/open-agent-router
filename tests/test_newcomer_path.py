@@ -24,22 +24,23 @@ from typer.testing import CliRunner
 
 from agent_router.auth import ensure_tokens
 from agent_router.cli import app
-from helpers import requires_git
+from agent_router.runner import kill_tree, process_started
+from helpers import make_empty_git_repo, requires_git
 
 STUB = Path(__file__).parent / "stubs" / "fake_kimi.py"
 CLI = "from agent_router.cli import main; main()"
 STEP = re.compile(r"^  (?P<name>\w+): agent-router (?P<command>.+)$")
 
 
-def install_fake_kimi(directory: Path) -> None:
+def install_fake_kimi(directory: Path, python: str = sys.executable) -> None:
     """A `kimi` on PATH: a .cmd shim on Windows, as npm and uv tools install it there."""
-    directory.mkdir()
+    directory.mkdir(exist_ok=True)
     if sys.platform == "win32":
-        shim = f'@"{sys.executable}" "{STUB}" %*\r\n'
+        shim = f'@"{python}" "{STUB}" %*\r\n'
         (directory / "kimi.cmd").write_text(shim, encoding="ascii")
         return
     script = directory / "kimi"
-    script.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{STUB}" "$@"\n', encoding="utf-8")
+    script.write_text(f'#!/bin/sh\nexec "{python}" "{STUB}" "$@"\n', encoding="utf-8")
     script.chmod(0o755)
 
 
@@ -66,9 +67,11 @@ def free_port() -> int:
 class ServeProcess:
     """`agent-router serve --port <port>` in a child process with its output collected."""
 
-    def __init__(self, env: dict[str, str], port: int) -> None:
+    def __init__(
+        self, env: dict[str, str], port: int, command: tuple[str, ...] = (sys.executable, "-c", CLI)
+    ) -> None:
         self.process = subprocess.Popen(
-            [sys.executable, "-c", CLI, "serve", "--port", str(port)],
+            [*command, "serve", "--port", str(port)],
             env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -186,3 +189,96 @@ def test_the_steps_init_prints_run_a_first_job(newcomer, start_serve, monkeypatc
         assert page.status_code == 200
         assert "Describe this repository" in page.text
         assert "completed" in page.text
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="exercises Windows job object cleanup")
+@requires_git
+def test_gateway_crash_during_write_recovers_without_rerunning(newcomer, tmp_path, monkeypatch):
+    make_empty_git_repo(newcomer)
+    # Bypass the Windows venv redirector so kill() terminates the gateway process itself.
+    python = sys._base_executable
+    install_fake_kimi(tmp_path / "bin", python)
+    journal = tmp_path / "harness-starts.txt"
+    monkeypatch.setenv("TEST_KIMI_CRASH_JOURNAL", str(journal))
+    init = CliRunner().invoke(app, ["init", "--allowed-root", str(newcomer)])
+    assert init.exit_code == 0, init.output
+    tokens = ensure_tokens(Path(os.environ["AGENT_ROUTER_HOME"]))
+    command = (
+        python,
+        "-c",
+        f"import sys; sys.path[:] = {sys.path!r}; "
+        "from datetime import UTC, datetime; "
+        "from agent_router.clock import FakeClock; "
+        "from agent_router import cli_gateway; "
+        "cli_gateway.SystemClock = lambda: FakeClock(datetime(2026, 11, 13, 9, tzinfo=UTC)); "
+        + CLI,
+    )
+    port = free_port()
+    env = dict(os.environ)
+    started = []
+
+    def start():
+        process = ServeProcess(env, port, command)
+        started.append(process)
+        process.wait_ready(port)
+        return process
+
+    def starts():
+        return journal.read_text(encoding="utf-8").splitlines() if journal.exists() else []
+
+    try:
+        gateway = start()
+        with httpx.Client(
+            base_url=f"http://127.0.0.1:{port}",
+            headers={"Authorization": f"Bearer {tokens.admin}", "Connection": "close"},
+            timeout=40,
+        ) as api:
+            job = (
+                api.post(
+                    "/api/v1/jobs",
+                    json={
+                        "prompt": "Write a file",
+                        "cwd": str(newcomer),
+                        "mode": "write",
+                        "tier": "standard",
+                    },
+                )
+                .raise_for_status()
+                .json()
+            )
+            path = f"/api/v1/jobs/{job['job_id']}"
+            approval = api.get(f"{path}/wait", params={"timeout": 30}).raise_for_status().json()
+            assert approval["status"] == "awaiting_approval", approval
+            api.post(f"{path}/approve").raise_for_status()
+
+            deadline = time.monotonic() + 60
+            while not starts():
+                assert time.monotonic() < deadline, api.get(path).raise_for_status().json()
+                time.sleep(0.1)
+            [first_start] = starts()
+            pids = [int(pid) for pid in first_start.split()]
+            assert all(process_started(pid) is not None for pid in pids)
+            assert api.get(path).raise_for_status().json()["status"] == "running"
+
+            gateway.process.kill()
+            gateway.process.wait(timeout=30)
+            start()
+            recovered = api.get(path).raise_for_status().json()
+            assert recovered["status"] == "partial", recovered
+            assert recovered["error"]["code"] == "gateway_restarted"
+            assert recovered["changed_files"] == ["stub-write.txt"]
+            [attempt] = recovered["attempts"]
+            assert attempt["outcome"] == "gateway_restarted"
+            assert attempt["finished_at"] is not None
+            deadline = time.monotonic() + 10
+            while survivors := [pid for pid in pids if process_started(pid) is not None]:
+                assert time.monotonic() < deadline, survivors
+                time.sleep(0.1)
+        assert starts() == [first_start]
+    finally:
+        for gateway in reversed(started):
+            gateway.stop()
+        for line in starts():
+            for pid in map(int, line.split()):
+                if process_started(pid) is not None:
+                    kill_tree(pid)

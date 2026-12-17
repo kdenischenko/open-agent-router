@@ -6,10 +6,12 @@ import concurrent.futures
 import contextlib
 import hashlib
 import logging
+import os
 import sqlite3
 import tempfile
 import threading
 import time
+from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta, tzinfo
@@ -21,6 +23,7 @@ from agent_router.adapters import with_preamble
 from agent_router.classifier import resolve_tier
 from agent_router.clock import Clock, format_local
 from agent_router.config import Config, Route
+from agent_router.credential_mask import mask_credentials
 from agent_router.dispatcher_recovery import REAP_RETRY_PAUSE_S, RecoverFailed, RecoveryMixin
 from agent_router.dispatcher_support import (
     _CWD_CHANGED,
@@ -47,6 +50,8 @@ from agent_router.jobs import (
     Status,
     WrongState,
     can_transition,
+    check_cwd,
+    check_result_path,
     directory_key,
     new_job_id,
     validate_request_directory,
@@ -54,10 +59,10 @@ from agent_router.jobs import (
 from agent_router.jobstore import JobStore
 from agent_router.liveness import Liveness
 from agent_router.policy import (
-    CALLER_POOL_REASON,
     Choice,
     Decision,
     PoolBlock,
+    ReasonCode,
     RouteRequest,
     RouteView,
     Snapshot,
@@ -183,6 +188,9 @@ class Dispatcher(RecoveryMixin):
         self._live: dict[str, AttemptLive] = {}  # running attempts, same lock as _active
         self._writers: dict[str, str] = {}  # repository → writer job
         self._checked_cwds: dict[str, Path] = {}  # resolved at intake; not persisted
+        self._saved_results: dict[str, tuple[int, str]] = {}
+        self._tree_lock = threading.Lock()
+        self._tree_baselines: dict[tuple[str, int], tuple[Path, worktree.TreeSnapshot]] = {}
         self._profile_cache = {}
         self.optimizer = None
         if config.optimizer.enabled:
@@ -215,6 +223,17 @@ class Dispatcher(RecoveryMixin):
 
     def snapshot(self) -> Snapshot:
         return self._cache.get()
+
+    def running_counts(self) -> tuple[Counter[str], Counter[str]]:
+        active = self._active_snapshot()
+        return (
+            Counter(item.route.id for item in active),
+            Counter(item.route.pool for item in active),
+        )
+
+    def routing_snapshot(self) -> Snapshot:
+        route_running, pool_running = self.running_counts()
+        return replace(self.snapshot(), route_running=route_running, pool_running=pool_running)
 
     def _unavailable(self, route: Route, exes: dict[str, ResolvedExecutable]) -> str | None:
         backend = route.backend
@@ -257,7 +276,12 @@ class Dispatcher(RecoveryMixin):
         if excluded_until is not None and excluded_until > now:
             # one model-unavailable report takes the route out of rotation at once
             reason = f"model unavailable, retry after {format_local(excluded_until, self.tz)}"
-            return replace(view, available=False, unavailable_reason=reason)
+            return replace(
+                view,
+                available=False,
+                unavailable_reason=reason,
+                unavailable_code=ReasonCode.MODEL_UNAVAILABLE_COOLDOWN,
+            )
         count, last = self.jobs.route_errors_in_row(view.route.id)
         if last is None or count < ROUTE_ERROR_STREAK:
             return view
@@ -265,7 +289,12 @@ class Dispatcher(RecoveryMixin):
         if until <= now:
             return view
         reason = f"{count} errors in a row, retry after {format_local(until, self.tz)}"
-        return replace(view, available=False, unavailable_reason=reason)
+        return replace(
+            view,
+            available=False,
+            unavailable_reason=reason,
+            unavailable_code=ReasonCode.ERROR_COOLDOWN,
+        )
 
     def views(self) -> list[RouteView]:
         """Routes with executable availability and error-streak/model health; the cached list is
@@ -302,6 +331,7 @@ class Dispatcher(RecoveryMixin):
             self._profile_cache.pop(job.id, None)
             self.refresh_optimizer(job.id)
             self._checked_cwds.pop(job.id, None)
+            self._saved_results.pop(job.id, None)
             self._clear_guard_failures(job.id)
         self._announce(job, before)
 
@@ -364,7 +394,7 @@ class Dispatcher(RecoveryMixin):
 
     def _fail(self, job: Job, code: str, message: str) -> None:
         job.error_code = code
-        job.error_message = message
+        job.error_message = mask_credentials(message)
         self._move(job, "failed")
 
     def _must_get(self, job_id: str) -> Job:
@@ -383,7 +413,7 @@ class Dispatcher(RecoveryMixin):
 
         A request_id makes the submit idempotent: a repeated request returns the existing job
         only when its prompt, directory, mode, tier, kind, route, timeout, excluded pools,
-        preferred routes and review target all match.
+        preferred routes, review target and result file options all match.
         """
         existing = self._request_replay(req)
         if existing is not None:
@@ -411,6 +441,11 @@ class Dispatcher(RecoveryMixin):
             tier=tier,
             tier_source="caller" if req.tier is not None else "default",
             repo_root=checked.repo_root,
+            worktree_project=(
+                worktree.linked_worktree_project(checked.repo_root)
+                if checked.repo_root is not None
+                else None
+            ),
             created_at=self.clock.now(),
             prompt_sha256=hashlib.sha256(req.prompt.encode("utf-8")).hexdigest(),
             prompt_chars=len(req.prompt),
@@ -487,6 +522,8 @@ class Dispatcher(RecoveryMixin):
             and tuple(stored.preferred_routes) == tuple(req.preferred_routes)
             and stored.review_of == req.review_of
             and stored.task_profile == req.task_profile
+            and stored.result_path == req.result_path
+            and stored.overwrite == req.overwrite
         )
         if not same:
             raise RequestRejected(
@@ -544,7 +581,7 @@ class Dispatcher(RecoveryMixin):
         route = job.approval_route
         timeout = self.config.tasks.approval_timeout_s
         job.error_code = "approval_expired"
-        job.error_message = (
+        job.error_message = mask_credentials(
             f"approval deadline expired: route {route} was not approved within {timeout} s"
         )
         job.approval_route = None
@@ -763,6 +800,8 @@ class Dispatcher(RecoveryMixin):
             return
         choice, decision = self._choose(job)
         if choice is None:
+            if decision.at_capacity:
+                return
             self._record_optimizer(job, len(attempts) + 1, None, decision)
             self._no_route(job, decision)
             return
@@ -812,7 +851,7 @@ class Dispatcher(RecoveryMixin):
             reviewed_model_group=model_group,
             reviewed_pool=pool,
         )
-        return decide(request, self.snapshot(), routes)
+        return decide(request, self.routing_snapshot(), routes)
 
     def _choose(self, job: Job) -> tuple[Choice | None, Decision]:
         views = self.views()
@@ -824,6 +863,8 @@ class Dispatcher(RecoveryMixin):
             decision = self._decide(job, pinned, explicit=True)
             if decision.chosen:
                 return decision.chosen[0], decision
+            if decision.at_capacity:
+                return None, decision
             # the pinned route no longer passes checks: exclude it and choose again
             job.excluded_routes = job.excluded_routes | {job.approved_route}
             job.approved_route = None
@@ -833,7 +874,10 @@ class Dispatcher(RecoveryMixin):
             decision = self._decide(job, only, explicit=True)
             if decision.chosen:
                 # the caller pinned the route: the reason names that, not the pool pace
-                return replace(decision.chosen[0], reason=EXPLICIT_REASON), decision
+                choice = replace(
+                    decision.chosen[0], reason=EXPLICIT_REASON, code=ReasonCode.EXPLICIT_ROUTE
+                )
+                return choice, decision
             return None, decision
         decision = self._decide(job, views, explicit=False)
         return (decision.chosen[0] if decision.chosen else None), decision
@@ -865,7 +909,7 @@ class Dispatcher(RecoveryMixin):
 
     def _caller_pool(self, job: Job, decision: Decision) -> str | None:
         """The caller's pool, but only when a route was excluded for it."""
-        if not any(item.reason == CALLER_POOL_REASON for item in decision.excluded):
+        if not any(item.code == ReasonCode.CALLER_POOL for item in decision.excluded):
             return None
         pool = self.config.callers.get(job.request.caller)
         if pool is None:
@@ -873,7 +917,7 @@ class Dispatcher(RecoveryMixin):
                 (
                     item.route.pool
                     for item in decision.excluded
-                    if item.reason == CALLER_POOL_REASON
+                    if item.code == ReasonCode.CALLER_POOL
                 ),
                 None,
             )
@@ -1029,6 +1073,10 @@ class Dispatcher(RecoveryMixin):
             detail = f"attempt failed: {type(exc).__name__}: {exc}"
             error = _safe_error(detail, cwd)
             result = AttemptResult("error", error=error)
+        finally:
+            if job.repo_root is not None:
+                with self._tree_lock:
+                    self._tree_baselines.pop((attempt.job_id, attempt.n), None)
         attempt.finished_at = self.clock.now()
         attempt.outcome = result.outcome
         attempt.duration_s = duration if duration is not None else time.monotonic() - started
@@ -1055,20 +1103,26 @@ class Dispatcher(RecoveryMixin):
         """Before snapshot → harness launch → after measurement, whatever happens at launch."""
         if cancel.is_set():
             return AttemptResult("cancelled"), None, "", (None, None, None)
-        in_git = job.repo_root is not None
+        root = job.repo_root
+        in_git = root is not None
         if not _cwd_matches(job, cwd):
             failed = AttemptResult("error", error=_CWD_CHANGED, changed=() if in_git else None)
             return failed, None, "", (None, None, None)
-        if in_git:
+        if root is not None:
             try:
-                head_before = worktree.head(cwd)
-                tree_before = worktree.tree_snapshot(cwd)
+                with self._tree_lock:
+                    attempt.head_before = worktree.head(cwd)
+                    attempt.tree_before = worktree.tree_snapshot(cwd)
+                    self._tree_baselines[(attempt.job_id, attempt.n)] = (
+                        root,
+                        attempt.tree_before.copy(),
+                    )
             except worktree.WorktreeError as exc:
                 # without a before snapshot, changes cannot be measured: the harness is not launched
-                failed = AttemptResult("error", error=f"working tree snapshot failed: {exc}")
+                failed = AttemptResult(
+                    "error", error=_safe_error(f"working tree snapshot failed: {exc}", cwd)
+                )
                 return failed, None, "", (None, None, None)
-            attempt.head_before = head_before
-            attempt.tree_before = tree_before
             self._write_attempt(attempt)  # recover() computes changes from the before snapshot
         duration: float | None = None
         tail = ""
@@ -1101,7 +1155,9 @@ class Dispatcher(RecoveryMixin):
                 tail = _measurement_tail(tail, worktree.WorktreeError(_CWD_CHANGED))
             else:
                 try:
-                    changed, moved = self._changes(cwd, attempt)
+                    with self._tree_lock:
+                        _, baseline = self._tree_baselines.pop((attempt.job_id, attempt.n))
+                        changed, moved = self._changes(cwd, attempt, baseline=baseline)
                     result = replace(result, changed=changed, head_moved=moved)
                 except Exception as exc:  # measurement failed: changes are unknown, not "none"
                     result = replace(result, changed=(), changes_unknown=True)
@@ -1134,8 +1190,9 @@ class Dispatcher(RecoveryMixin):
         else:
             invocation = adapter.build(text, mode, route.model or "", exe, prompt_file)
 
-        def on_start(pid: int) -> None:
+        def on_spawn(pid: int, containment: str) -> None:
             attempt.pid = pid
+            attempt.containment = containment
             try:
                 attempt.exe_name = self._image(pid)
             except ProcessQueryError:
@@ -1143,6 +1200,8 @@ class Dispatcher(RecoveryMixin):
             attempt.proc_started = self._started(pid)
             self._write_attempt(attempt)
 
+        attempt.containment = "launch_pending"
+        self._write_attempt(attempt)
         done = self.runner.run(
             invocation,
             cwd,
@@ -1152,7 +1211,7 @@ class Dispatcher(RecoveryMixin):
             is_final_line=adapter.is_final_line,
             is_progress_line=getattr(adapter, "is_progress_line", None),
             exit_grace_s=self.config.tasks.exit_grace_s,
-            on_start=on_start,
+            on_spawn=on_spawn,
             idle_timeout_s=self._idle_timeout_s(route),
             quiet_while_working=getattr(adapter, "quiet_while_working", False),
             on_liveness=self._watch_liveness(job.id, attempt.n),
@@ -1214,13 +1273,16 @@ class Dispatcher(RecoveryMixin):
         return f"last activity: {done.last_signal} {int(done.last_signal_age_s)} s ago"
 
     @staticmethod
-    def _changes(cwd: Path, attempt: Attempt) -> tuple[tuple[str, ...], bool]:
+    def _changes(
+        cwd: Path, attempt: Attempt, *, baseline: worktree.TreeSnapshot | None = None
+    ) -> tuple[tuple[str, ...], bool]:
         """Tree changes relative to the before snapshot plus files of new commits if HEAD moved.
 
         A git failure raises WorktreeError: the caller marks the changes as unknown.
         """
         head_after = worktree.head(cwd)
-        files = set(worktree.changed_files(attempt.tree_before or {}, worktree.tree_snapshot(cwd)))
+        before = (attempt.tree_before or {}) if baseline is None else baseline
+        files = set(worktree.changed_files(before, worktree.tree_snapshot(cwd)))
         moved = head_after != attempt.head_before
         if moved and head_after is not None:  # without a before HEAD, take the first commit's files
             files.update(worktree.committed_files(cwd, attempt.head_before, head_after))
@@ -1290,7 +1352,15 @@ class Dispatcher(RecoveryMixin):
         # failure the job stays with the dispatcher, and the next tick applies it again.
         self._release(active)
 
-    def _apply(self, job: Job, pool: str, result: AttemptResult, *, shutdown: bool) -> None:
+    def _apply(
+        self,
+        job: Job,
+        pool: str,
+        result: AttemptResult,
+        *,
+        shutdown: bool,
+        recovering: bool = False,
+    ) -> None:
         write = job.request.mode == "write"
         if result.changed is not None:  # changes from all attempts, not just the last one
             job.changed_files = tuple(sorted({*(job.changed_files or ()), *result.changed}))
@@ -1323,6 +1393,18 @@ class Dispatcher(RecoveryMixin):
         if job.cancel_requested or (result.outcome == "cancelled" and not shutdown):
             self._move(job, "cancelled")
         elif result.outcome == "ok":
+            if job.request.result_path is not None:
+                try:
+                    job.result_size, job.result_head = self._save_result(
+                        job, result.text, recovering=recovering
+                    )
+                except RequestRejected as exc:
+                    self._fail(job, exc.code, exc.message)
+                    return
+                except OSError:
+                    self._fail(job, "result_write_failed", "could not save the job result")
+                    return
+                job.text = result.text
             job.error_code = None
             job.error_message = None
             self._move(job, "completed")
@@ -1358,6 +1440,94 @@ class Dispatcher(RecoveryMixin):
             self._move(job, "queued")  # next attempt runs on another route
         else:
             self._emergency(job, "executor_error", result.error or "executor error", changed)
+
+    def _save_result(self, job: Job, text: str, *, recovering: bool) -> tuple[int, str]:
+        # A retry after a failed store update can reuse the already published file.
+        saved = self._saved_results.get(job.id)
+        if saved is not None:
+            return saved
+        tasks = self.config.tasks
+        cwd = check_cwd(job.request.cwd, tasks)
+        checked = self._checked_cwds.get(job.id)
+        if checked is not None and not _cwd_matches(job, checked):
+            raise RequestRejected("cwd_changed", _CWD_CHANGED)
+        target = check_result_path(job.request, cwd, tasks, recovering=recovering)
+        data = text.encode("utf-8")
+        saved = (len(data), "\n".join(text[:1000].splitlines()[:5]))
+        if recovering and not job.request.overwrite:
+            try:
+                with target.open("rb") as stream:
+                    matches = stream.read(len(data) + 1) == data
+            except FileNotFoundError:
+                pass
+            else:
+                if matches:
+                    return saved
+                raise RequestRejected("result_exists", "result_path already exists")
+        self._publish_and_rebase_snapshots(job, cwd, target, data)
+        self._saved_results[job.id] = saved
+        return saved
+
+    def _publish_and_rebase_snapshots(self, job: Job, cwd: Path, target: Path, data: bytes) -> None:
+        # Snapshots must miss the temporary file, and only the destination can change the baseline.
+        with self._tree_lock:
+            eligible = {}
+            for root, baseline in self._tree_baselines.values():
+                if not target.is_relative_to(root):
+                    continue
+                if root not in eligible:
+                    relative = target.relative_to(root).as_posix()
+                    try:
+                        before = worktree.tree_snapshot(root).get(relative)
+                    except worktree.WorktreeError:
+                        continue
+                    eligible[root] = (relative, before, [])
+                relative, before, baselines = eligible[root]
+                if baseline.get(relative) == before:
+                    baselines.append(baseline)
+            published = self._publish_result(job, cwd, target, data)
+            for root, (relative, _, baselines) in eligible.items():
+                try:
+                    after = worktree.tree_snapshot(root).get(relative)
+                    current = target.stat()
+                except (OSError, worktree.WorktreeError):
+                    continue
+                if not os.path.samestat(published, current) or (
+                    current.st_size,
+                    current.st_mtime_ns,
+                ) != (published.st_size, published.st_mtime_ns):
+                    continue
+                if after is not None and after[1:] != (published.st_size, published.st_mtime_ns):
+                    continue
+                for baseline in baselines:
+                    if after is None:
+                        baseline.pop(relative, None)
+                    else:
+                        baseline[relative] = after
+
+    def _publish_result(self, job: Job, cwd: Path, target: Path, data: bytes) -> os.stat_result:
+        temp = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as stream:
+                temp = Path(stream.name)
+                stream.write(data)
+            if check_result_path(job.request, cwd, self.config.tasks) != target:
+                raise RequestRejected("bad_result_path", "result directory changed before saving")
+            published = temp.stat()
+            try:
+                if job.request.overwrite:
+                    temp.replace(target)
+                elif os.name == "nt":
+                    temp.rename(target)
+                else:
+                    # POSIX rename replaces existing files; linking publishes without clobbering.
+                    os.link(temp, target)
+            except FileExistsError as exc:
+                raise RequestRejected("result_exists", "result_path already exists") from exc
+            return published
+        finally:
+            if temp is not None:
+                temp.unlink(missing_ok=True)
 
     def _content_rejected(self, job: Job, result: AttemptResult) -> None:
         """The provider refused the prompt on content grounds; not a route or executor failure.
