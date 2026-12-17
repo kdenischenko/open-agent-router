@@ -21,8 +21,9 @@ from starlette.applications import Starlette
 from agent_router.auth import Tokens
 from agent_router.client import GatewayClient, GatewayError, GatewayUnavailable
 
-# port of the MCP request currently being served; tools read it to self-call the gateway
+# port and credential of the MCP request currently being served; tools self-call the gateway
 request_port: ContextVar[int | None] = ContextVar("request_port", default=None)
+request_token: ContextVar[str | None] = ContextVar("request_token", default=None)
 
 retry_pause = time.sleep  # pause between submit retries; tests monkeypatch it
 
@@ -509,10 +510,10 @@ def _with_health(gateway: Any, snapshot: dict[str, Any]) -> dict[str, Any]:
 class LoopbackClient(GatewayClient):
     """Tools self-call the gateway over loopback so results match stdio byte for byte.
 
-    The port comes from the request, not the config, because the configured port can
-    be overridden (serve --port, tests bind port 0); the contextvar makes this
-    race-free across threads. Without a request port the call fails as unavailable
-    rather than guessing a port.
+    The port and bearer credential come from the request; the configured port can be
+    overridden (serve --port, tests bind port 0), and the credential carries the caller's
+    job identity. Contextvars keep both race-free across threads. Without a request port
+    the call fails as unavailable rather than guessing a port.
     """
 
     def __init__(self, token: str) -> None:
@@ -522,6 +523,14 @@ class LoopbackClient(GatewayClient):
         if request_port.get() is None:
             raise GatewayUnavailable("no request port for the loopback call")
         return super()._request(method, path, **kwargs)
+
+    @property
+    def token(self) -> str:
+        return request_token.get() or self._fallback_token
+
+    @token.setter
+    def token(self, value: str) -> None:
+        self._fallback_token = value
 
     @property
     def base_url(self) -> str:
@@ -540,7 +549,7 @@ def http_app(tokens: Tokens) -> tuple[Starlette, StreamableHTTPSessionManager]:
     sub = server.streamable_http_app(
         streamable_http_path="/mcp",
         # a stateful session retains clientInfo for legacy MCP clients; its task inherits
-        # request_port from the opening request, which stays valid for the gateway's lifetime
+        # request_port and request_token from the opening request
         stateless_http=False,
         json_response=True,
         transport_security=TransportSecuritySettings(
