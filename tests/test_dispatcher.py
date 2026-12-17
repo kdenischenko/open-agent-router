@@ -1403,6 +1403,8 @@ def test_saturated_capacity_skips_or_waits(make_rig, scope, pinned) -> None:
     assert decision.chosen[0].route.id == ("a/other" if scope == "route" else "b/main")
     busy = {entry.route.id: entry.reason for entry in decision.excluded}
     assert busy["a/main"] == f"{scope} concurrency limit reached (1/1)"
+    codes = {entry.route.id: entry.code for entry in decision.excluded}
+    assert codes["a/main"] == "at_capacity"
     assert ("a/other" in busy) == (scope == "pool")
     key = "a/main" if scope == "route" else "pool-a"
     assert gateway.snapshot_view()["concurrency"][f"{scope}s"][key] == {
@@ -4405,6 +4407,7 @@ def test_route_with_error_streak_is_unavailable_until_cooldown(make_rig) -> None
     assert marked.unavailable_reason == (
         f"2 errors in a row, retry after {format_local(until, rig.dispatcher.tz)}"
     )
+    assert marked.unavailable_code == "error_cooldown"
     assert views_of(rig)["b/main"].available
     free = rig.submit(rig.plain())
     rig.tick(3)
@@ -4584,6 +4587,7 @@ def test_advice_shows_model_unavailable_reason(make_rig) -> None:
     )
     excluded = {item.route.id: item.reason for item in decision.excluded}
     assert excluded["a/main"].startswith("harness unavailable: model unavailable, retry after ")
+    assert decision.excluded[0].code == "model_unavailable_cooldown"
     assert [choice.route.id for choice in decision.chosen] == ["b/main"]
 
 
