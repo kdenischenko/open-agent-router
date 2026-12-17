@@ -7,6 +7,7 @@ import dataclasses
 import hashlib
 import json
 import logging
+import os
 import sqlite3
 import subprocess
 import sys
@@ -24,6 +25,7 @@ import pytest
 from agent_router import dispatcher as dispatcher_module
 from agent_router import worktree
 from agent_router.adapters import RunOutcome
+from agent_router.auth import Tokens
 from agent_router.clock import format_local
 from agent_router.config import ClassifierModel, ClassifierSettings
 from agent_router.dispatcher import Dispatcher
@@ -38,6 +40,7 @@ from agent_router.runner import (
     ResolvedExecutable,
     ShimUnsafeArgs,
 )
+from agent_router.service import Gateway
 from agent_router.store import Observation
 from helpers import break_index, git, make_empty_git_repo, make_git_repo, requires_git, write_config
 
@@ -285,7 +288,7 @@ CONFIRM_ROUTES = (
 )
 
 
-def config_text(root: Path, routes, tasks: dict) -> str:
+def config_text(root: Path, routes, tasks: dict, pool_limits) -> str:
     settings = {"max_parallel": 3, "max_queued": 200, "max_attempts": 3, **tasks}
     lines = ["[tasks]", f"allowed_roots = ['{root.as_posix()}']"]
     lines += [f"{key} = {value}" for key, value in settings.items()]
@@ -295,6 +298,8 @@ def config_text(root: Path, routes, tasks: dict) -> str:
     lines.append("")
     for pool in pools:
         lines += ["[[pools]]", f'id = "{pool}"', f'title = "{pool}"', 'unit = "percent"']
+        if pool in pool_limits:
+            lines.append(f"max_parallel = {pool_limits[pool]}")
         if pool == "pool-a":
             lines += ["reserve = 0.15", 'reserve_tier = "strong"']
         lines += [
@@ -322,6 +327,8 @@ def config_text(root: Path, routes, tasks: dict) -> str:
             lines.append(f'model_key = "{item["model_key"]}"')
         if item.get("sandbox_write_roots"):
             lines.append("sandbox_write_roots = true")
+        if "max_parallel" in item:
+            lines.append(f"max_parallel = {item['max_parallel']}")
         lines += [
             f"tiers = {json.dumps(item['tiers'])}",
             f"quality = {item['quality']}",
@@ -347,12 +354,13 @@ class Rig:
         routes,
         *,
         votes=None,
+        pool_limits=None,
         **tasks,
     ) -> None:
         self.root = tmp_path / "рабочие каталоги"  # non-ascii on purpose
         self.root.mkdir(exist_ok=True)
         self.home = home
-        self.config = write_config(home, config_text(self.root, routes, tasks))
+        self.config = write_config(home, config_text(self.root, routes, tasks, pool_limits or {}))
         self.store = store
         self.jobs = jobstore
         self.clock = clock
@@ -1278,6 +1286,176 @@ def test_writers_of_one_repo_in_other_case_run_in_turn(make_rig) -> None:
 
 
 @requires_git
+@pytest.mark.parametrize("second_path", ["second.md", None])
+def test_read_jobs_run_in_parallel_with_result_publication(make_rig, second_path) -> None:
+    executor = ManualExecutor()
+    rig = make_rig(executor, max_parallel=2)
+    cwd = rig.repo()
+    first = rig.submit(cwd, result_path="first.md")
+    second = rig.submit(cwd, result_path=second_path)
+
+    def publish_during_second_attempt(_cwd: Path) -> None:
+        rig.tick()
+        assert rig.status(first) == "completed"
+        assert (cwd / "first.md").is_file()
+        assert rig.status(second) == "running"
+
+    rig.runner.add(Step(), Step(action=publish_during_second_attempt))
+    rig.tick(2)
+    assert [rig.status(first), rig.status(second)] == ["running", "running"]
+    executor.run_all()
+    rig.tick(2)
+    for submitted in (first, second):
+        job = rig.job(submitted)
+        assert job.status == "completed"
+        assert job.text
+        assert job.changed_files == ()
+        assert "read_mode_files_changed" not in job.violations
+        if job.request.result_path is None:
+            continue
+        data = (cwd / job.request.result_path).read_bytes()
+        assert data == job.text.encode("utf-8")
+        assert job.result_size == len(data)
+
+
+def test_recover_published_read_result(make_rig, monkeypatch) -> None:
+    executor = ManualExecutor()
+    rig = make_rig(executor)
+    target = rig.plain() / "report.md"
+    job = rig.submit(target.parent, result_path=target.name)
+    rig.tick()
+    executor.run_all()
+    fail_once(monkeypatch, rig.jobs, "update")
+
+    rig.tick()
+    data = target.read_bytes()
+    assert rig.status(job) == "running"
+
+    rig.restart().recover()
+    done = rig.job(job)
+    assert done.status == "completed"
+    assert done.result_size == len(data)
+    assert target.read_bytes() == data
+    rig.restart().recover()
+    assert rig.job(job) == done
+
+
+def test_read_result_collision_preserves_first_file(make_rig) -> None:
+    rig = make_rig(ManualExecutor())
+    cwd = rig.plain()
+    target = cwd / "report.md"
+    job = rig.submit(cwd, result_path=target.name, request_id="report")
+    rig.tick(2)
+    target.write_bytes(b"existing")
+    rig.executor.run_all()
+    rig.tick(2)
+    assert rig.job(job).error_code == "result_exists"
+    assert target.read_bytes() == b"existing"
+    assert rig.submit(cwd, result_path=target.name, request_id="report").id == job.id
+    with pytest.raises(RequestRejected, match="different job"):
+        rig.submit(cwd, result_path=target.name, request_id="report", overwrite=True)
+
+    replacement = rig.submit(cwd, result_path=target.name, overwrite=True)
+    rig.tick(2)
+    rig.executor.run_all()
+    rig.tick(2)
+    assert rig.status(replacement) == "completed"
+    assert target.read_bytes() != b"existing"
+    assert list(cwd.iterdir()) == [target]
+
+
+@pytest.mark.parametrize("path", ["../outside.md", r"..\outside.md", r"C:\outside.md", "data:out"])
+def test_read_result_path_rejects_escape(make_rig, path: str) -> None:
+    rig = make_rig()
+    with pytest.raises(RequestRejected, match="relative file path"):
+        rig.submit(rig.plain(), result_path=path)
+
+
+@requires_git
+@pytest.mark.parametrize("scope", ["route", "pool"])
+@pytest.mark.parametrize("pinned", [False, True])
+def test_saturated_capacity_skips_or_waits(make_rig, scope, pinned) -> None:
+    executor = ManualExecutor()
+    primary = ROUTES[0]
+    sibling = route("a/other", "pool-a", 4)
+    if scope == "route":
+        primary = {**primary, "max_parallel": 1}
+    rig = make_rig(
+        executor,
+        routes=(primary, sibling, ROUTES[1]),
+        pool_limits={"pool-a": 1} if scope == "pool" else {},
+    )
+    gateway = Gateway(
+        rig.config,
+        rig.store,
+        rig.clock,
+        Tokens(client="client", admin="admin"),
+        home=rig.home,
+        tz=rig.dispatcher.tz,
+        bus=rig.bus,
+        dispatcher=rig.dispatcher,
+    )
+    cwd = rig.plain()
+    first = rig.submit(cwd, route="a/main")
+    rig.tick()
+    assert rig.status(first) == "running"
+    decision = gateway.advise("standard", None, "read")
+    assert decision.chosen[0].route.id == ("a/other" if scope == "route" else "b/main")
+    busy = {entry.route.id: entry.reason for entry in decision.excluded}
+    assert busy["a/main"] == f"{scope} concurrency limit reached (1/1)"
+    assert ("a/other" in busy) == (scope == "pool")
+    key = "a/main" if scope == "route" else "pool-a"
+    assert gateway.snapshot_view()["concurrency"][f"{scope}s"][key] == {
+        "running": 1,
+        "max_parallel": 1,
+    }
+
+    if pinned:
+        waiting = rig.submit(cwd, route="a/main" if scope == "route" else "a/other")
+    else:
+        waiting = rig.submit(cwd, tier="strong")
+    fallback = rig.submit(cwd)
+    rig.tick()
+    assert rig.status(waiting) == "queued"
+    assert not rig.attempts(waiting)
+    assert rig.job(fallback).route == decision.chosen[0].route.id
+
+    executor.run_all()
+    rig.tick()
+    assert rig.status(waiting) == "running"
+    executor.run_all()
+    rig.tick()
+    assert rig.status(waiting) == "completed"
+    assert gateway.snapshot_view()["concurrency"][f"{scope}s"][key]["running"] == 0
+
+
+def test_approved_route_waits_for_pool_capacity(make_rig) -> None:
+    executor = ManualExecutor()
+    routes = (*CONFIRM_ROUTES, route("a/other", "pool-a", 3))
+    rig = make_rig(executor, routes=routes, pool_limits={"pool-a": 1})
+    cwd = rig.plain()
+    approval = rig.submit(cwd)
+    rig.tick()
+    assert rig.status(approval) == "awaiting_approval"
+
+    holder = rig.submit(cwd, route="a/other")
+    rig.tick()
+    assert rig.status(holder) == "running"
+    rig.dispatcher.approve(approval.id)
+    rig.tick()
+    assert rig.status(approval) == "queued"
+    assert rig.job(approval).approved_route == "a/main"
+    assert not rig.attempts(approval)
+
+    executor.run_all()
+    rig.tick()
+    assert rig.status(approval) == "running"
+    assert rig.job(approval).route == "a/main"
+    executor.run_all()
+    rig.tick()
+    assert rig.status(approval) == "completed"
+
+
 def test_max_parallel_is_respected(make_rig) -> None:
     executor = ManualExecutor()
     rig = make_rig(executor, max_parallel=2)
@@ -2830,6 +3008,30 @@ def _swap_link(link: Path, target: Path) -> None:
 
 
 @requires_git
+def test_result_directory_link_swap_is_rejected_at_completion(make_rig) -> None:
+    executor = ManualExecutor()
+    rig = make_rig(executor)
+    cwd = rig.plain("job")
+    inside = cwd / "inside"
+    inside.mkdir()
+    outside = rig.plain("other job")
+    link = cwd / "reports"
+    _link_dir(link, inside)
+    job = rig.submit(cwd, result_path="reports/report.md")
+    rig.tick(2)
+    assert rig.status(job) == "running"
+
+    _swap_link(link, outside)
+    executor.run_all()
+    rig.tick(2)
+
+    assert rig.status(job) == "failed"
+    assert rig.job(job).error_code == "bad_result_path"
+    assert not (outside / "report.md").exists()
+    assert not (inside / "report.md").exists()
+
+
+@requires_git
 def test_linked_cwd_swap_before_tick_fails_without_launch(make_rig) -> None:
     rig = make_rig()
     first, second = rig.repo("первый"), rig.repo("второй")  # non-ascii on purpose
@@ -3789,6 +3991,48 @@ def test_adapter_error_loses_task_directory(make_rig) -> None:
 
 
 @requires_git
+@pytest.mark.parametrize(
+    "sample",
+    [
+        "sk-" + "x" * 4500,
+        "sk-ant-api03-" + "x" * 40,
+        "AIza" + "x" * 35,
+        "gsk_" + "x" * 40,
+        "hf_" + "x" * 40,
+        "ghp_" + "x" * 36,
+        "AKIA" + "X" * 16,
+        "eyJ" + "x" * 12 + ".eyJ" + "y" * 12 + "." + "z" * 20,
+        "-----BEGIN PRIVATE KEY-----\nfixture\n-----END PRIVATE KEY-----",
+        "Authorization: bEaReR example-opaque/value==",
+    ],
+)
+def test_credentials_are_masked_in_diagnostics(make_rig, sample) -> None:
+    rig = make_rig()
+    cwd = rig.plain()
+    diagnostic = f"failed with {sample}; id=opaque-fixture"
+    expected = "failed with [redacted]"
+    if sample.startswith("Authorization:"):
+        expected = "failed with Authorization: bEaReR [redacted]"
+    expected += "; id=opaque-fixture"
+    rig.runner.add(Step(f"error:{diagnostic}", exit_code=2))
+    failed = rig.submit(cwd, route="a/main")
+
+    rig.tick(2)
+
+    attempt = rig.attempts(failed)[0]
+    assert rig.job(failed).error_message == expected
+    assert attempt.log_tail == f"error:{expected}"
+    assert attempt.result is not None
+    assert attempt.result.error == expected
+
+    rig.runner.add(Step(f"ok:{sample}"))
+    succeeded = rig.submit(cwd, route="a/main")
+    rig.tick(2)
+
+    assert rig.job(succeeded).text == sample.replace("\n", os.linesep)
+
+
+@requires_git
 def test_long_adapter_error_is_cut(make_rig) -> None:
     rig = make_rig()
     rig.runner.add(Step("error:" + "x" * 2000, exit_code=2))
@@ -3945,6 +4189,34 @@ def test_review_stays_off_the_author_model_group_and_pool(make_rig) -> None:
     excluded = {item["route"]: item["reason"] for item in attempt.decision["excluded"]}
     assert excluded == {"a/main": "author of reviewed job", "b/twin": "author of reviewed job"}
     assert attempt.decision["note"] is None
+
+
+@requires_git
+def test_review_waits_for_independent_route_capacity(make_rig) -> None:
+    executor = ManualExecutor()
+    independent = {**REVIEW_ROUTES[-1], "max_parallel": 1}
+    rig = make_rig(executor, routes=(*REVIEW_ROUTES[:-1], independent))
+    cwd = rig.plain()
+    author = rig.submit(cwd, route="a/main")
+    rig.tick()
+    executor.run_all()
+    rig.tick()
+    assert rig.status(author) == "completed"
+
+    holder = rig.submit(cwd, route="c/other")
+    rig.tick()
+    assert rig.status(holder) == "running"
+    review = rig.submit(cwd, kind="review", review_of=author.id)
+    rig.tick()
+    assert rig.status(review) == "queued"
+    assert not rig.attempts(review)
+
+    executor.run_all()
+    rig.tick()
+    assert (rig.status(review), rig.job(review).route) == ("running", "c/other")
+    executor.run_all()
+    rig.tick()
+    assert rig.status(review) == "completed"
 
 
 @requires_git

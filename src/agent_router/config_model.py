@@ -102,6 +102,7 @@ class Pool:
     model_limits: Mapping[str, float] = field(default_factory=dict)
     model_limits_date: str | None = None
     usage: PoolUsage = field(default_factory=PoolUsage)
+    max_parallel: int | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "windows", tuple(self.windows))
@@ -148,6 +149,7 @@ class Route:
     weight: float | None = None
     spend: SpendSource | None = None
     sandbox_write_roots: bool = False
+    max_parallel: int | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "tiers", frozenset(self.tiers))

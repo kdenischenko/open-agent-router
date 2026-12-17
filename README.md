@@ -74,8 +74,13 @@ To run the latest `main` instead, install with `uv tool install git+https://gith
 terminal. `serve` keeps running in its terminal; stop it with Ctrl+C.
 
 With the gateway running, `agent-router advice --tier standard` shows which routes can take a
-job. The `opencode-go` limits in the template are placeholders; replace them with your plan
-limits.
+job. The pool summary shows each window's used share, elapsed share, gap to pace and reset time.
+Check it before pinning a route or deciding to exclude pools, once before a batch and again during a
+long batch. If a pinned pool is ahead of pace, prefer a model of the same tier from a pool behind pace
+or keep the pin deliberately. The gateway accepts explicit route pins for manual selection and
+rejects `exclude_pools` with `routing_override`. Use `status` for full window detail.
+
+The `opencode-go` limits in the template are placeholders; replace them with your plan limits.
 
 The `open-agent-router` package installs the `agent-router` command. `init` creates the
 gateway home directory with `config.toml` and two tokens, adds `<directory>` to
@@ -216,8 +221,9 @@ with a login link instead.
   `/api/v1/health`. While any check is not ok a banner under the header lists the checks, worst
   first, with the reason, when the problem began and when the check last succeeded; it can be
   folded with a click.
-- **Jobs** — each row links to the job by project, any Claude worktree name and a one-line prompt
-  preview. The status sits beside the link and the job ID appears in the metadata below it.
+- **Jobs** — each row links to the job by project, any linked Git worktree name and a one-line
+  prompt preview. Linked worktrees appear under their repository in the project filter. The status
+  sits beside the link and the job ID appears in the metadata below it.
   Filter by status, route, caller or project, search by full job id or a prompt fragment, and sort
   by newest or oldest creation time or longest completed duration. The list shows 50 jobs per page.
   With a classifier configured, the page also shows how many of its hints matched the tier
@@ -338,6 +344,21 @@ window never counts the route's spending; `doctor` warns about it and suggests `
 which records every job in the journal instead. A route that inherits `counter` on a pool with no
 counter is invisible in the same way, and `doctor` warns about it too.
 
+### Save read results to a file
+
+```sh
+agent-router run "Summarize the repository" --cwd ./repo --out notes.md
+```
+
+The gateway saves successful read results as UTF-8. Choose a relative path inside the job
+directory with an existing parent directory. Use `--overwrite` to replace an existing file.
+Jobs can run in parallel and the gateway publishes each completed file atomically.
+The gateway accounts for its own publications when measuring overlapping attempts in a Git
+working tree. If the gateway restarts mid-attempt, recovery can report a published result as a
+working-tree change.
+`run`, `wait` and `result` show the path, byte count and a short preview by default for
+file results. Pass `--include-text` to print the full answer.
+
 ## Exit codes
 
 Commands that call the gateway exit `5` when the gateway is unavailable or rejects the
@@ -389,6 +410,13 @@ agent-router is a local tool for a single user and **not a sandbox**: in `--mode
 the harness starts with auto-approved tools and can change any file your user can touch.
 The threat model and how to report a vulnerability are in
 [SECURITY.md](https://github.com/kdenischenko/open-agent-router/blob/main/SECURITY.md).
+
+The gateway replaces recognized credentials with `[redacted]` in error messages,
+failure diagnostics and log tails before shortening those texts. Built-in signatures
+cover common OpenAI, Anthropic, Google, Groq, Hugging Face, GitHub and AWS key formats,
+JWTs, PEM private keys and authorization bearer headers. Opaque tokens outside a
+recognized format and fragments cut off during log capture can remain visible. Prompts,
+answers, working files and raw harness logs are outside this masking.
 
 A `read_mode_files_changed` violation on a read-mode job means the working tree changed
 while the job ran. If someone else wrote to the same repository in parallel, the

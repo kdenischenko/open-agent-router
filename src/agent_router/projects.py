@@ -1,6 +1,16 @@
 """Project names derived from job directories."""
 
-from pathlib import PurePosixPath, PureWindowsPath
+from functools import lru_cache
+from pathlib import Path, PurePosixPath, PureWindowsPath
+from time import monotonic
+
+from agent_router.worktree import linked_worktree_project
+
+
+@lru_cache(maxsize=4096)
+def _legacy_worktree_project(root: Path, time_bucket: int) -> str | None:
+    # The time bucket lets Jobs reuse both hits and misses across polls.
+    return linked_worktree_project(root)
 
 
 def _pure_path(value: str) -> PurePosixPath | PureWindowsPath:
@@ -18,10 +28,16 @@ def _worktree(path: PurePosixPath | PureWindowsPath) -> tuple[str, str] | None:
     return None
 
 
-def job_project(repo_root: str | None, cwd: str) -> tuple[str, str | None]:
-    """Return the project name and optional Claude worktree label."""
+def job_project(
+    repo_root: str | None, cwd: str, worktree_project: str | None = None
+) -> tuple[str, str | None]:
+    """Return the project name and optional worktree label."""
     base = repo_root or cwd
     path = _pure_path(base)
+    if worktree_project is None and repo_root is not None and Path(repo_root).is_absolute():
+        worktree_project = _legacy_worktree_project(Path(repo_root), int(monotonic()) // 30)
+    if worktree_project:
+        return worktree_project, path.name
     # The checkout's repo root may end at the worktree name.
     worktree = _worktree(path) or _worktree(_pure_path(cwd))
     if worktree is not None:
