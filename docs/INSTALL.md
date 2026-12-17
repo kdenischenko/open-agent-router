@@ -468,6 +468,13 @@ Open the file whose path was printed by `init`. At minimum, configure the follow
       the limits page;
     - `POST /api/v1/usage/refresh` with the admin token and an optional `{"pool": "<id>"}` body.
 
+    The CLI names the pool (or all pools) and shows the elapsed seconds while it waits, up to 65
+    seconds for one pool or 65 seconds per pool with a source outside `manual` mode for an
+    all-pools pass. If the refresh request times out but the gateway answers a short follow-up
+    request, the command exits `4` with `usage refresh may still be running`; any read still in
+    progress finishes, and `agent-router status` or a later refresh shows the recorded result.
+    A gateway that does not answer the follow-up either is `gateway unavailable` with exit code `5`.
+
     A pool whose last read (successful or not) is younger than 60 seconds is skipped with the
     reason `too_soon`; a pool in manual mode is never read and shows no button. A successful read
     is recorded the way a manual calibration is: the newest observation of a window wins.

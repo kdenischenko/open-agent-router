@@ -11,6 +11,7 @@ import shlex
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 from datetime import UTC, datetime, timedelta
 from importlib import metadata
@@ -30,7 +31,7 @@ from agent_router.backup import (
 )
 from agent_router.cli_common import _config, _export_moment, _gateway, _request
 from agent_router.cli_jobs import _job_failure, _job_request
-from agent_router.client import GatewayClient, GatewayError, GatewayUnavailable
+from agent_router.client import GatewayClient, GatewayError, GatewayReadTimeout, GatewayUnavailable
 from agent_router.clock import SystemClock, format_age, format_local
 from agent_router.config import Config, ConfigError, home_dir
 from agent_router.diagnostics import (
@@ -56,6 +57,8 @@ from agent_router.usage_reader import usage_drift_warnings
 
 app = typer.Typer(no_args_is_help=True)
 _OLLAMA_TIMEOUT_S = 5.0
+_USAGE_REFRESH_READ_TIMEOUT_S = 65.0
+_USAGE_REFRESH_PROGRESS_INTERVAL_S = 1.0
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
@@ -193,6 +196,12 @@ usage_app = typer.Typer(help="Read the usage sources of your plans")
 app.add_typer(usage_app, name="usage")
 
 
+def _usage_refresh_progress(target: str, started: float, stop: threading.Event) -> None:
+    while not stop.wait(_USAGE_REFRESH_PROGRESS_INTERVAL_S):
+        elapsed = max(0, int(time.monotonic() - started))
+        typer.echo(f"reading usage: {target} ({elapsed}s)", err=True)
+
+
 @usage_app.command("refresh")
 def usage_refresh(
     pool: str | None = typer.Argument(
@@ -201,7 +210,49 @@ def usage_refresh(
 ) -> None:
     """Read the usage sources now and record what they report."""
     body: dict[str, Any] = {} if pool is None else {"pool": pool}
-    result = _request(lambda: _gateway(admin=True).post("/api/v1/usage/refresh", body))
+    read_timeout = _USAGE_REFRESH_READ_TIMEOUT_S
+    if pool is None:
+        config = _config(home_dir())
+        eligible = sum(
+            pool.usage.source is not None and config.usage_mode(pool.id) != "manual"
+            for pool in config.pools
+        )
+        read_timeout *= max(1, eligible)
+    client = _gateway(admin=True)
+    target = pool or "all pools"
+    started = time.monotonic()
+    stop = threading.Event()
+    progress = threading.Thread(
+        target=_usage_refresh_progress,
+        args=(target, started, stop),
+        name="usage-refresh-progress",
+        daemon=True,
+    )
+    typer.echo(f"reading usage: {target} (0s)", err=True)
+    progress.start()
+
+    def read() -> dict:
+        try:
+            return client.post(
+                "/api/v1/usage/refresh",
+                body,
+                timeout=(5.0, read_timeout),
+            )
+        except GatewayReadTimeout as exc:
+            client.get("/api/v1/snapshot")
+            elapsed = max(0, int(time.monotonic() - started))
+            typer.echo(
+                f"usage refresh may still be running after {elapsed}s: {target}; "
+                "check agent-router status later",
+                err=True,
+            )
+            raise typer.Exit(4) from exc
+
+    try:
+        result = _request(read)
+    finally:
+        stop.set()
+        progress.join()
     for item in result.get("read", []):
         typer.echo(f"Read: {item['pool']} ({', '.join(item['windows'])})")
     for item in result.get("failed", []):

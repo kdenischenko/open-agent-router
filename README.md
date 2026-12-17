@@ -301,7 +301,7 @@ option.
 | `status` | Show pool usage, expected pace, lag, forecast at reset, period length and window resets in local time |
 | `advice` | Show matching routes for a tier (and `--mode read` or `write`) and why the others are excluded: the gateway's own choice, the one an automatic job gets; `--review-of JOB_ID` shows the choice for a review of that job |
 | `calibrate POOL WINDOW PERCENT` | Record the usage your subscription shows; `--resets-at` or `--resets-in 10d` sets the reset of a fixed window, a rolling window takes none (admin token) |
-| `usage refresh [POOL]` | Read the usage sources now and record what they report; without a pool every pool with a source outside `manual` mode is read, and a pool read within the last 60 s is skipped (admin token) |
+| `usage refresh [POOL]` | Read the usage sources now and record what they report; without a pool every pool with a source outside `manual` mode is read, and a pool read within the last 60 s is skipped; shows elapsed progress and waits up to 65 s per eligible pool, exiting `4` after a responsive follow-up if the read may still be running (admin token) |
 | `unblock POOL` | Remove a pool block set after a limit hit (admin token) |
 | `run [TEXT]` | Submit a job and wait up to 100 s; `--no-wait` prints the job id, `-` reads the prompt from stdin; without `--route` the gateway alone picks the route, `--route ROUTE` pins it (excluding pools or preferring routes is rejected with `routing_override`: pin a route instead), `--kind KIND` marks the job as `code`, `review`, `research` or `other`, `--work`, repeated `--skill` and `--scope` declare a shadow task profile without changing routing, `--review-of JOB` submits a review kept off the model and pool that wrote the code, `--request-id ID` makes a repeated submit return the existing job |
 | `wait JOB_ID` | Wait for a job and print its result; retries for up to 10 s while the gateway restarts |
@@ -345,7 +345,10 @@ Commands that call the gateway exit `5` when the gateway is unavailable or rejec
 token, `6` when the request is denied with HTTP 4xx (including a full queue), and `1` on
 other errors. For `run`, `wait` and `result`, once the job state is known: `0` —
 `completed`, `2` — `partial`, `3` — `failed`, `declined` or `cancelled`, `4` — the job is
-not finished yet. `run --no-wait` exits `0` after a successful submit. Local errors
+not finished yet. `run --no-wait` exits `0` after a successful submit. `usage refresh` exits `4`
+when its wait ends and a short follow-up shows that the gateway is responsive, but the read may
+still be running; any read still in progress continues and its recorded result is visible through
+`status` or a later refresh. Local errors
 (configuration, store, reading the prompt, a malformed `--resets-at`) exit `1`; `doctor --live`
 exits `1` unless every probe completes.
 
