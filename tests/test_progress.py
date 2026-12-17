@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -11,7 +12,8 @@ from mcp import Client
 from typer.testing import CliRunner
 
 from agent_router import cli, cli_common, mcp_server
-from agent_router.progress import read_tail
+from agent_router.liveness import Liveness
+from agent_router.progress import AttemptLive, read_tail
 
 PROGRESS = {
     "job": "j_1",
@@ -52,6 +54,32 @@ def test_read_tail_drops_a_split_character_at_the_start(tmp_path: Path) -> None:
 
 def test_read_tail_of_a_missing_file_is_empty(tmp_path: Path) -> None:
     assert read_tail(tmp_path / "missing.log", max_bytes=64) == ""
+
+
+def test_attempt_progress_separates_launch_idle_clock_from_hard_cap(tmp_path: Path) -> None:
+    started_at = datetime(2026, 12, 16, tzinfo=UTC)
+    live = AttemptLive(
+        job_id="j_1",
+        n=1,
+        route="a/main",
+        started_at=started_at,
+        started_mono=10,
+        cwd=tmp_path,
+        log_dir=tmp_path,
+        timeout_s=100,
+        idle_timeout_s=20,
+    )
+
+    before_launch = live.attempt_json(started_at, mono=20)
+
+    assert before_launch["idle_left_s"] == 20
+    assert before_launch["cap_left_s"] == 90
+
+    live.liveness = Liveness(10, 100, 20, launched=15)
+    after_launch = live.attempt_json(started_at, mono=20)
+
+    assert after_launch["idle_left_s"] == 15
+    assert after_launch["cap_left_s"] == 90
 
 
 # --- CLI -------------------------------------------------------------------------------

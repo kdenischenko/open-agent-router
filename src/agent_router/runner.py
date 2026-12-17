@@ -30,7 +30,7 @@ from agent_router.winjob import (
 SHIM_SUFFIXES = (".cmd", ".bat")
 _SHIM_SAFE = frozenset(" ._:/\\=@+-")
 _TRUNCATED_MARK = b"\n[agent-router: output truncated]\n"
-# Two queries in on_start (image and creation time), tree termination, waits,
+# Two queries at launch (image and creation time), tree termination, waits,
 # two rounds of reader joins, and one stdin join.
 STOP_BUDGET_S = 50.0
 PROC_START_TOLERANCE_S = 1.0
@@ -336,6 +336,7 @@ class Runner(Protocol):
         idle_timeout_s: float | None = None,
         quiet_while_working: bool = False,
         on_liveness: Callable[[Liveness], None] | None = None,
+        on_spawn: Callable[[int, str], None] | None = None,
     ) -> ProcessResult: ...
 
 
@@ -517,6 +518,7 @@ class LocalRunner:
         idle_timeout_s: float | None = None,
         quiet_while_working: bool = False,
         on_liveness: Callable[[Liveness], None] | None = None,
+        on_spawn: Callable[[int, str], None] | None = None,
     ) -> ProcessResult:
         check_shim_args(inv.argv)
         log_dir = Path(log_dir)
@@ -582,15 +584,23 @@ class LocalRunner:
             if job is not None and not job.assign(proc.pid):
                 job.close()  # the tree stays outside the job: the taskkill fallback applies
                 job = None
+            if on_spawn is not None:
+                containment = "posix_group"
+                if sys.platform == "win32":
+                    containment = "windows_job" if job is not None else "uncontained"
+                on_spawn(proc.pid, containment)
             if suspended:
                 resume_process(proc.pid)
-            if on_start is not None:
-                on_start(proc.pid)
+            launched = time.monotonic()
             assert proc.stdout is not None and proc.stderr is not None
-            liveness = Liveness(started, max(0.0, float(timeout_s)), idle_timeout_s)
+            liveness = Liveness(
+                started, max(0.0, float(timeout_s)), idle_timeout_s, launched=launched
+            )
             if on_liveness is not None:
                 # the dispatcher watches the attempt's signs of life while it runs
                 on_liveness(liveness)
+            if on_start is not None:
+                on_start(proc.pid)
 
             def on_activity() -> None:
                 liveness.touch(time.monotonic())

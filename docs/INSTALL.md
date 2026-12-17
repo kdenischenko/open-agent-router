@@ -508,6 +508,13 @@ Open the file whose path was printed by `init`. At minimum, configure the follow
       the limits page;
     - `POST /api/v1/usage/refresh` with the admin token and an optional `{"pool": "<id>"}` body.
 
+    The CLI names the pool (or all pools) and shows the elapsed seconds while it waits, up to 65
+    seconds for one pool or 65 seconds per pool with a source outside `manual` mode for an
+    all-pools pass. If the refresh request times out but the gateway answers a short follow-up
+    request, the command exits `4` with `usage refresh may still be running`; any read still in
+    progress finishes, and `agent-router status` or a later refresh shows the recorded result.
+    A gateway that does not answer the follow-up either is `gateway unavailable` with exit code `5`.
+
     A pool whose last read (successful or not) is younger than 60 seconds is skipped with the
     reason `too_soon`; a pool in manual mode is never read and shows no button. A successful read
     is recorded the way a manual calibration is: the newest observation of a window wins.
@@ -844,8 +851,12 @@ agent-router wait <job-id>
 ```
 
 `advice` shows which routes are suitable and why the others are excluded: the gateway's own
-choice, the one a job without `--route` gets. To run elsewhere, pin `--route`; excluding
-pools or preferring routes is rejected with `routing_override`. `run --no-wait` prints the
+choice, the one a job without `--route` gets. The pool lines above the routes show each
+window's used share, elapsed share, gap to pace and reset time. Check these lines before
+pinning `--route`, before starting a batch and again during a long batch.
+
+To run elsewhere, pin `--route`; excluding pools or preferring routes is rejected with
+`routing_override`. `run --no-wait` prints the
 job id. The template routes have `confirm = true`, so the job waits until you
 approve it with `agent-router approve` or on the dashboard; a route with `confirm = false`
 starts at once. Without `--no-wait`, `run` waits up to 100 seconds and prints

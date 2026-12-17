@@ -102,6 +102,22 @@ def test_minimal_config_still_loads(home: Path) -> None:
     }
 
 
+@pytest.mark.parametrize("section", ["pools", "routes"])
+@pytest.mark.parametrize(
+    ("value", "error"),
+    [
+        ("0", "must be at least 1"),
+        ("-1", "must be at least 1"),
+        ("1.5", "expected an integer"),
+        ("true", "expected an integer"),
+    ],
+)
+def test_max_parallel_requires_a_positive_integer(home: Path, section, value, error) -> None:
+    header = f"[[{section}]]\n"
+    text = minimal_config_text().replace(header, f"{header}max_parallel = {value}\n", 1)
+    assert f"{section}[0].max_parallel: {error}" in config_error(home, text)
+
+
 def test_old_constructors_still_work() -> None:
     route = Route(
         id="r",
