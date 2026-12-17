@@ -100,6 +100,31 @@ route, elapsed time, the last sign of life and the end of the attempt log — an
 keeps printing new lines until the job ends. The data comes from
 `GET /api/v1/jobs/{id}/progress`.
 
+### Undo a write job
+
+Every completed or partial write job saves a binary-safe patch for each attempt, including
+tracked and untracked files. Capture uses a temporary index and stores new Git objects in the
+job directory; it does not change your index, `HEAD` or refs. A patch is limited to **20 MiB per
+attempt**. If capture fails or the patch is larger, the job keeps its original outcome and the
+attempt records `patch_unavailable` as `capture_failed` or `patch_too_large`. Changed submodule
+gitlinks are not revertible and record `capture_failed`.
+
+```bash
+agent-router revert <job-id> --dry-run
+agent-router revert <job-id>
+```
+
+The dry run prints the intended paths without changing file bytes. The real command reverts
+attempts newest-first and runs Git's reverse-apply check before writing. It refuses if a changed
+file was subsequently edited, deleted or renamed, or if `HEAD` moved after the attempt. An attempt
+that itself moved `HEAD` cannot be reverted: the command never resets `HEAD`, checks out commits
+or updates your index. The command reads the SQLite store directly and is unavailable for plugin
+storage backends.
+
+Patches contain the full before-and-after file content, which can include secrets and other
+sensitive data, under the gateway home's `jobs` directory. The existing `agent-router purge`
+lifecycle removes them together with the job's prompts, results and logs.
+
 ![Terminal: a job on the opencode-cli/glm-5.3 route is submitted with run --no-wait, approved, awaited and rated; status then shows automatic Claude Code, ChatGPT Plus and OpenCode Go usage figures and manual Kimi Code figures](https://raw.githubusercontent.com/kdenischenko/open-agent-router/main/docs/assets/cycle.svg)
 
 Every route in the `init` template has `confirm = true`, so a job waits until you approve it
@@ -309,10 +334,11 @@ option.
 | `rate JOB_ID good\|bad\|partial` | Rate a finished job; the last rating wins, a `--note` is stored as hash and length only |
 | `jobs` | List jobs with status, route, tier and creation time, optionally by `--status` |
 | `cancel JOB_ID` | Cancel a queued or running job |
+| `revert JOB_ID` | Reverse a completed or partial write job after checking its saved after-state; `--dry-run` only prints intended paths; patches are capped at 20 MiB per attempt and later edits or `HEAD` movement are refused; requires SQLite storage |
 | `approve JOB_ID` / `deny JOB_ID` | Approve or deny a job that awaits confirmation (admin token) |
 | `doctor` | Check config, store, harnesses and gateway; prints runtime health from recorded data (a classifier whose votes fail) with the time it began failing and a hint; warns when a route's `counter` spend is invisible: the pool counter cannot see its harness, or the pool has no counter; `--live` runs one read job per harness on routes without `confirm` |
 | `export --since DATE` | Export jobs, attempts, ratings, classifier votes and usage as JSON Lines or CSV; texts are replaced by hash and length, CSV cells that a spreadsheet would read as a formula get a leading `'` |
-| `purge` | Delete terminal jobs and old usage history under `storage.retention_days`, with job prompts, results and attempt logs; spend records are kept; `--dry-run` only reports the counts |
+| `purge` | Delete terminal jobs and old usage history under `storage.retention_days`, with job prompts, results, attempt logs and revert patches; spend records are kept; `--dry-run` only reports the counts |
 | `backup [PATH]` | Copy the gateway database consistently while it is being written; without a path writes `<home>/backups/agent-router-<UTC timestamp>.sqlite`, `--keep N` keeps the newest N timestamp-named backups in the target directory |
 | `classifier report` | Show classifier votes, errors and accuracy against ratings; `--json` adds the tier matrix and latency |
 | `classifier eval --models ID,...` | Replay past prompts through offline classifier models |

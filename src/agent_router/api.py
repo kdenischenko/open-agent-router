@@ -533,6 +533,7 @@ def job_json(
                 "tokens_in": a.tokens_in,
                 "tokens_out": a.tokens_out,
                 "cost_usd": a.cost_usd,
+                "patch_unavailable": a.patch_unavailable,
             }
             for a in attempts
         ],

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import typer
@@ -1154,3 +1155,97 @@ def test_run_rejects_an_unknown_kind_locally(runner: CliRunner, gateway: FakeGat
     assert result.exit_code == 1
     assert "bogus" in result.output
     assert gateway.calls == []
+
+
+class RevertJobs:
+    def __init__(self, job, attempts) -> None:
+        self.job = job
+        self.rows = attempts
+
+    def get(self, job_id):
+        return self.job if job_id == self.job.id else None
+
+    def attempts(self, job_id):
+        return self.rows if job_id == self.job.id else []
+
+
+class RevertStore:
+    def close(self) -> None:
+        pass
+
+
+def _revert_client(monkeypatch, job, attempts) -> None:
+    monkeypatch.setattr(cli_jobs, "open_store", lambda *args: RevertStore())
+    monkeypatch.setattr(cli_jobs, "open_jobstore", lambda *args: RevertJobs(job, attempts))
+
+
+def _revert_job(repo: Path, status: str = "completed"):
+    return SimpleNamespace(
+        id="j_revert",
+        status=status,
+        repo_root=repo,
+        request=SimpleNamespace(mode="write", cwd=repo),
+    )
+
+
+@requires_git
+def test_revert_dry_run_then_apply(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, config, home: Path
+) -> None:
+    from agent_router import worktree
+    from helpers import git, make_git_repo
+
+    repo = make_git_repo(tmp_path / "repo")
+    original = (repo / "README.md").read_bytes()
+    artifacts = home / "jobs" / "j_revert" / "attempt-1"
+    worktree.capture_before(repo, artifacts)
+    (repo / "README.md").write_bytes(b"attempt\r\n")
+    (repo / "new.bin").write_bytes(b"\x00\xff\x00")
+    assert worktree.capture_after(repo, artifacts) is None
+    attempt = SimpleNamespace(n=1, patch_unavailable=None)
+    _revert_client(monkeypatch, _revert_job(repo), [attempt])
+
+    dry = runner.invoke(cli.app, ["revert", "j_revert", "--dry-run"])
+
+    assert dry.exit_code == 0, dry.output
+    assert "would revert attempt 1" in dry.stdout
+    assert "README.md" in dry.stdout and "new.bin" in dry.stdout
+    assert (repo / "README.md").read_bytes() == b"attempt\r\n"
+    assert (repo / "new.bin").read_bytes() == b"\x00\xff\x00"
+
+    done = runner.invoke(cli.app, ["revert", "j_revert"])
+
+    assert done.exit_code == 0, done.output
+    assert "reverted attempt 1" in done.stdout
+    assert (repo / "README.md").read_bytes() == original
+    assert not (repo / "new.bin").exists()
+    assert git(repo, "rev-parse", "HEAD").strip()
+
+
+@requires_git
+def test_revert_reports_later_edit_and_unavailable_patch(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, config, home: Path
+) -> None:
+    from agent_router import worktree
+    from helpers import make_git_repo
+
+    repo = make_git_repo(tmp_path / "repo")
+    artifacts = home / "jobs" / "j_revert" / "attempt-1"
+    worktree.capture_before(repo, artifacts)
+    (repo / "README.md").write_bytes(b"attempt\n")
+    assert worktree.capture_after(repo, artifacts) is None
+    (repo / "README.md").write_bytes(b"later edit\n")
+    attempt = SimpleNamespace(n=1, patch_unavailable=None)
+    _revert_client(monkeypatch, _revert_job(repo, "partial"), [attempt])
+
+    refused = runner.invoke(cli.app, ["revert", "j_revert"])
+
+    assert refused.exit_code == 1
+    assert "working tree changed after the attempt" in refused.stderr
+    assert (repo / "README.md").read_bytes() == b"later edit\n"
+
+    attempt.patch_unavailable = "patch_too_large"
+    unavailable = runner.invoke(cli.app, ["revert", "j_revert"])
+
+    assert unavailable.exit_code == 1
+    assert "patch_too_large" in unavailable.stderr
