@@ -564,6 +564,8 @@ def job_json(
                 "timeout_kind": a.result.timeout_kind
                 if a.outcome == "timeout" and a.result is not None
                 else None,
+                "observed_model": a.observed_model,
+                "model_evidence": a.model_evidence,
             }
             for a in attempts
         ],
@@ -588,6 +590,7 @@ def job_json(
         "finished_at": _iso(job.finished_at),
         "rating": None if rating is None else rating_json(rating),
         "cancel_requested": job.cancel_requested,
+        "same_model": job.same_model,
         "task_profile": None if task_profile is None else profile_json(task_profile),
     }
 

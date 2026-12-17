@@ -24,7 +24,7 @@ import pytest
 
 from agent_router import dispatcher as dispatcher_module
 from agent_router import worktree
-from agent_router.adapters import RunOutcome
+from agent_router.adapters import ModelObservation, RunOutcome
 from agent_router.auth import Tokens
 from agent_router.clock import format_local
 from agent_router.config import ClassifierModel, ClassifierSettings
@@ -4355,6 +4355,89 @@ def test_review_of_survives_restart(make_rig) -> None:
 
     done = rig.job(review)
     assert (done.status, done.route) == ("completed", "c/other")
+
+
+class ObservingAdapter(ScriptAdapter):
+    def observe_model(self, stdout: str, model: str) -> ModelObservation:
+        for line in stdout.splitlines():
+            if line.startswith("reported:"):
+                return ModelObservation(line.removeprefix("reported:"), "reported")
+            if line.startswith("argument:"):
+                return ModelObservation(line.removeprefix("argument:"), "argument")
+        return ModelObservation()
+
+
+def review_with_observations(
+    rig: Rig, author_output: str, review_output: str, review_route: str | None = None
+) -> tuple[Job, Job]:
+    rig.dispatcher.harnesses["fake"] = HarnessSpec("fake", ObservingAdapter(), ("fake",), "journal")
+    rig.runner.add(Step(author_output))
+    author = reviewed(rig)
+    rig.runner.add(Step(review_output))
+    review = rig.submit(rig.plain(), kind="review", review_of=author.id, route=review_route)
+    rig.tick(2)
+    return author, review
+
+
+@requires_git
+def test_review_flags_the_same_normalized_reported_model_without_retrying(make_rig) -> None:
+    rig = make_rig(routes=REVIEW_ROUTES)
+
+    author, review = review_with_observations(
+        rig,
+        "ok:authored\nreported:Model-One",
+        "ok:reviewed\nreported:  model-one  ",
+    )
+
+    done = rig.job(review)
+    assert done.status == "completed" and done.same_model is True
+    assert done.excluded_routes == frozenset()
+    assert len(rig.attempts(author)) == 1 and len(rig.attempts(review)) == 1
+    assert len(rig.runner.calls) == 2
+    assert {job.id for job in rig.jobs.list(limit=10)} == {author.id, review.id}
+    attempt = rig.attempts(review)[0]
+    assert (attempt.observed_model, attempt.model_evidence) == ("  model-one  ", "reported")
+    rig.restart()
+    assert rig.job(review).same_model is True
+
+
+@requires_git
+@pytest.mark.parametrize(
+    ("author_output", "review_output"),
+    [
+        ("ok:authored\nargument:model-x", "ok:reviewed\nreported:model-x"),
+        ("ok:authored\nreported:model-x", "ok:reviewed\nargument:model-x"),
+        ("ok:authored\nreported:model-x", "ok:reviewed"),
+        ("ok:authored", "ok:reviewed\nreported:model-x"),
+        ("ok:authored\nreported:model-x", "ok:reviewed\nreported:model-y"),
+    ],
+)
+def test_review_does_not_flag_without_equal_reported_models(
+    make_rig, author_output: str, review_output: str
+) -> None:
+    rig = make_rig(routes=REVIEW_ROUTES)
+
+    _, review = review_with_observations(rig, author_output, review_output)
+
+    done = rig.job(review)
+    assert done.status == "completed" and done.same_model is False
+    assert len(rig.runner.calls) == 2
+
+
+@requires_git
+def test_review_does_not_compare_names_through_a_shared_model_group(make_rig) -> None:
+    rig = make_rig(routes=REVIEW_ROUTES)
+
+    author, review = review_with_observations(
+        rig,
+        "ok:authored\nreported:author-model",
+        "ok:reviewed\nreported:reviewer-model",
+        review_route="b/twin",
+    )
+
+    assert rig.job(author).route == "a/main" and rig.job(review).route == "b/twin"
+    assert rig.config.routes[0].model_group == rig.config.routes[1].model_group == "mk-author"
+    assert rig.job(review).same_model is False
 
 
 @requires_git

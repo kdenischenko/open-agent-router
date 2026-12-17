@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from agent_router import worktree
-from agent_router.adapters import with_preamble
+from agent_router.adapters import ModelObservation, with_preamble
 from agent_router.classifier import resolve_tier
 from agent_router.clock import Clock, format_local
 from agent_router.config import Config, Route
@@ -1231,6 +1231,14 @@ class Dispatcher(RecoveryMixin):
         )
         stdout = _read(done.stdout_path)
         stderr = _read(done.stderr_path)
+        observe_model = getattr(adapter, "observe_model", None)
+        observed = (
+            observe_model(stdout, route.model or "")
+            if observe_model is not None
+            else ModelObservation()
+        )
+        attempt.observed_model = observed.observed_model
+        attempt.model_evidence = observed.model_evidence
         tail = _tail(stdout, stderr)
         tokens: _Tokens = (None, None, None)
         if done.cancelled:
@@ -1379,6 +1387,7 @@ class Dispatcher(RecoveryMixin):
         shutdown: bool,
         recovering: bool = False,
     ) -> None:
+        job.same_model = self._same_reported_model(job)
         write = job.request.mode == "write"
         if result.changed is not None:  # changes from all attempts, not just the last one
             job.changed_files = tuple(sorted({*(job.changed_files or ()), *result.changed}))
@@ -1546,6 +1555,21 @@ class Dispatcher(RecoveryMixin):
         finally:
             if temp is not None:
                 temp.unlink(missing_ok=True)
+
+    def _same_reported_model(self, job: Job) -> bool:
+        if job.request.review_of is None:
+            return False
+        reviewed = self.jobs.get(job.request.review_of)
+        attempts = self.jobs.attempts(job.id)
+        reviewed_attempts = [] if reviewed is None else self.jobs.attempts(reviewed.id)
+        if not attempts or not reviewed_attempts:
+            return False
+        current, author = attempts[-1], reviewed_attempts[-1]
+        if current.model_evidence != "reported" or author.model_evidence != "reported":
+            return False
+        if not current.observed_model or not author.observed_model:
+            return False
+        return current.observed_model.strip().casefold() == author.observed_model.strip().casefold()
 
     def _content_rejected(self, job: Job, result: AttemptResult) -> None:
         """The provider refused the prompt on content grounds; not a route or executor failure.

@@ -8,7 +8,12 @@ from pathlib import Path
 
 import pytest
 
-from agent_router.adapters.base import EMPTY_OUTPUT, MAX_ARG_CHARS, with_preamble
+from agent_router.adapters.base import (
+    EMPTY_OUTPUT,
+    MAX_ARG_CHARS,
+    ModelObservation,
+    with_preamble,
+)
 from agent_router.registry import HARNESS_GROUP, load_harness
 from agent_router.runner import ResolvedExecutable, check_shim_args
 from helpers import requires_git
@@ -120,6 +125,16 @@ def test_parse_ok_fixture() -> None:
     assert (outcome.tokens_in, outcome.tokens_out) == (28898, 162)
     assert outcome.cost_usd is None  # opencode-go reports totalCost 0 — cost is unknown
     assert outcome.session_id == "conv_0001"
+
+
+def test_observe_model_reads_provider_and_id_from_run_result() -> None:
+    observed = adapter().observe_model(sample("cline_ok.jsonl"), MODEL)
+
+    assert observed == ModelObservation("opencode-go/glm-5.3-flash", "reported")
+
+
+def test_observe_model_without_run_result_falls_back_to_the_argument() -> None:
+    assert adapter().observe_model("", MODEL) == ModelObservation(MODEL, "argument")
 
 
 def test_parse_positive_cost_is_kept() -> None:

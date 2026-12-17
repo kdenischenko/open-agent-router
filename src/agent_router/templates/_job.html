@@ -9,6 +9,9 @@
     <li>Tier: {{ job.tier or '—' }}</li>
     <li>Directory: {{ job.request.cwd }}</li>
     <li>Reason: {{ job.reason or '—' }}</li>
+    {% if job.same_model %}
+    <li>Review model: same as the reviewed job</li>
+    {% endif %}
   </ul>
   {% if job.error_code or job.error_message %}
   <p class="flash flash--danger" role="alert"><span class="flash__prefix">Error:</span> {% if job.error_code %}<code>{{ job.error_code }}</code>{% if job.error_message %}: {% endif %}{% endif %}{{ job.error_message or '' }}</p>
@@ -113,6 +116,8 @@
         <dd>{{ attempt.duration_s|age }}</dd>
         <dt>Tokens</dt>
         <dd>{% if attempt.tokens_in is none and attempt.tokens_out is none %}—{% else %}{{ attempt.tokens_in if attempt.tokens_in is not none else '—' }} / {{ attempt.tokens_out if attempt.tokens_out is not none else '—' }}{% endif %}</dd>
+        <dt>Observed model</dt>
+        <dd>{{ attempt.observed_model or '—' }} ({{ attempt.model_evidence }})</dd>
         <dt>Cost</dt>
         <dd>{{ '$%.4f' % attempt.cost_usd if attempt.cost_usd is not none else '—' }}</dd>
       </dl>

@@ -135,6 +135,26 @@ the next route, a pinned one fails. A report printed before the harness hangs is
 the attempt times out, while the attempt remains a `timeout`. The policy and `advice` show
 `harness unavailable: model unavailable, retry after <local time>` until the cooldown ends.
 
+Model observation: every built-in adapter implements `observe_model(stdout, model)`, and the
+attempt stores the result as `observed_model` and `model_evidence`. The evidence levels are:
+`reported` when harness output names the model that produced the run, `argument` when only the
+model passed on the command line is known, and `unknown` when neither is available. Claude reads
+`assistant` events' `message.model`; Cline reads `provider` and `id` from the `run_result` event's
+`model`; ZCode reads `turn.started` through its `run_selection` parser, including the reasoning
+level. Kimi, Codex and OpenCode report `argument`; Claude and Cline fall back to `argument` when
+their reported-model event is absent. ZCode has no model CLI argument and reports `unknown`
+without `turn.started`, as does an adapter without the optional hook. The fields survive job-store
+reloads, appear in each attempt of a job result and verbose MCP result, and are shown on the job
+page's attempt timeline.
+
+For a review with `review_of`, the job's `same_model` flag is true only when the latest attempts
+of the review and reviewed job both have `reported` evidence and non-empty model identifiers that
+are equal after trimming surrounding whitespace and applying Unicode case folding. `argument` and
+`unknown` never produce the flag. Different names are different models even when their routes
+share a `model_key`; aliases and model groups are not compared. The flag is persisted with the
+review and returned in its job result. It is informational: it does not change the review status,
+route exclusions or retry queue, and it does not submit another job.
+
 Limit detection is adapter-side (error patterns and reset times parsed from CLI output). The
 dispatcher blocks the pool until the reported reset time, or by exponential backoff
 (`tasks.limit_backoff_s` doubling per consecutive limit hit, capped at
@@ -616,12 +636,13 @@ One SQLite database (`agent-router.sqlite` in the gateway home; WAL, schema vers
 `user_version`, pluggable through the `agent_router.storage` entry point). Tables: `observations`,
 `counter_samples`, `jobs` (JSON blob per job, including the request with its prompt; `prompt_sha256`
 and `prompt_chars` let exports omit the text), `attempts` (one row per attempt with result, git
-snapshots, log tail, spend source, decision snapshot), `pool_blocks`, `spend`, `ratings` (note kept
+snapshots, log tail, spend source, decision snapshot, observed model and model evidence),
+`pool_blocks`, `spend`, `ratings` (note kept
 as hash + length only), `classifier_votes`, `task_profiles` (shadow work, skills, scope, source,
 taxonomy and extractor versions, brief status/hash, extractor error and latency), and `settings`
 (atomic flags, panel epoch, export salt). Schema version 13 added `task_profiles` and
-`optimizer_decisions`; version 14 adds `attempts.containment`. Purge removes both tables' rows
-with their jobs.
+`optimizer_decisions`; version 14 adds `attempts.containment`; version 15 adds the attempt's
+observed model and model evidence. Purge removes both tables' rows with their jobs.
 The `jobs` table also carries the idempotency key of a submit in the columns `request_caller` and
 `request_id`, with a UNIQUE index on the pair: a second job with the same key cannot be inserted,
 and a NULL `request_id` never collides because SQLite treats NULLs as distinct. The key lives as

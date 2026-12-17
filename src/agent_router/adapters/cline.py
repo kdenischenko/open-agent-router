@@ -8,6 +8,7 @@ from typing import Any
 from agent_router.adapters.base import (
     EMPTY_OUTPUT,
     MAX_ARG_CHARS,
+    ModelObservation,
     RunOutcome,
     as_int,
     executable,
@@ -119,6 +120,19 @@ class ClineAdapter:
             else None,
             session_id=session_id,
         )
+
+    def observe_model(self, stdout: str, model: str) -> ModelObservation:
+        events, _ = json_lines(stdout)
+        for event in reversed(events):
+            if event.get("type") != "run_result":
+                continue
+            reported = event.get("model")
+            reported = reported if isinstance(reported, dict) else {}
+            provider = reported.get("provider")
+            model_id = reported.get("id")
+            if isinstance(provider, str) and isinstance(model_id, str):
+                return ModelObservation.reported(f"{provider}/{model_id}")
+        return ModelObservation.argument(model)
 
     def is_final_line(self, line: str) -> bool:
         events, _ = json_lines(line)

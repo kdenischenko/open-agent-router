@@ -8,6 +8,7 @@ from pathlib import Path
 
 from agent_router.adapters.base import (
     MAX_ARG_CHARS,
+    ModelObservation,
     RunOutcome,
     executable,
     json_lines,
@@ -139,6 +140,9 @@ class KimiAdapter:
                 except OSError:
                     continue
         return (tokens_in, tokens_out) if found else None
+
+    def observe_model(self, stdout: str, model: str) -> ModelObservation:
+        return ModelObservation.argument(model)
 
     def is_final_line(self, line: str) -> bool:
         if _RESUME_HINT not in line:

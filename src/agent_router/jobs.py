@@ -97,6 +97,7 @@ class Job:
     classifier_tier: Tier | None = None
     classifier_confidence: float | None = None
     runner: str = "local"
+    same_model: bool = False  # review and reviewed attempts reported the same normalized model
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     finished_at: datetime | None = None
     prompt_sha256: str | None = None  # hex sha256 of the UTF-8 prompt; same prompt, same hash
@@ -181,6 +182,8 @@ class Attempt:
     decision: dict | None = None  # snapshot of the route decision; None — an old row
     cost_estimated: bool = False  # cost_usd estimated from price_file, not reported by the harness
     containment: str | None = None  # for a POSIX group, the recorded PID is also its group ID
+    observed_model: str | None = None
+    model_evidence: Literal["reported", "argument", "unknown"] = "unknown"
 
 
 Outcome = Literal["ok", "limit", "error", "timeout", "cancelled", "gateway_restarted"]

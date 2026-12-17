@@ -4,7 +4,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from agent_router.adapters.base import RunOutcome, as_int, executable, json_lines, settle
+from agent_router.adapters.base import (
+    ModelObservation,
+    RunOutcome,
+    as_int,
+    executable,
+    json_lines,
+    settle,
+)
 from agent_router.config import Mode
 from agent_router.registry import HarnessSpec
 from agent_router.runner import Invocation, ResolvedExecutable
@@ -99,6 +106,9 @@ class CodexAdapter:
             tokens_out=tokens_out,
             session_id=session_id,
         )
+
+    def observe_model(self, stdout: str, model: str) -> ModelObservation:
+        return ModelObservation.argument(model)
 
     def is_final_line(self, line: str) -> bool:
         events, _ = json_lines(line)
