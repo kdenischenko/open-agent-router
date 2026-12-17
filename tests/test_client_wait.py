@@ -44,6 +44,13 @@ def test_wait_read_timeout_is_capped() -> None:
     assert seen[0].extensions["timeout"]["read"] <= 130
 
 
+def test_wait_many_post_extends_read_timeout_beyond_wait() -> None:
+    client, seen = capture()
+    client.post("/api/v1/jobs/wait", {"job_ids": ["j-1"], "timeout": 100})
+    assert seen[0].extensions["timeout"]["read"] > 100
+    assert seen[0].extensions["timeout"]["connect"] == 5
+
+
 def test_plain_get_keeps_short_timeout_and_drops_none() -> None:
     client, seen = capture()
     client.get("/api/v1/jobs", status=None)

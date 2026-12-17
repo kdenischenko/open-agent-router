@@ -489,7 +489,7 @@ class Gateway:
 
 
 class AsyncWaiters:
-    """Bus-to-asyncio bridge for waiting on a job (GET /api/v1/jobs/{id}/wait).
+    """Bus-to-asyncio bridge for job waits.
 
     Only the event loop thread touches the wait registry: notify from the bus thread
     merely schedules the wakeup via call_soon_threadsafe, so no lock is needed.
@@ -520,15 +520,25 @@ class AsyncWaiters:
     @contextlib.contextmanager
     def watch(self, job_id: str) -> Iterator[asyncio.Event]:
         """Registers the wait before the job is read; unregisters on exit, incl. on cancel."""
+        with self.watch_many((job_id,)) as changed:
+            yield changed
+
+    @contextlib.contextmanager
+    def watch_many(self, job_ids: Sequence[str]) -> Iterator[asyncio.Event]:
+        """One shared event wakes a multi-job wait without creating a task per job."""
         changed = asyncio.Event()
-        group = self._waiting.setdefault(job_id, set())
-        group.add(changed)
+        groups = []
+        for job_id in dict.fromkeys(job_ids):
+            group = self._waiting.setdefault(job_id, set())
+            group.add(changed)
+            groups.append((job_id, group))
         try:
             yield changed
         finally:
-            group.discard(changed)
-            if not group and self._waiting.get(job_id) is group:
-                del self._waiting[job_id]
+            for job_id, group in groups:
+                group.discard(changed)
+                if not group and self._waiting.get(job_id) is group:
+                    del self._waiting[job_id]
 
     def watching(self) -> int:
         return sum(len(group) for group in self._waiting.values())

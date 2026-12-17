@@ -207,5 +207,11 @@ class GatewayClient:
         *,
         timeout: tuple[float, float] | None = None,
     ) -> dict:
+        if timeout is None and path.endswith("/wait"):
+            wait_s = (body or {}).get("timeout")
+            if isinstance(wait_s, int | float) and math.isfinite(wait_s):
+                # long wait: the default read timeout (5 s) will not be enough
+                read = min(max(float(wait_s), 0.0), WAIT_CAP_S) + WAIT_READ_MARGIN_S
+                timeout = (self.timeout, read)
         extra = {} if timeout is None else {"timeout": timeout}
         return self._request("POST", path, json={} if body is None else body, **extra)

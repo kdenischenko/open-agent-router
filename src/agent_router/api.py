@@ -73,6 +73,9 @@ from agent_router.usage_reader import UnknownPoolError, UsageReader
 STOP_WAIT_S = 2.0
 WAIT_MAX_S = 110.0  # max time to wait for a job in a single request
 WAIT_SAFETY_S = 1.0  # safety interval for re-reading the job in wait
+WAIT_MANY_MAX = 50
+WAIT_MANY_CHANGED_FILES_MAX = 20
+WAIT_MANY_TEXT_BYTES_MAX = 8 * 1024
 JOBS_LIST_MAX = 200
 
 
@@ -443,6 +446,18 @@ class RatingBody(BaseModel):
     note: StrictStr | None = None
 
 
+class WaitManyBody(BaseModel):
+    """POST /api/v1/jobs/wait body: one any-completion wait and optional state deltas."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    job_ids: list[Annotated[StrictStr, Field(min_length=1)]] = Field(
+        min_length=1, max_length=WAIT_MANY_MAX
+    )
+    timeout: float = WAIT_MAX_S
+    known: dict[StrictStr, StrictStr] = Field(default_factory=dict)
+
+
 def _iso(moment: datetime | None) -> str | None:
     return None if moment is None else to_utc(moment).isoformat()
 
@@ -649,6 +664,42 @@ def _settled(job: Job, now: datetime) -> bool:
     )
 
 
+def _wait_many_job_json(job: Job) -> dict[str, Any]:
+    text = job.text if job.request.result_path is None else None
+    text_truncated = False
+    if text is not None:
+        encoded = text.encode("utf-8")
+        if len(encoded) > WAIT_MANY_TEXT_BYTES_MAX:
+            text = encoded[:WAIT_MANY_TEXT_BYTES_MAX].decode("utf-8", errors="ignore")
+            text_truncated = True
+    changed_files = job.changed_files
+    total = None if changed_files is None else len(changed_files)
+    return {
+        "id": job.id,
+        "status": job.status,
+        "route": job.route,
+        "text": text,
+        **(
+            {
+                "result_path": job.request.result_path,
+                "result_size": job.result_size,
+                "result_head": job.result_head,
+            }
+            if job.request.result_path is not None
+            else {}
+        ),
+        "text_truncated": text_truncated,
+        "changed_files": None
+        if changed_files is None
+        else list(changed_files[:WAIT_MANY_CHANGED_FILES_MAX]),
+        "changed_files_total": total,
+        "changed_files_truncated": total is not None and total > WAIT_MANY_CHANGED_FILES_MAX,
+        "error": None
+        if job.error_code is None
+        else {"code": job.error_code, "message": job.error_message or ""},
+    }
+
+
 class Background:
     """App background threads: each gets a stop event and is joined for at most 2 s."""
 
@@ -833,6 +884,60 @@ def api_router(gateway: Gateway) -> APIRouter:
                 for job in found
             ]
         }
+
+    @router.post("/jobs/wait")
+    async def wait_many(
+        body: WaitManyBody, request: Request, role: Role = client
+    ) -> dict[str, Any]:
+        """Waits for any newly settled job and returns only states the caller has not seen."""
+        dispatcher = tasks()
+        job_ids = body.job_ids
+        if len(set(job_ids)) != len(job_ids):
+            duplicate = next(job_id for job_id in job_ids if job_ids.count(job_id) > 1)
+            raise ApiError(422, "bad_request", f"duplicate job id: {duplicate}")
+        unknown_known = next((job_id for job_id in body.known if job_id not in job_ids), None)
+        if unknown_known is not None:
+            raise ApiError(422, "bad_request", f"known job id not requested: {unknown_known}")
+        for status in body.known.values():
+            if status not in STATUSES:
+                raise ApiError(422, "bad_request", f"unknown status: {status}")
+        if not body.timeout >= 0:  # also rejects NaN
+            raise ApiError(422, "bad_request", "timeout must be non-negative")
+
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + min(body.timeout, WAIT_MAX_S)
+
+        def read_jobs() -> list[Job]:
+            jobs = []
+            for job_id in job_ids:
+                job = dispatcher.jobs.get(job_id)
+                if job is None:
+                    raise not_found(job_id)
+                jobs.append(job)
+            return jobs
+
+        with gateway.waiters.watch_many(job_ids) as changed:
+            while True:
+                changed.clear()  # before reading: notifications after this point are not lost
+                jobs = await to_thread.run_sync(read_jobs, limiter=wait_read_limiter)
+                now = dispatcher.clock.now()
+                newly_settled = any(
+                    _settled(job, now) and body.known.get(job.id) != job.status for job in jobs
+                )
+                left = deadline - loop.time()
+                disconnected = False
+                if not newly_settled and left > 0:
+                    disconnected = await request.is_disconnected()
+                if newly_settled or left <= 0 or disconnected:
+                    return {
+                        "jobs": [
+                            _wait_many_job_json(job)
+                            for job in jobs
+                            if body.known.get(job.id) != job.status
+                        ]
+                    }
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(changed.wait(), min(WAIT_SAFETY_S, left))
 
     def job_detail(
         jobs: Any, job: Job, verbose: bool, include_text: bool | None = None

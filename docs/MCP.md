@@ -10,12 +10,13 @@ is not running. Start the gateway before the harness, so the harness process can
 
 ## Tools
 
-The server exposes exactly these 9 tools:
+The server exposes exactly these 10 tools:
 
 | Tool | Purpose |
 |---|---|
 | `submit_job` | Submit a job: prompt, working directory, mode, tier, kind, shadow task profile, caller, route, excluded pools, timeout, the reviewed job and an idempotency key |
 | `wait_job` | Wait for a job for 50 seconds by default, capped at 100 seconds, and return a compact result; `verbose=true` returns the full job record |
+| `wait_many` | Wait until any of up to 50 jobs finishes or awaits approval, returning changed compact job records; `known` omits states already seen |
 | `job_result` | Get a compact job result by `job_id` or `request_id` without waiting or submitting work. `verbose=true` returns the full job record |
 | `job_progress` | Get live progress of a job: status and, while an attempt runs, its route, elapsed time, last sign of life, time left before the idle and hard-cap limits, and the end of the output |
 | `list_jobs` | List compact jobs: `id`, `status`, `route`, `mode`, `caller`, `created_at`, `finished_at` and `error_code`, optionally filtered by status, with a limit; `verbose=true` returns full job records |
@@ -24,12 +25,13 @@ The server exposes exactly these 9 tools:
 | `advice` | Ask which route a tier, mode or caller would take, optionally excluding pools or preferring routes |
 | `status` | Gateway snapshot: pool limits, spend and blocks (job state is in `list_jobs`) |
 
-Concurrent `wait_job` calls use dedicated worker slots. On first use in each event loop,
-the wait pool takes its capacity from the general worker pool (40 slots with AnyIO's
-defaults). Additional waits queue in arrival order, and their gateway timeout starts
-when a slot becomes available. The gateway wait and the progress lookup for a compact
-running result share dedicated worker capacity for store reads, so both can finish
-while the general pool is busy.
+Concurrent `wait_job` and `wait_many` calls use dedicated worker slots. On first use in each
+event loop, the wait pool takes its capacity from the general worker pool (40 slots with AnyIO's
+defaults). Additional waits queue in arrival order, and their gateway timeout starts when a slot
+becomes available. Each call takes exactly one slot: a `wait_many` call does not take one slot per
+job. Other tools and API routes use the general worker pool. The gateway wait routes and the
+progress lookup for a compact running result share dedicated worker capacity for store reads, so
+they can finish while the general pool is busy.
 
 ## Advice reason codes
 
@@ -60,6 +62,27 @@ window has `windows[].code = "window_exhausted"`. An unblocked window has a null
 code. Usage read failures, including missing credentials, are reported separately
 in `usage.last_error` for pools with a usage source.
 
+## Waiting for several jobs
+
+`wait_many(job_ids, timeout_s, known)` waits until **any** requested job reaches a terminal state
+or `awaiting_approval`, then returns immediately. It does not wait for all jobs. The response
+contains compact records for every job that settled by then and the current status of each other
+requested job. If no job settles, the response arrives when the timeout expires. A timeout of zero
+returns the current states without waiting; the default is 50 seconds and values over 100 seconds
+are capped at 100.
+
+Pass `known` as an object mapping job ids to statuses from an earlier response to receive only
+changes. Entries whose status is unchanged are omitted. Already known terminal or approval states
+do not trigger an immediate return, so repeated polling can wait for another job:
+
+```json
+{"j_1": "completed", "j_2": "running", "j_3": "queued"}
+```
+
+With no `known`, every requested job is returned. The response has one `jobs` array in the same
+order as `job_ids`. Duplicate or unknown ids, more than 50 ids and invalid timeouts are rejected.
+Every `known` key must be in `job_ids`, and every value must be a valid job status.
+
 ## Compact job results
 
 Pass exactly one identifier to `job_result`. To recover a job after a lost submit response,
@@ -87,6 +110,13 @@ last output line; `job_progress` returns the full live progress including the ou
 
 Pass `verbose=true` to either tool to return the complete gateway job record, including the
 full `changed_files` list, `log_tail`, attempts and timestamps.
+
+`wait_many` always returns bounded compact records: `id`, `status`, `route`, `text`,
+`text_truncated`, `changed_files`, `changed_files_total`, `changed_files_truncated` and `error`.
+There are at most 50 records. Each record has at most the first 20 changed paths and at most 8 KiB
+of UTF-8 inline result text; the truncation flags say when either was shortened. A file result also
+contains `result_path`, `result_size` and `result_head`, with `text` set to null. It has no `verbose`
+mode.
 
 ## Job modes and tiers
 
@@ -130,8 +160,8 @@ full `changed_files` list, `log_tail`, attempts and timestamps.
 
 The server has no `approve`, `deny`, `calibrate` or `unblock` tools, and it never will.
 A job that needs approval waits until a human approves it with `agent-router approve`,
-denies it with `agent-router deny` or does either in the dashboard; `wait_job` returns as
-soon as the job awaits approval. A denied route makes the job look for another one; when
+denies it with `agent-router deny` or does either in the dashboard; `wait_job` and `wait_many`
+return as soon as a job awaits approval. A denied route makes the job look for another one; when
 the approval deadline passes, the job ends `declined` with `approval_expired`. The MCP
 server authenticates with the client token, never the admin token, so a harness cannot
 approve its own jobs.
@@ -261,6 +291,9 @@ approval_mode = "approve"
 
 [mcp_servers.agent-router.tools.wait_job]
 approval_mode = "approve"
+
+[mcp_servers.agent-router.tools.wait_many]
+approval_mode = "approve"
 ```
 
 Keep `submit_job`, `cancel_job` and `rate_job` on the default prompt. Setting
@@ -315,7 +348,7 @@ load the MCP servers of your user configuration — this one among them.
 
 ## Connecting over HTTP
 
-The same 9 tools are also served over Streamable HTTP at `http://127.0.0.1:<port>/mcp`
+The same 10 tools are also served over Streamable HTTP at `http://127.0.0.1:<port>/mcp`
 on the same server and port as the REST API (loopback only), enabled by default. HTTP
 and stdio expose the same tool set and return identical results. Choose per harness:
 
