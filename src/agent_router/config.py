@@ -203,6 +203,7 @@ _POOL_KEYS = frozenset(
         "windows",
         "reserve",
         "reserve_tier",
+        "max_parallel",
         "counter",
         "counter_provider",
         "counter_model",
@@ -270,6 +271,16 @@ def _parse_pool_usage(value: Any, label: str, window_ids: set[str], errors: list
         executable=executable,
         windows=windows,
     )
+
+
+def _parse_max_parallel(raw: dict[str, Any], label: str, errors: list[str]) -> int | None:
+    if "max_parallel" not in raw:
+        return None
+    field = f"{label}.max_parallel"
+    limit = _integer(raw["max_parallel"], field, errors, 1)
+    if limit < 1:
+        errors.append(f"{field}: must be at least 1")
+    return limit
 
 
 def _parse_pools(value: Any, directory: Path, errors: list[str]) -> tuple[Pool, ...]:
@@ -363,6 +374,7 @@ def _parse_pools(value: Any, directory: Path, errors: list[str]) -> tuple[Pool, 
                 model_limits=model_limits,
                 model_limits_date=model_limits_date,
                 usage=usage,
+                max_parallel=_parse_max_parallel(raw, label, errors),
             )
         )
     return tuple(pools)
@@ -385,6 +397,7 @@ _ROUTE_KEYS = frozenset(
         "spend",
         "timeout_s",
         "sandbox_write_roots",
+        "max_parallel",
         "confirm",
         "enabled",
     }
@@ -487,6 +500,7 @@ def _parse_routes(
                 priority=priority,
                 weight=weight,
                 spend=spend,
+                max_parallel=_parse_max_parallel(raw, label, errors),
                 sandbox_write_roots=_boolean(
                     raw.get("sandbox_write_roots", False),
                     f"{label}.sandbox_write_roots",

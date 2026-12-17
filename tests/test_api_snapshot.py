@@ -73,6 +73,7 @@ WINDOW_FIELDS = {
     "estimated",
     "estimated_prices",
     "blocked",
+    "code",
     "note",
 }
 
@@ -241,11 +242,14 @@ def test_snapshot_json_values(config, store, clock):
     assert pools["kimi-code"]["block"] == {
         "until": (now + timedelta(hours=1)).isoformat(),
         "reason": "hit the limit",
+        "code": "pool_limit_hit",
     }
     go = pools["opencode-go"]
     assert go["blocked_by"] == "5h"
     assert go["blocked_until"] == (now + timedelta(hours=4)).isoformat()
     assert go["windows"][0]["blocked"] is True
+    assert go["windows"][0]["code"] == "window_exhausted"
+    assert week["code"] is None
     assert go["counter_sampled_at"] == (now - timedelta(minutes=2)).isoformat()
     json.dumps(snapshot_json(snapshot, store), allow_nan=False)
 
@@ -281,7 +285,17 @@ def test_advise_and_decision_json(config, store, clock):
         "claude-cli/sonnet",
         "opencode-cli/glm-5.3",
     ]
-    assert set(body["chosen"][0]) == {"route", "pool", "reason", "note"}
+    assert all(
+        set(item) == {"route", "pool", "reason", "note", "code"}
+        for item in body["chosen"] + body["excluded"]
+    )
+    assert [item["code"] for item in body["chosen"]] == [
+        "behind_pace",
+        "behind_pace",
+        "usage_unknown",
+        "usage_unknown",
+    ]
+    assert {item["code"] for item in body["excluded"]} == {"route_disabled", "tier_not_served"}
     excluded = {item["route"]: item["reason"] for item in body["excluded"]}
     assert excluded == {
         "cline/glm-5.3": "route disabled",

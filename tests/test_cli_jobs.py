@@ -594,6 +594,17 @@ def test_run_sends_options_and_absolute_cwd(
     assert gateway.tokens_used == [gateway.client_token]
 
 
+def test_run_saves_read_result(runner: CliRunner, gateway: FakeGateway) -> None:
+    gateway.job.update(text=None, result_path="report.md", result_size=1500, result_head="preview")
+    result = runner.invoke(cli.app, ["run", "prompt", "--out", "report.md", "--overwrite"])
+    assert result.exit_code == 0
+    assert "report.md (1500 bytes)\npreview" in result.stdout
+    body = gateway.calls[0][2]
+    assert isinstance(body, dict)
+    assert body["result_path"] == "report.md"
+    assert body["overwrite"] is True
+
+
 def test_run_sends_task_profile(runner: CliRunner, gateway: FakeGateway) -> None:
     result = runner.invoke(
         cli.app,
@@ -712,6 +723,38 @@ def test_nested_job_rejection_reaches_the_cli_user(
     assert "request denied" in result.stderr
     assert "parent job j_parent" in result.stderr
     assert gateway.tokens_used == ["job-credential"]
+
+
+def test_result_reads_by_request_id(runner: CliRunner, gateway: FakeGateway) -> None:
+    result = runner.invoke(
+        cli.app, ["result", "--request-id", "req-1", "--caller", "agent-a", "--verbose", "--json"]
+    )
+
+    assert result.exit_code == 0
+    assert json.loads(result.stdout)["id"] == "job-1"
+    assert gateway.calls == [
+        (
+            "GET",
+            "/api/v1/jobs/by-request-id",
+            {"request_id": "req-1", "caller": "agent-a", "verbose": "true"},
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    "args", [[], ["job-1", "--request-id", "req-1"], ["job-1", "--caller", "x"]]
+)
+def test_result_requires_one_identifier(runner, gateway, args) -> None:
+    result = runner.invoke(cli.app, ["result", *args])
+
+    assert result.exit_code == 2
+    message = (
+        "specify --request-id when using --caller" if "--caller" in args else "provide exactly one"
+    )
+    # a narrow console boxes the error and wraps the message: compare it without colours and borders
+    flat = " ".join(re.sub(r"\x1b\[[0-9;]*m", "", result.output).replace("│", " ").split())
+    assert message in flat
+    assert gateway.calls == []
 
 
 # --- ratings ------------------------------------------------------------------------
