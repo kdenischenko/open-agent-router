@@ -90,6 +90,7 @@ class Job:
     cancel_requested: bool = False
     text: str | None = None
     changed_files: tuple[str, ...] | None = None
+    no_changes: bool | None = None
     violations: tuple[str, ...] = ()
     error_code: str | None = None
     error_message: str | None = None
@@ -207,6 +208,7 @@ class AttemptResult:
     survived: bool = False  # the harness process survived the stop
     model_unavailable: bool = False  # the harness reported the route's model as unavailable
     content_rejected: bool = False  # the provider refused the request on content grounds
+    timeout_kind: Literal["hard", "idle"] | None = None
 
 
 class RequestRejected(Exception):

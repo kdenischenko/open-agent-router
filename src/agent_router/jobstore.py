@@ -440,6 +440,7 @@ def _result_data(result: AttemptResult | None) -> str | None:
             "survived": result.survived,
             "model_unavailable": result.model_unavailable,
             "content_rejected": result.content_rejected,
+            "timeout_kind": result.timeout_kind,
         },
         ensure_ascii=False,
     )
@@ -470,6 +471,9 @@ def _attempt_result(raw: str | None) -> AttemptResult | None:
         rejected = data.get("content_rejected", False)
         if not isinstance(unavailable, bool) or not isinstance(rejected, bool):
             return None
+        timeout_kind = data.get("timeout_kind")
+        if timeout_kind not in (None, "hard", "idle"):
+            return None
         if not all(isinstance(data[key], (str, type(None))) for key in ("text", "error")):
             return None
         return AttemptResult(
@@ -483,6 +487,7 @@ def _attempt_result(raw: str | None) -> AttemptResult | None:
             survived=data["survived"],
             model_unavailable=unavailable,
             content_rejected=rejected,
+            timeout_kind=timeout_kind if outcome == "timeout" else None,
         )
     except (json.JSONDecodeError, KeyError, TypeError, ValueError, OverflowError):
         return None
@@ -559,6 +564,8 @@ def _job_data(job: Job) -> str:
         "prompt_chars": job.prompt_chars,
         "tier_pending": job.tier_pending,
     }
+    if request.mode == "write":
+        data["no_changes"] = job.no_changes
     return json.dumps(data, ensure_ascii=False)
 
 
@@ -606,6 +613,7 @@ def _job(row: Sequence[Any]) -> Job:
         result_size=data.get("result_size"),
         result_head=data.get("result_head"),
         changed_files=None if changed is None else tuple(changed),
+        no_changes=data.get("no_changes"),
         violations=tuple(data["violations"]),
         error_code=data["error_code"],
         error_message=data["error_message"],

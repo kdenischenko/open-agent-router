@@ -122,6 +122,7 @@ def test_job_roundtrip_with_all_fields(jobstore) -> None:
         cancel_requested=True,
         text="итог работы",  # non-ascii on purpose
         changed_files=("src/файл один.py", "README.md"),  # non-ascii on purpose
+        no_changes=False,
         violations=("head_moved",),
         error_code="timeout",
         error_message="не уложился",  # non-ascii on purpose
@@ -307,6 +308,54 @@ def test_attempt_result_roundtrip(jobstore) -> None:
     first.result = None
     jobstore.update_attempt(first)
     assert jobstore.attempts("j_a")[0].result is None
+
+
+def test_timeout_kind_roundtrip_and_legacy_result(jobstore) -> None:
+    jobstore.create(make_job("j_a"))
+    results = (
+        AttemptResult("timeout", timeout_kind="hard"),
+        AttemptResult("timeout", timeout_kind="idle"),
+        AttemptResult("timeout"),
+        AttemptResult("ok"),
+    )
+    for n, result in enumerate(results, start=1):
+        jobstore.add_attempt(make_attempt("j_a", n, "kimi-code", T0, result=result))
+
+    assert [a.result for a in jobstore.attempts("j_a")] == list(results)
+
+    legacy = json.dumps(
+        {
+            "outcome": "timeout",
+            "text": "",
+            "error": "executor exceeded the allotted time",
+            "limit_reset_at": None,
+            "changed": [],
+            "head_moved": False,
+            "changes_unknown": False,
+            "survived": False,
+        }
+    )
+    parsed = jobstore_module._attempt_result(legacy)
+    assert parsed is not None and parsed.timeout_kind is None
+
+
+def test_legacy_job_without_no_changes_reads_as_unknown(tmp_path: Path) -> None:
+    store = SqliteStore(tmp_path / "agent-router.sqlite")
+    try:
+        jobstore = SqliteJobStore(store)
+        job = make_job("j_a", status="completed")
+        job.request = JobRequest(job.request.prompt, job.request.cwd, mode="write")
+        job.no_changes = True
+        jobstore.create(job)
+        with store.transaction() as conn:
+            conn.execute(
+                "UPDATE jobs SET data = json_remove(data, '$.no_changes') WHERE id = ?",
+                (job.id,),
+            )
+        loaded = jobstore.get(job.id)
+        assert loaded is not None and loaded.no_changes is None
+    finally:
+        store.close()
 
 
 def test_start_attempt_writes_both_or_nothing(jobstore) -> None:
