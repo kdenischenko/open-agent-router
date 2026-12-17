@@ -16,7 +16,7 @@ The server exposes exactly these 9 tools:
 |---|---|
 | `submit_job` | Submit a job: prompt, working directory, mode, tier, kind, shadow task profile, caller, route, excluded pools, timeout, the reviewed job and an idempotency key |
 | `wait_job` | Wait for a job for 50 seconds by default, capped at 100 seconds, and return a compact result; `verbose=true` returns the full job record |
-| `job_result` | Get a compact job result without waiting; `verbose=true` returns the full job record |
+| `job_result` | Get a compact job result by `job_id` or `request_id` without waiting or submitting work. `verbose=true` returns the full job record |
 | `job_progress` | Get live progress of a job: status and, while an attempt runs, its route, elapsed time, last sign of life, time left before the idle and hard-cap limits, and the end of the output |
 | `list_jobs` | List compact jobs: `id`, `status`, `route`, `mode`, `caller`, `created_at`, `finished_at` and `error_code`, optionally filtered by status, with a limit; `verbose=true` returns full job records |
 | `cancel_job` | Cancel a queued or running job |
@@ -61,6 +61,11 @@ code. Usage read failures, including missing credentials, are reported separatel
 in `usage.last_error` for pools with a usage source.
 
 ## Compact job results
+
+Pass exactly one identifier to `job_result`. To recover a job after a lost submit response,
+call it with `{"request_id": "your-submit-key"}`. The lookup uses the same caller resolution
+as `submit_job`. For an unrecognized client, pass the same `caller` you used when submitting
+or omit it if the submit had no caller. A missing key in that namespace returns `not_found`.
 
 Set `result_path` on a read-mode `submit_job` to save a successful answer as UTF-8.
 Use a relative path inside `cwd` with an existing parent directory. Set `overwrite=true`

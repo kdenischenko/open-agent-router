@@ -731,6 +731,12 @@ body, no new job, no announce, no classifier submit), while a new job answers `2
 with any differing identity field is rejected `422 request_id_conflict`. The key is remembered
 only while the job is kept: after `purge` the same `request_id` creates a new job again.
 
+`GET /jobs/by-request-id?request_id=ID` reads the job for that key. The optional `caller`
+query parameter selects the same namespace as the submit and defaults to the empty namespace.
+Client and admin tokens use the same lookup rule. The caller name is a namespace within the
+shared gateway, and the token authorizes access to the gateway. A missing key returns
+`404 not_found`. The endpoint accepts `verbose=true` for the same detail as `GET /jobs/{job_id}`.
+
 Tokens are files `client.token` / `admin.token` in the gateway home, created by `init` (or the first
 `serve`) with owner-only permissions where the OS supports them. The dashboard (`web.py`, Jinja2, no
 frontend build) logs in with the admin token and sets a signed `ar_session` cookie (HMAC keyed from

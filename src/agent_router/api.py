@@ -830,22 +830,41 @@ def api_router(gateway: Gateway) -> APIRouter:
             ]
         }
 
+    def job_detail(
+        jobs: Any, job: Job, verbose: bool, include_text: bool | None = None
+    ) -> dict[str, Any]:
+        return stored_job_json(
+            jobs,
+            job,
+            jobs.attempts(job.id),
+            jobs.last_rating(job.id),
+            verbose=verbose,
+            include_text=include_text,
+        )
+
+    @router.get("/jobs/by-request-id")
+    def get_job_by_request_id(
+        request_id: str,
+        caller: str = "",
+        verbose: bool = False,
+        include_text: bool | None = None,
+        role: Role = client,
+    ) -> dict[str, Any]:
+        jobs = tasks().jobs
+        job = jobs.by_request_id(caller, request_id)
+        if job is None:
+            raise not_found(request_id)
+        return job_detail(jobs, job, verbose, include_text)
+
     @router.get("/jobs/{job_id}")
     def get_job(
         job_id: str, role: Role = client, verbose: bool = False, include_text: bool | None = None
     ) -> dict[str, Any]:
-        dispatcher = tasks()
-        job = dispatcher.jobs.get(job_id)
+        jobs = tasks().jobs
+        job = jobs.get(job_id)
         if job is None:
             raise not_found(job_id)
-        return stored_job_json(
-            dispatcher.jobs,
-            job,
-            dispatcher.jobs.attempts(job_id),
-            dispatcher.jobs.last_rating(job_id),
-            verbose=verbose,
-            include_text=include_text,
-        )
+        return job_detail(jobs, job, verbose, include_text)
 
     @router.get("/jobs/{job_id}/progress")
     async def get_progress(job_id: str, role: Role = client) -> dict[str, Any]:
