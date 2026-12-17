@@ -133,7 +133,7 @@ def advice(
         help="Show the choice for a review of this job: the author's model and pool drop out",
     ),
 ) -> None:
-    """Show the gateway's own choice for a job and why the other routes are excluded."""
+    """Check pool pace and see the gateway's route choice before pinning or starting a batch."""
     params: dict[str, Any] = {"tier": tier, "caller": caller, "mode": mode}
     if exclude_pool:
         params["exclude_pools"] = exclude_pool
@@ -142,6 +142,22 @@ def advice(
     if review_of is not None:
         params["review_of"] = review_of
     result = _request(lambda: _gateway().get("/api/v1/advice", **params))
+    for pool, windows in result.get("pool_summary", {}).items():
+        details = []
+        for window in windows:
+            used, expected, lag = window["used"], window["expected"], window["lag"]
+            usage = "usage unknown" if used is None else f"{used:.1%} used"
+            elapsed = "elapsed time unknown" if expected is None else f"{expected:.1%} elapsed"
+            if lag is None:
+                gap = "pace unknown"
+            elif lag == 0:
+                gap = "on pace"
+            else:
+                direction = "behind" if lag > 0 else "ahead of"
+                gap = f"{abs(lag) * 100:.1f} pp {direction} pace"
+            reset = window["resets_at"] or "unknown"
+            details.append(f"{window['id']}: {usage}, {elapsed}, {gap}, resets {reset}")
+        typer.echo(f"Pool {pool}: {' | '.join(details) or 'no windows'}")
     typer.echo(f"Tier: {result['tier']}")
     if result.get("mode"):
         typer.echo(f"Mode: {result['mode']}")

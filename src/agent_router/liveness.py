@@ -18,11 +18,13 @@ class Liveness:
     a stuck one.
     """
 
-    def __init__(self, started: float, hard_s: float, idle_s: float | None) -> None:
+    def __init__(
+        self, started: float, hard_s: float, idle_s: float | None, launched: float | None = None
+    ) -> None:
         self._started = started
         self._hard_s = hard_s
         self._idle_s = idle_s
-        self._last_activity = started
+        self._last_activity = started if launched is None else launched
         self._last_signal: Signal | None = None
         self._last_signal_at: float | None = None
 
@@ -42,7 +44,7 @@ class Liveness:
 
     @property
     def last_activity(self) -> float:
-        """The last moment the attempt counted as alive; the start if nothing was seen yet."""
+        """The last sign of life, or the launch moment if nothing was seen yet."""
         return self._last_activity
 
     def touch(self, now: float, signal: Signal = "output") -> None:

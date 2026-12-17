@@ -29,8 +29,9 @@ gateway that keeps your subscriptions busy without surprises:
 - **Subscriptions do not sit idle.** The gateway tracks usage in every limit window and
   prefers the pool that is furthest behind its pace for the time left in the window. When one
   window is far behind its pace, its pool takes every job it can serve until it catches up.
-  This is intended — the under-used subscription is spent first — and `priority` and `weight`
-  in the config change the order.
+  This is intended — the under-used subscription is spent first. Lower `priority` values win
+  before pace is compared, while `weight` adjusts the pace score; both can be set on a route,
+  backend or pool. Quality only breaks ties after priority, usage availability and pace score.
 - **Limits do not surprise you.** A pool that reports a limit is blocked until its reset;
   on a usage limit and on an executor error the job moves to another route. A writing
   attempt that already changed files ends `partial` and is not retried.
@@ -74,8 +75,13 @@ To run the latest `main` instead, install with `uv tool install git+https://gith
 terminal. `serve` keeps running in its terminal; stop it with Ctrl+C.
 
 With the gateway running, `agent-router advice --tier standard` shows which routes can take a
-job. The `opencode-go` limits in the template are placeholders; replace them with your plan
-limits.
+job. The pool summary shows each window's used share, elapsed share, gap to pace and reset time.
+Check it before pinning a route or deciding to exclude pools, once before a batch and again during a
+long batch. If a pinned pool is ahead of pace, prefer a model of the same tier from a pool behind pace
+or keep the pin deliberately. The gateway accepts explicit route pins for manual selection and
+rejects `exclude_pools` with `routing_override`. Use `status` for full window detail.
+
+The `opencode-go` limits in the template are placeholders; replace them with your plan limits.
 
 The `open-agent-router` package installs the `agent-router` command. `init` creates the
 gateway home directory with `config.toml` and two tokens, adds `<directory>` to
@@ -306,7 +312,7 @@ option.
 | `run [TEXT]` | Submit a job and wait up to 100 s; `--no-wait` prints the job id, `-` reads the prompt from stdin; without `--route` the gateway alone picks the route, `--route ROUTE` pins it (excluding pools or preferring routes is rejected with `routing_override`: pin a route instead), `--kind KIND` marks the job as `code`, `review`, `research` or `other`, `--work`, repeated `--skill` and `--scope` declare a shadow task profile without changing routing, `--review-of JOB` submits a review kept off the model and pool that wrote the code, `--request-id ID` makes a repeated submit return the existing job |
 | `wait JOB_ID` | Wait for a job and print its result; retries for up to 10 s while the gateway restarts |
 | `logs JOB_ID` | Print the live output of the running attempt (route, elapsed time, last sign of life, tail of the attempt log); `--follow` keeps printing new lines until the job ends |
-| `result JOB_ID` | Print the status and result of a job without waiting; `--verbose` includes all shadow profiles |
+| `result [JOB_ID]` | Print the status and result of a job without waiting. Use `--request-id ID` to look up an existing job by its submit key. `--verbose` includes all shadow profiles |
 | `rate JOB_ID good\|bad\|partial` | Rate a finished job; the last rating wins, a `--note` is stored as hash and length only |
 | `jobs` | List jobs with status, route, tier and creation time, optionally by `--status` |
 | `cancel JOB_ID` | Cancel a queued or running job |
@@ -320,6 +326,10 @@ option.
 | `profile report` | Compare extractor agreement, errors and latency; show shadow work/skill/source distributions and model-family × work outcomes; good ratings exclude technical failures, cells with fewer than 5 jobs are marked; `--json` prints all aggregates |
 | `report optimizer` | Compare recorded shadow cost choices, quota shares, substitutions and observed outcomes; `--json` prints aggregates |
 | `report routes` | Scorecard with one row per route, tier and mode: job and attempt outcomes, rating shares, duration/token/cost medians (estimates marked `~`); rows with at least 5 jobs are ranked by good share, the rest are listed as unranked; `--since DATE` limits the window, `--json` prints the rows |
+
+After a lost submit response, run `agent-router result --request-id ID` to recover the job
+without submitting work. If the submit specified a caller, add `--caller NAME` with that
+same name. A key missing from that caller's namespace returns `not_found`.
 
 SQLite keeps job history forever by default. To bound it, set `retention_days = 30` in `[storage]`,
 then run `agent-router purge`. Age is measured from the job's finish time. Queued, running and
@@ -338,6 +348,21 @@ A route without an explicit `spend` inherits the usage source of its harness. Wh
 window never counts the route's spending; `doctor` warns about it and suggests `spend = "journal"`,
 which records every job in the journal instead. A route that inherits `counter` on a pool with no
 counter is invisible in the same way, and `doctor` warns about it too.
+
+### Save read results to a file
+
+```sh
+agent-router run "Summarize the repository" --cwd ./repo --out notes.md
+```
+
+The gateway saves successful read results as UTF-8. Choose a relative path inside the job
+directory with an existing parent directory. Use `--overwrite` to replace an existing file.
+Jobs can run in parallel and the gateway publishes each completed file atomically.
+The gateway accounts for its own publications when measuring overlapping attempts in a Git
+working tree. If the gateway restarts mid-attempt, recovery can report a published result as a
+working-tree change.
+`run`, `wait` and `result` show the path, byte count and a short preview by default for
+file results. Pass `--include-text` to print the full answer.
 
 ## Exit codes
 

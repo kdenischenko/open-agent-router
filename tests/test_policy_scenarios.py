@@ -52,14 +52,21 @@ HEADER = (
 )
 
 
-def route_toml(route_id: str, pool: str, quality: int, extra: str = "", backend: str = "kimi"):
+def route_toml(
+    route_id: str,
+    pool: str,
+    quality: int,
+    extra: str = "",
+    backend: str = "kimi",
+    tiers: str = "standard",
+):
     return f"""
 [[routes]]
 id = "{route_id}"
 pool = "{pool}"
 backend = "{backend}"
 model = "m"
-tiers = ["standard"]
+tiers = ["{tiers}"]
 quality = {quality}
 modes = ["read", "write"]
 {extra}
@@ -81,6 +88,7 @@ class Scenario:
     config_toml: str
     lags: Mapping[str, float | None]  # pool -> lag (fraction); missing pool or None means no data
     expected: tuple[str, ...]  # route ids of `chosen` in order
+    expected_excluded: frozenset[str] = frozenset()
     blocks: frozenset[str] = frozenset()
     reserve_hit: frozenset[str] = frozenset()
     request: RouteRequest = field(default=STANDARD)
@@ -97,6 +105,17 @@ SCENARIOS = [
             route_toml("kimi/k3", "kimi-code", 4) + OC_GLM + CLAUDE,
             {"kimi-code": 0.05, "opencode-go": 0.10, "claude-pro": None},
             ("oc/glm", "kimi/k3", "claude/sonnet"),
+        )
+    ),
+    case(
+        Scenario(
+            "far-behind-lower-quality-before-comfortable-quality",
+            route_toml("kimi/basic", "kimi-code", 1)
+            + route_toml("oc/premium", "opencode-go", 5)
+            + route_toml("claude/strong", "claude-pro", 5, backend="claude", tiers="strong"),
+            {"kimi-code": 0.40, "opencode-go": 0.06, "claude-pro": 0.80},
+            ("kimi/basic", "oc/premium"),
+            expected_excluded=frozenset({"claude/strong"}),
         )
     ),
     case(
@@ -206,3 +225,5 @@ def test_scenario(home: Path, scenario: Scenario) -> None:
     config = write_config(home, HEADER + scenario.config_toml)
     decision = decide(scenario.request, snapshot_of(config, scenario), route_views(config))
     assert tuple(choice.route.id for choice in decision.chosen) == scenario.expected
+    excluded = {choice.route.id for choice in decision.excluded}
+    assert scenario.expected_excluded <= excluded
