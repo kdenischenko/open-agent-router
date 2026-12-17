@@ -1327,14 +1327,9 @@ def test_wait_many_wakes_on_first_completion_and_returns_all_current_states(
     waiters = rig.app.state.waiters
 
     async def body(client: httpx.AsyncClient) -> tuple[dict, float]:
-        async def cancel_two() -> None:
+        async def cancel_first() -> None:
             await asyncio.sleep(0.2)
-
-            def cancel() -> None:
-                rig.dispatcher.cancel(job_ids[0])
-                rig.dispatcher.cancel(job_ids[1])
-
-            await asyncio.to_thread(cancel)
+            await asyncio.to_thread(rig.dispatcher.cancel, job_ids[0])
 
         started = time.monotonic()
         request = asyncio.create_task(
@@ -1349,7 +1344,7 @@ def test_wait_many_wakes_on_first_completion_and_returns_all_current_states(
                 break
             await asyncio.sleep(0.02)
         assert waiters.watching() == 3
-        canceller = asyncio.create_task(cancel_two())
+        canceller = asyncio.create_task(cancel_first())
         response = await request
         await canceller
         assert response.status_code == 200, response.text
@@ -1358,7 +1353,8 @@ def test_wait_many_wakes_on_first_completion_and_returns_all_current_states(
     payload, elapsed = asyncio.run(_in_app(rig, body))
     assert elapsed < 5
     assert [job["id"] for job in payload["jobs"]] == job_ids
-    assert [job["status"] for job in payload["jobs"]] == ["cancelled", "cancelled", "queued"]
+    # one cancelled job is enough: a second cancel would race the wake and the snapshot
+    assert [job["status"] for job in payload["jobs"]] == ["cancelled", "queued", "queued"]
     assert waiters.watching() == 0
 
 
