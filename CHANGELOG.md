@@ -6,6 +6,41 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Read jobs accept `result_path` (CLI: `--out`): the answer is written to that file atomically
+  and `wait_job`, `job_result`, `GET /jobs/{id}` and the CLI return the path, the size
+  (`result_size`) and the first lines (`result_head`); `include_text` returns the full text.
+- Routes and pools accept `max_parallel` to cap the attempts that run at once on one route and
+  across one pool. A route at its cap is left out with the reason code `at_capacity`, and a job
+  with no other route stays queued until a slot frees. `status` prints the running count against
+  the cap and the snapshot API adds `concurrency.routes` and `concurrency.pools` when a cap is
+  configured.
+- `advice` starts with a per-pool window summary (`used`, `expected`, `lag`, `resets_at`). HTTP
+  and MCP return it as `pool_summary`; the CLI prints one line per pool above the routes.
+- Every entry of `advice.chosen` and `advice.excluded` carries a stable reason `code` next to
+  its display `reason`: pace codes for chosen routes and one code for each exclusion check. The
+  status snapshot uses the same codes for an active pool closure (`block.code`) and an exhausted
+  window (`windows[].code`).
+- `GET /jobs/by-request-id`, `agent-router result --request-id` and the `request_id` parameter
+  of the MCP `job_result` tool return the job stored under the `(caller, request_id)` key of a
+  submit; the lookup submits nothing.
+
+### Fixed
+
+- A Windows reader that holds `serve.log` open no longer costs the oldest backups on rotation.
+- The Jobs list groups the jobs of a linked Git worktree under their repository.
+- An ended `wait_job` over Streamable HTTP frees its slot while the general worker pool is busy.
+- Restart recovery no longer counts an absent harness process as a clean result. Launch
+  containment is stored per attempt and checked during recovery: a descendant that cannot be
+  confirmed is recorded with `orphan_process` and `changes_unknown`, and a write job that cannot
+  be confirmed ends as partial. The store schema moves to version 14.
+
+### Security
+
+- Credential-shaped strings (provider keys, JWTs, PEM private keys, bearer headers) are masked
+  in error messages and log tails.
+
 ## [0.7.0] - 2026-12-14
 
 ### Added

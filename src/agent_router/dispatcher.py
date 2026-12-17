@@ -323,6 +323,19 @@ class Dispatcher(RecoveryMixin):
         job.status = status
         if status in TERMINAL:
             job.finished_at = self.clock.now()
+            if job.request.mode == "write":
+                confirmed = bool(job.changed_files) or "head_moved" in job.violations
+                unknown = (
+                    job.changed_files is None
+                    or "changes_unknown" in job.violations
+                    or "orphan_process" in job.violations
+                )
+                if confirmed:
+                    job.no_changes = False
+                elif unknown:
+                    job.no_changes = None
+                else:
+                    job.no_changes = True
         if attempt is None:
             self.jobs.update(job)
         else:
@@ -1106,7 +1119,7 @@ class Dispatcher(RecoveryMixin):
         root = job.repo_root
         in_git = root is not None
         if not _cwd_matches(job, cwd):
-            failed = AttemptResult("error", error=_CWD_CHANGED, changed=() if in_git else None)
+            failed = AttemptResult("error", error=_CWD_CHANGED, changed=None)
             return failed, None, "", (None, None, None)
         if root is not None:
             try:
@@ -1190,8 +1203,9 @@ class Dispatcher(RecoveryMixin):
         else:
             invocation = adapter.build(text, mode, route.model or "", exe, prompt_file)
 
-        def on_start(pid: int) -> None:
+        def on_spawn(pid: int, containment: str) -> None:
             attempt.pid = pid
+            attempt.containment = containment
             try:
                 attempt.exe_name = self._image(pid)
             except ProcessQueryError:
@@ -1199,6 +1213,8 @@ class Dispatcher(RecoveryMixin):
             attempt.proc_started = self._started(pid)
             self._write_attempt(attempt)
 
+        attempt.containment = "launch_pending"
+        self._write_attempt(attempt)
         done = self.runner.run(
             invocation,
             cwd,
@@ -1208,7 +1224,7 @@ class Dispatcher(RecoveryMixin):
             is_final_line=adapter.is_final_line,
             is_progress_line=getattr(adapter, "is_progress_line", None),
             exit_grace_s=self.config.tasks.exit_grace_s,
-            on_start=on_start,
+            on_spawn=on_spawn,
             idle_timeout_s=self._idle_timeout_s(route),
             quiet_while_working=getattr(adapter, "quiet_while_working", False),
             on_liveness=self._watch_liveness(job.id, attempt.n),
@@ -1227,7 +1243,12 @@ class Dispatcher(RecoveryMixin):
                     error = f"{error}; {detail}"
             else:
                 error = "executor exceeded the allotted time"
-            result = AttemptResult("timeout", error=error, survived=done.survived)
+            result = AttemptResult(
+                "timeout",
+                error=error,
+                survived=done.survived,
+                timeout_kind="idle" if done.idle else "hard",
+            )
             # the output up to the timeout may end with the usage line: keep tokens and cost
             try:
                 parsed = adapter.parse(stdout, stderr, done.exit_code)

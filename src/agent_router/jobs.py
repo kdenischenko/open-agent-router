@@ -90,6 +90,7 @@ class Job:
     cancel_requested: bool = False
     text: str | None = None
     changed_files: tuple[str, ...] | None = None
+    no_changes: bool | None = None
     violations: tuple[str, ...] = ()
     error_code: str | None = None
     error_message: str | None = None
@@ -179,6 +180,7 @@ class Attempt:
     spend_source: SpendSource | None = None
     decision: dict | None = None  # snapshot of the route decision; None — an old row
     cost_estimated: bool = False  # cost_usd estimated from price_file, not reported by the harness
+    containment: str | None = None  # for a POSIX group, the recorded PID is also its group ID
 
 
 Outcome = Literal["ok", "limit", "error", "timeout", "cancelled", "gateway_restarted"]
@@ -206,6 +208,7 @@ class AttemptResult:
     survived: bool = False  # the harness process survived the stop
     model_unavailable: bool = False  # the harness reported the route's model as unavailable
     content_rejected: bool = False  # the provider refused the request on content grounds
+    timeout_kind: Literal["hard", "idle"] | None = None
 
 
 class RequestRejected(Exception):

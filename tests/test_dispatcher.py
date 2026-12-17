@@ -33,7 +33,13 @@ from agent_router.events import Event, EventBus
 from agent_router.jobs import Attempt, Job, JobRequest, RequestRejected, Vote, WrongState
 from agent_router.policy import PoolBlock
 from agent_router.registry import HarnessSpec
-from agent_router.runner import Invocation, ProcessQueryError, ProcessResult, ResolvedExecutable
+from agent_router.runner import (
+    Invocation,
+    ProcessQueryError,
+    ProcessResult,
+    ResolvedExecutable,
+    ShimUnsafeArgs,
+)
 from agent_router.service import Gateway
 from agent_router.store import Observation
 from helpers import break_index, git, make_empty_git_repo, make_git_repo, requires_git, write_config
@@ -96,6 +102,7 @@ class ScriptRunner:
         idle_timeout_s=None,
         quiet_while_working=False,
         on_liveness=None,
+        on_spawn=None,
     ) -> ProcessResult:
         step = self.steps.popleft() if self.steps else Step()
         self.calls.append(Call(inv, cwd, timeout_s, cancel, idle_timeout_s, quiet_while_working))
@@ -112,6 +119,8 @@ class ScriptRunner:
             )
         if step.raises is not None:
             raise step.raises
+        if on_spawn is not None:
+            on_spawn(step.pid, "windows_job")
         if on_start is not None:
             on_start(step.pid)
         step.started.set()
@@ -999,6 +1008,18 @@ def commit_file(name: str = "закоммичен.txt") -> Callable[[Path], None
 # --- simple path ------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize(("action", "expected"), [(None, True), (new_file(), False)])
+@requires_git
+def test_write_job_reports_whether_nothing_changed(make_rig, action, expected: bool) -> None:
+    rig = make_rig()
+    rig.runner.add(Step(action=action))
+    job = rig.submit(rig.repo(), "write")
+    rig.tick(2)
+    done = rig.job(job)
+    assert done.status == "completed"
+    assert done.no_changes is expected
+
+
 @requires_git
 def test_queued_running_completed(make_rig) -> None:
     rig = make_rig()
@@ -1675,6 +1696,7 @@ def test_limit_in_write_mode(make_rig) -> None:
     done = rig.job(changed)
     assert (done.status, done.error_code) == ("partial", "limit")
     assert done.changed_files == ("новый файл.txt",)  # non-ascii on purpose
+    assert done.no_changes is False
     rig.dispatcher.unblock("pool-a")
     clean = rig.submit(rig.repo("второй"), "write")  # non-ascii on purpose
     rig.tick(2)  # limit without changes → retry in another pool
@@ -1682,6 +1704,7 @@ def test_limit_in_write_mode(make_rig) -> None:
     assert (retried.status, retried.route) == ("running", "b/main")
     rig.tick()
     assert rig.status(clean) == "completed" and rig.job(clean).changed_files == ()
+    assert rig.job(clean).no_changes is True
 
 
 @requires_git
@@ -1729,6 +1752,10 @@ def test_emergency_outcomes(make_rig, step: Step, code: str) -> None:
             assert done.violations == ("head_moved",)
         else:
             assert done.changed_files == ()
+        if name.startswith("write"):
+            assert done.no_changes is (name == "write-clean")
+        else:
+            assert done.no_changes is None
         assert rig.attempts(job)[0].outcome == ("timeout" if code == "timeout" else "error")
 
 
@@ -1744,6 +1771,7 @@ def test_timeout_keeps_tokens(make_rig) -> None:
     assert done.error_message == "executor exceeded the allotted time"
     (attempt,) = rig.attempts(job)
     assert attempt.outcome == "timeout"
+    assert attempt.result is not None and attempt.result.timeout_kind == "hard"
     assert (attempt.tokens_in, attempt.tokens_out) == (10, 5)
     assert attempt.log_tail == "ok:готово"  # non-ascii on purpose
 
@@ -1825,6 +1853,7 @@ def test_idle_stop_reports_no_progress(make_rig) -> None:
     assert done.error_message == "executor showed no progress for 600 s"
     (attempt,) = rig.attempts(job)
     assert attempt.outcome == "timeout"
+    assert attempt.result is not None and attempt.result.timeout_kind == "idle"
     assert (attempt.tokens_in, attempt.tokens_out) == (10, 5)
     assert attempt.log_tail == "ok:готово"  # non-ascii on purpose
 
@@ -1869,6 +1898,7 @@ def test_survivor_adds_orphan_violation(make_rig) -> None:
     done = rig.job(job)
     assert (done.status, done.error_code) == ("partial", "timeout")
     assert done.violations == ("orphan_process",)
+    assert done.no_changes is None
     assert rig.attempts(job)[0].outcome == "timeout"
 
 
@@ -1987,7 +2017,7 @@ def test_before_snapshot_failure_does_not_launch(make_rig) -> None:
     rig = make_rig()
     repo = rig.repo()
     break_index(repo)
-    job = rig.submit(repo, route="a/main")
+    job = rig.submit(repo, "write", route="a/main")
     rig.tick(2)
     done = rig.job(job)
     assert (done.status, done.error_code) == ("failed", "executor_error")
@@ -1995,18 +2025,20 @@ def test_before_snapshot_failure_does_not_launch(make_rig) -> None:
     assert (done.error_message or "").startswith("working tree snapshot failed")
     assert str(repo) not in (done.error_message or "")
     assert done.changed_files is None and done.violations == ()
+    assert done.no_changes is None
 
 
 @requires_git
 def test_after_snapshot_failure_marks_changes_unknown(make_rig) -> None:
     rig = make_rig()
     rig.runner.add(Step(action=break_index))
-    job = rig.submit(rig.repo())
+    job = rig.submit(rig.repo(), "write")
     rig.tick(2)
     done = rig.job(job)
     assert done.status == "completed" and done.text == "готово"  # non-ascii on purpose
     assert done.violations == ("changes_unknown",)
     assert done.changed_files == ()
+    assert done.no_changes is None
 
 
 @requires_git
@@ -2044,6 +2076,7 @@ def orphan(
     pid: int | None = None,
     exe: str | None = None,
     started: float | None = 1000.0,
+    containment: str | None = "windows_job",
 ) -> Job:
     """A running job with an unfinished attempt, as after a gateway crash.
 
@@ -2066,7 +2099,15 @@ def orphan(
     )
     rig.jobs.create(job)
     attempt = Attempt(
-        job.id, 1, "a/main", "pool-a", rig.clock.now(), pid=pid, exe_name=exe, proc_started=recorded
+        job.id,
+        1,
+        "a/main",
+        "pool-a",
+        rig.clock.now(),
+        pid=pid,
+        exe_name=exe,
+        proc_started=recorded,
+        containment=containment if pid is not None else None,
     )
     attempt.head_before = worktree.head(cwd)
     attempt.tree_before = worktree.tree_snapshot(cwd)
@@ -2077,7 +2118,7 @@ def orphan(
 @requires_git
 def test_recover_marks_running_jobs(make_rig) -> None:
     rig = make_rig(routes=CONFIRM_ROUTES)
-    clean = orphan(rig, rig.repo("первый"), "read")  # non-ascii on purpose
+    clean = orphan(rig, rig.repo("первый"), "write")  # non-ascii on purpose
     repo = rig.repo("второй")  # non-ascii on purpose
     dirty = orphan(rig, repo, "write")
     new_file()(repo)
@@ -2087,9 +2128,11 @@ def test_recover_marks_running_jobs(make_rig) -> None:
     rig.dispatcher.recover()
     done = rig.job(clean)
     assert (done.status, done.error_code, done.changed_files) == ("failed", "gateway_restarted", ())
+    assert done.no_changes is True
     done = rig.job(dirty)
     assert (done.status, done.error_code) == ("partial", "gateway_restarted")
     assert done.changed_files == ("новый файл.txt",)  # non-ascii on purpose
+    assert done.no_changes is False
     attempt = rig.attempts(dirty)[0]
     assert attempt.outcome == "gateway_restarted" and attempt.finished_at is not None
     assert rig.status(queued) == "queued" and rig.status(waiting) == "queued"
@@ -2129,7 +2172,7 @@ def test_recover_leaves_foreign_pid_and_reports_survivor(make_rig) -> None:
     assert rig.killed == [556]
     assert rig.job(foreign).violations == ()
     done = rig.job(survivor)
-    assert done.violations == ("orphan_process",)
+    assert done.violations == ("orphan_process", "changes_unknown")
     assert (done.status, done.error_code) == ("failed", "gateway_restarted")
 
 
@@ -2142,7 +2185,7 @@ def test_recover_survivor_makes_writer_partial(make_rig) -> None:
     rig.images[556] = "harness.exe"  # does not die
     rig.dispatcher.recover()
     done = rig.job(job)
-    assert done.violations == ("orphan_process",)
+    assert done.violations == ("orphan_process", "changes_unknown")
     assert (done.status, done.error_code) == ("partial", "gateway_restarted")
     assert done.changed_files == ()
 
@@ -2168,6 +2211,25 @@ def test_recover_snapshot_failure_marks_changes_unknown(make_rig) -> None:
     assert (done.status, done.error_code) == ("partial", "gateway_restarted")
     assert done.violations == ("changes_unknown",)
     assert done.changed_files == ()
+
+
+@pytest.mark.parametrize("action", [None, new_file()])
+@requires_git
+def test_recover_without_before_snapshot_leaves_changes_unmeasured(make_rig, action) -> None:
+    rig = make_rig()
+    repo = rig.repo()
+    job = orphan(rig, repo, "write")
+    (attempt,) = rig.attempts(job)
+    attempt.tree_before = None
+    rig.jobs.update_attempt(attempt)
+    if action is not None:
+        action(repo)
+    rig.dispatcher.recover()
+    done = rig.job(job)
+    assert (done.status, done.error_code) == ("failed", "gateway_restarted")
+    assert done.violations == ()
+    assert done.changed_files is None
+    assert done.no_changes is None
 
 
 # --- recorded attempt outcome and recovery from it --------------------------------------
@@ -3049,6 +3111,7 @@ def test_linked_cwd_swap_before_worker_does_not_launch(make_rig) -> None:
     done = rig.job(job)
     assert (done.status, done.error_code) == ("failed", "executor_error")
     assert done.error_message == "job directory changed after validation"
+    assert done.no_changes is None
     assert rig.runner.calls == []
     assert [attempt.outcome for attempt in rig.attempts(job)] == ["error"]
 
@@ -3740,17 +3803,62 @@ def test_reap_unconfirmed_identity_does_not_kill(make_rig, case: str) -> None:
     done = rig.job(job)
     assert rig.killed == []
     assert (done.status, done.error_code) == ("failed", "gateway_restarted")
-    assert done.violations == ("orphan_process",)
+    assert done.violations == ("orphan_process", "changes_unknown")
+
+
+@pytest.mark.parametrize(
+    ("containment", "group_alive", "clean"),
+    [
+        (None, False, False),
+        ("uncontained", False, False),
+        ("windows_job", False, True),
+        ("posix_group", False, True),
+        ("posix_group", True, False),
+    ],
+)
+@requires_git
+def test_reap_exited_harness_checks_containment(
+    make_rig, monkeypatch, containment: str | None, group_alive: bool, clean: bool
+) -> None:
+    rig = make_rig()
+    job = orphan(rig, rig.repo(), "write", pid=4242, exe="node.exe", containment=containment)
+    probes = []
+
+    def probe(pid: int) -> bool:
+        probes.append(pid)
+        return group_alive
+
+    monkeypatch.setattr("agent_router.dispatcher_recovery._group_alive", probe)
+    rig.restart().recover()
+    done = rig.job(job)
+    assert rig.killed == []
+    assert probes == ([4242] if containment == "posix_group" else [])
+    assert done.violations == (() if clean else ("orphan_process", "changes_unknown"))
+    assert (done.status, done.error_code) == ("failed" if clean else "partial", "gateway_restarted")
 
 
 @requires_git
-def test_reap_unconfirmed_identity_and_dead_pid_is_clean(make_rig) -> None:
+def test_recover_preserves_unconfirmed_containment_if_final_status_write_fails(
+    make_rig, monkeypatch
+) -> None:
     rig = make_rig()
-    job = orphan(rig, rig.repo(), "read", pid=4242, exe="node.exe", started=None)
+    job = orphan(rig, rig.repo(), "write")
+    (attempt,) = rig.attempts(job)
+    attempt.containment = "launch_pending"
+    rig.jobs.update_attempt(attempt)
+
+    dispatcher = rig.restart()
+    fail_once(monkeypatch, dispatcher, "_emergency")
+    with pytest.raises(dispatcher_module.RecoverFailed):
+        dispatcher.recover()
+    assert rig.attempts(job)[0].finished_at is not None
+    assert rig.status(job) == "running"
+
     rig.restart().recover()
     done = rig.job(job)
-    assert rig.killed == [] and done.violations == ()
-    assert (done.status, done.error_code) == ("failed", "gateway_restarted")
+    assert rig.killed == []
+    assert done.violations == ("orphan_process", "changes_unknown")
+    assert (done.status, done.error_code) == ("partial", "gateway_restarted")
 
 
 # --- a process query failure is not "process gone" ----------------------------------------
@@ -3820,6 +3928,20 @@ def test_on_start_records_process_start(make_rig) -> None:
     rig.tick()
     (attempt,) = rig.attempts(job)
     assert (attempt.pid, attempt.exe_name, attempt.proc_started) == (4242, "harness.exe", 1234.5)
+    assert attempt.containment == "windows_job"
+
+
+@requires_git
+def test_runner_failure_before_spawn_records_launch_pending(make_rig) -> None:
+    rig = make_rig()
+    rig.runner.add(Step(raises=ShimUnsafeArgs("launch failed")))
+    job = rig.submit(rig.plain())
+
+    rig.tick()
+
+    (attempt,) = rig.attempts(job)
+    assert attempt.containment == "launch_pending"
+    assert attempt.pid is None
 
 
 # --- limit with a surviving process; reason for unmeasured tree ---------------------------

@@ -142,17 +142,19 @@ dispatcher blocks the pool until the reported reset time, or by exponential back
 
 Recovery after restart: queued jobs are simply picked up again. Stored `running` jobs whose last
 attempt finished are finalized from the stored result; otherwise the dispatcher reaps the recorded
-harness process if its PID, image name and start time still match, re-measures the working tree,
-and finishes the job as `partial` or `failed` with `gateway_restarted`. A Windows job object's
-handle is deliberately not persisted: `KILL_ON_JOB_CLOSE` has already stopped its tree when the
-old gateway exited. Without a job object, recovery still checks only the harness PID; a descendant
-left behind by an already-exited harness is not discoverable and can escape both reaping and the
-`orphan_process` violation.
+harness tree if the leader's PID, image name and start time still match, re-measures the working
+tree, and finishes the job as `partial` or `failed` with `gateway_restarted`. Each launch records
+its containment. On Windows, successful Job Object assignment means `KILL_ON_JOB_CLOSE` stops
+the tree when the gateway exits. On POSIX, the harness PID is also its process group ID. Recovery
+checks the group even after the leader exits. A group that still exists without a verified leader
+is flagged because its numeric ID could have been reused. Descendants that leave the group are
+outside this check. Recovery records `orphan_process` and `changes_unknown` when it cannot
+confirm cleanup, including launches without recorded containment or without a Windows Job Object.
 
 Violations recorded on the job: `head_moved` (git HEAD changed during the attempt),
-`read_mode_files_changed`, `changes_unknown` (post-attempt tree measurement failed),
-`orphan_process` (the harness or a member of its Windows job survived its stop, or the recorded
-harness could not be reaped).
+`read_mode_files_changed`, `changes_unknown` (post-attempt tree measurement failed or restart
+recovery could not confirm process cleanup), `orphan_process` (a harness or descendant survived
+its stop, or restart recovery could not confirm process cleanup).
 
 ## Route choice
 
@@ -188,6 +190,12 @@ first), pacing score, `quality` (higher first), and route id. The score is
 `lag * 100 / max(1 - expected, 0.02) + weight` — the window's `urgency` in percentage points,
 plus a `weight` nudge. Levers resolve route → backend → pool default. Routes with no usage
 data get score 0 and sort after routes with data at equal priority.
+
+This intentionally concentrates eligible jobs on an under-used pool until it catches up, even
+when a comfortable pool has a higher-quality route. Tier and mode are hard eligibility checks;
+quality only breaks ties after priority, usage availability and pacing score. A lower `priority`
+on a route, backend or pool places it before the pace comparison, while `weight` offsets its
+pacing score.
 
 Pacing compares expected and actual usage per `pace` window, from the provider's facts only: the
 used share, the reset and the length `L` of the limit's period that ends at the reset. With
@@ -501,8 +509,13 @@ visible to the survivor check. On POSIX, stopping still uses `SIGTERM` then `SIG
 group. Output is streamed to per-attempt log files, capped at 20 MiB per stream with a truncation
 marker.
 Timeouts: per-job `timeout_s`, else `route.timeout_s`, else `tasks.default_timeout_s`
-(14400 s, a hard cap). A harness that produces no stdout or stderr for `tasks.idle_timeout_s`
-(600 s) is stopped as idle; `0` disables the check. An explicit per-job or route `timeout_s`
+(14400 s, a hard cap). The hard-cap clock starts when the runner begins the launch, before
+environment preparation and Job Object creation. The idle clock
+starts after successful process launch; on Windows this is after the suspended process has been
+assigned to its Job Object and resumed. Process startup therefore consumes the hard cap but not
+the idle budget. A launched harness with no stdout, stderr or other enabled sign of life for the
+full `tasks.idle_timeout_s` (600 s) is stopped as idle, before the hard cap when that cap is
+later; `0` disables the idle check. An explicit per-job or route `timeout_s`
 replaces the hard cap and accepts 30 to 14400 seconds inclusive. Configurations that previously
 loaded with a route `timeout_s` outside this range are now rejected with
 `routes[N].timeout_s: out of range 30..14400`. The idle limit still applies. Each adapter declares
@@ -517,9 +530,13 @@ character set.
 
 Live progress: while an attempt runs, the dispatcher keeps its in-memory state (`progress.py` —
 attempt number, route, start time, log paths, idle and hard-cap limits) and the runner hands it
-the attempt's liveness tracker. `GET /jobs/{id}/progress` turns that into the job status plus,
+the attempt's liveness tracker before the start callback, so progress during that callback uses
+the launch marker. `GET /jobs/{id}/progress` turns that into the job status plus,
 for a running attempt, elapsed time (the dispatcher's clock), the last sign of life with its age
-and the time left before the idle and hard-cap limits (the runner's monotonic clock), and the
+and the time left before the idle and hard-cap limits (the runner's monotonic clock). Before the
+launch marker, idle time left is the full configured budget. From the launch marker until the
+first sign of life it counts down from the marker, then from the latest sign of life. Hard-cap
+time left starts before launch. The response also includes the
 end of the attempt logs — read from the tail of the files in bounded chunks, joined like the
 stored log tail. Both tails mask recognized credentials before the final character limit.
 The live tail also removes job directory paths with `worktree.without_paths`.
@@ -602,8 +619,9 @@ and `prompt_chars` let exports omit the text), `attempts` (one row per attempt w
 snapshots, log tail, spend source, decision snapshot), `pool_blocks`, `spend`, `ratings` (note kept
 as hash + length only), `classifier_votes`, `task_profiles` (shadow work, skills, scope, source,
 taxonomy and extractor versions, brief status/hash, extractor error and latency), and `settings`
-(atomic flags, panel epoch, export salt). Schema version 13 adds `task_profiles` and
-`optimizer_decisions`. Purge removes both tables' rows with their jobs.
+(atomic flags, panel epoch, export salt). Schema version 13 added `task_profiles` and
+`optimizer_decisions`; version 14 adds `attempts.containment`. Purge removes both tables' rows
+with their jobs.
 The `jobs` table also carries the idempotency key of a submit in the columns `request_caller` and
 `request_id`, with a UNIQUE index on the pair: a second job with the same key cannot be inserted,
 and a NULL `request_id` never collides because SQLite treats NULLs as distinct. The key lives as
