@@ -244,6 +244,44 @@ def run_job(api: TestClient, rig: Rig, **body) -> dict[str, Any]:
     return response.json()
 
 
+@requires_git
+def test_job_credential_rejects_nested_write_in_the_same_repository(api, rig) -> None:
+    repo = rig.repo()
+    parent_id = post(api, rig, scenario="sleep 60", cwd=repo, mode="write")
+    rig.dispatcher.tick()
+    deadline = time.monotonic() + 10
+    while not rig.dispatcher._active and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert rig.dispatcher._active
+    token = rig.dispatcher.credentials.issue(parent_id)
+    writers = dict(rig.dispatcher._writers)
+
+    try:
+        approval = api.post(f"/api/v1/jobs/{parent_id}/approve", headers=bearer(token))
+        assert approval.status_code == 403
+        assert approval.json()["error"]["code"] == "forbidden"
+
+        response = api.post(
+            "/api/v1/jobs",
+            json=rig.body(cwd=repo, mode="write"),
+            headers=bearer(token),
+        )
+
+        assert response.status_code == 422, response.text
+        assert response.json()["error"]["code"] == "nested_job"
+        assert parent_id in response.json()["error"]["message"]
+        assert [job.id for job in rig.jobs.list()] == [parent_id]
+        assert len(rig.dispatcher._active) == 1
+        assert rig.dispatcher._writers == writers
+    finally:
+        rig.dispatcher.cancel(parent_id)
+        rig.drive(parent_id)
+
+    expired = api.get("/api/v1/snapshot", headers=bearer(token))
+    assert expired.status_code == 401
+    assert expired.json()["error"]["code"] == "unauthorized"
+
+
 JOB_FIELDS = {
     "id",
     "status",

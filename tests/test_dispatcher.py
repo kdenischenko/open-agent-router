@@ -1024,6 +1024,28 @@ def test_queued_running_completed(make_rig) -> None:
 
 
 @requires_git
+def test_attempt_gets_a_job_credential_that_dies_with_the_job(make_rig) -> None:
+    rig = make_rig(ImmediateExecutor())
+    authenticated: list[str | None] = []
+
+    def check_credential(cwd: Path) -> None:
+        token = rig.runner.calls[0].inv.env["AGENT_ROUTER_JOB_TOKEN"]
+        authenticated.append(rig.dispatcher.credentials.job_for(token))
+
+    rig.runner.add(Step(action=check_credential))
+    job = rig.submit(rig.plain())
+
+    rig.tick()
+    rig.tick()
+
+    token = rig.runner.calls[0].inv.env["AGENT_ROUTER_JOB_TOKEN"]
+    assert rig.runner.calls[0].inv.env["AGENT_ROUTER_TOKEN"] == token
+    assert authenticated == [job.id]
+    assert rig.status(job) == "completed"
+    assert rig.dispatcher.credentials.job_for(token) is None
+
+
+@requires_git
 def test_timeout_comes_from_request(make_rig) -> None:
     rig = make_rig()
     rig.submit(rig.plain(), timeout_s=90)

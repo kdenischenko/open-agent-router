@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from agent_router import registry
-from agent_router.auth import PanelAuth, Tokens
+from agent_router.auth import JobCredentials, PanelAuth, Tokens
 from agent_router.classifier import snapshot_classifier
 from agent_router.clock import Clock, to_utc
 from agent_router.config import Config, ConfigError, Mode, Pool, Tier, UsageSettings
@@ -364,6 +364,7 @@ class Gateway:
         self.bus = bus
         self.dispatcher = dispatcher
         self.jobs: JobStore | None = None if dispatcher is None else dispatcher.jobs
+        self.job_credentials = JobCredentials() if dispatcher is None else dispatcher.credentials
         self.waiters = AsyncWaiters()
         migrate_jobs_schema(store)
         self.settings = SqliteSettings(store)

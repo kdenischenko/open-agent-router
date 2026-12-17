@@ -677,6 +677,43 @@ def test_result_reads_job_with_client_token(runner: CliRunner, gateway: FakeGate
     assert gateway.tokens_used == [gateway.client_token]
 
 
+def test_client_command_inside_a_job_prefers_its_job_credential(
+    runner: CliRunner, gateway: FakeGateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AGENT_ROUTER_JOB_TOKEN", "job-credential")
+
+    result = runner.invoke(cli.app, ["result", "job-1"])
+
+    assert result.exit_code == 0
+    assert gateway.tokens_used == ["job-credential"]
+
+
+def test_admin_command_inside_a_job_still_requires_the_admin_token(
+    gateway: FakeGateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AGENT_ROUTER_JOB_TOKEN", "job-credential")
+
+    cli_common._gateway(admin=True)
+
+    assert gateway.tokens_used == [gateway.admin_token]
+
+
+def test_nested_job_rejection_reaches_the_cli_user(
+    runner: CliRunner, gateway: FakeGateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AGENT_ROUTER_JOB_TOKEN", "job-credential")
+    gateway.error = GatewayError(
+        422, "nested_job", "gateway jobs cannot submit nested jobs: parent job j_parent"
+    )
+
+    result = runner.invoke(cli.app, ["run", "--no-wait", _RUN_PROMPT])
+
+    assert result.exit_code == 6
+    assert "request denied" in result.stderr
+    assert "parent job j_parent" in result.stderr
+    assert gateway.tokens_used == ["job-credential"]
+
+
 # --- ratings ------------------------------------------------------------------------
 
 
