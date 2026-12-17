@@ -72,7 +72,8 @@ Flow per dispatcher tick:
    adds no cap. The policy skips a route at capacity, and `advice` reports the scope and
    current count in the exclusion reason. If capacity is the only obstacle for any matching
    route, the job stays queued until a later tick. This also applies to pinned and approved
-   routes. `status` and the snapshot API show active counts and configured caps. The API
+   routes. `status` and the snapshot API show active counts and configured caps. The
+   exclusion carries the reason code `at_capacity`. The API
    adds `concurrency.routes` and `concurrency.pools` when a cap is configured. Each capped
    entry is keyed by ID and reports `running` and `max_parallel`.
    With no matching route, a job becomes `declined` if a confirmation was refused earlier,
@@ -218,7 +219,9 @@ history its length, and so its pace, is unknown. The configured window `duration
 the pace. The same
 function backs the `advice` API and CLI, so the shown recommendation is exactly what a job with
 the same tier, mode and caller would get. `GET /advice` takes `review_of` as a job id; its
-`preferred` field is always an empty list.
+`preferred` field is always an empty list. Each chosen and excluded entry includes a stable
+`code` alongside its display `reason`. The snapshot uses the same codes for active pool
+closures and exhausted windows. See [MCP reason codes](MCP.md#advice-reason-codes).
 
 Advice puts one line per pool above the routes in CLI output. HTTP and MCP return the same summary
 in `pool_summary`, keyed by pool ID with a list of windows. Each window has `id`, `used` (quota share),
