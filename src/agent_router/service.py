@@ -24,6 +24,7 @@ from agent_router.pacing import PoolStatus, WindowPace, pool_status
 from agent_router.policy import (
     Decision,
     PoolBlock,
+    ReasonCode,
     RouteRequest,
     RouteView,
     Snapshot,
@@ -190,6 +191,7 @@ def _window_json(pace: WindowPace, now: datetime, observation_source: str | None
         "estimated": state.estimated,
         "estimated_prices": state.estimated_prices,
         "blocked": pace.blocked,
+        "code": ReasonCode.WINDOW_EXHAUSTED if pace.blocked else None,
         "note": state.note,
     }
 
@@ -289,7 +291,7 @@ def snapshot_json(
                 "reserve_hit": status.reserve_hit,
                 "block": None
                 if block is None
-                else {"until": _iso(block.until), "reason": block.reason},
+                else {"until": _iso(block.until), "reason": block.reason, "code": block.code},
                 "via_gateway": None if jobs is None else _via_gateway(jobs, status),
                 "counter_sampled_at": None if sampled is None else _iso(sampled.sampled_at),
                 "windows": [
@@ -331,6 +333,7 @@ def decision_json(
             "route": entry.route.id,
             "pool": entry.route.pool,
             "reason": entry.reason,
+            "code": entry.code,
             "note": getattr(entry, "note", None),
         }
 
