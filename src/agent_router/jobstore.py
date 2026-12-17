@@ -1,4 +1,4 @@
-"""Job store: the JobStore protocol and a SQLite implementation (schema version 13)."""
+"""Job store: the JobStore protocol and a SQLite implementation."""
 
 from __future__ import annotations
 
@@ -400,6 +400,7 @@ def migrate_jobs_schema(store: Store) -> None:
     store.migrate(11, _SCHEMA_V11)
     store.migrate(12, ["ALTER TABLE observations ADD COLUMN length_s INTEGER"])
     store.migrate(13, _SCHEMA_V13)
+    store.migrate(14, ["ALTER TABLE attempts ADD COLUMN containment TEXT"])
     # a new migration also raises store.LATEST_SCHEMA
 
 
@@ -408,6 +409,7 @@ _ATTEMPT_COLUMNS = (
     " tokens_out, cost_usd, head_before, tree_before, log_tail, pid, exe_name, proc_started,"
     " result, spend_source, decision, cost_estimated"
 )
+_STORED_ATTEMPT_COLUMNS = _ATTEMPT_COLUMNS + ", containment"
 
 _SPEND_COLUMNS = (
     "pool, at, source, route, tokens_in, tokens_out, cost_usd, estimated, prices_version,"
@@ -523,6 +525,8 @@ def _job_data(job: Job) -> str:
             "preferred_routes": list(request.preferred_routes),
             "review_of": request.review_of,
             "request_id": request.request_id,
+            "result_path": request.result_path,
+            "overwrite": request.overwrite,
             "task_profile": None
             if request.task_profile is None
             else {
@@ -536,6 +540,7 @@ def _job_data(job: Job) -> str:
         "tier": job.tier,
         "tier_source": job.tier_source,
         "repo_root": None if job.repo_root is None else str(job.repo_root),
+        "worktree_project": job.worktree_project,
         "route": job.route,
         "reason": job.reason,
         "approval_route": job.approval_route,
@@ -546,6 +551,8 @@ def _job_data(job: Job) -> str:
         "excluded_pools": sorted(job.excluded_pools),
         "cancel_requested": job.cancel_requested,
         "text": job.text,
+        "result_size": job.result_size,
+        "result_head": job.result_head,
         "changed_files": None if job.changed_files is None else list(job.changed_files),
         "violations": list(job.violations),
         "error_code": job.error_code,
@@ -582,6 +589,8 @@ def _job(row: Sequence[Any]) -> Job:
             preferred_routes=tuple(request.get("preferred_routes", [])),
             review_of=request.get("review_of"),
             request_id=request.get("request_id"),
+            result_path=request.get("result_path"),
+            overwrite=request.get("overwrite", False),
             task_profile=None
             if request.get("task_profile") is None
             else TaskProfile(**request["task_profile"]),
@@ -590,6 +599,7 @@ def _job(row: Sequence[Any]) -> Job:
         tier=data["tier"],
         tier_source=data["tier_source"],
         repo_root=None if data["repo_root"] is None else Path(data["repo_root"]),
+        worktree_project=data.get("worktree_project"),
         route=data["route"],
         reason=data["reason"],
         approval_route=data["approval_route"],
@@ -600,6 +610,8 @@ def _job(row: Sequence[Any]) -> Job:
         excluded_pools=frozenset(data["excluded_pools"]),
         cancel_requested=bool(data["cancel_requested"]),
         text=data["text"],
+        result_size=data.get("result_size"),
+        result_head=data.get("result_head"),
         changed_files=None if changed is None else tuple(changed),
         no_changes=data.get("no_changes"),
         violations=tuple(data["violations"]),
@@ -642,6 +654,7 @@ def _attempt_values(a: Attempt) -> tuple[Any, ...]:
         a.spend_source,
         _decision_data(a.decision),
         int(a.cost_estimated),
+        a.containment,
     )
 
 
@@ -674,6 +687,7 @@ def _attempt(row: Sequence[Any]) -> Attempt:
         spend_source=row[18],
         decision=_decision(row[19]),
         cost_estimated=bool(row[20]),
+        containment=row[21] if len(row) > 21 else None,
     )
 
 
@@ -989,7 +1003,8 @@ class SqliteJobStore:
         if project is not None:
             conditions.append(
                 "job_project(json_extract(data, '$.repo_root'),"
-                " json_extract(data, '$.request.cwd')) = ?"
+                " json_extract(data, '$.request.cwd'),"
+                " json_extract(data, '$.worktree_project')) = ?"
             )
             params.append(project.casefold())
         if q is not None:
@@ -1009,9 +1024,8 @@ class SqliteJobStore:
         if project is not None:
             conn.create_function(
                 "job_project",
-                2,
-                lambda repo_root, cwd: job_project(repo_root, cwd)[0].casefold(),
-                deterministic=True,
+                3,
+                lambda root, cwd, project: job_project(root, cwd, project)[0].casefold(),
             )
         total = int(conn.execute(f"SELECT COUNT(*) FROM jobs{where}", params).fetchone()[0])
         rows = conn.execute(
@@ -1185,15 +1199,16 @@ class SqliteJobStore:
     # --- attempts --------------------------------------------------------------
 
     def add_attempt(self, a: Attempt) -> None:
-        marks = ", ".join("?" * 21)
+        marks = ", ".join("?" * 22)
         with self._store.transaction() as conn:
             conn.execute(
-                f"INSERT INTO attempts ({_ATTEMPT_COLUMNS}) VALUES ({marks})", _attempt_values(a)
+                f"INSERT INTO attempts ({_STORED_ATTEMPT_COLUMNS}) VALUES ({marks})",
+                _attempt_values(a),
             )
 
     def start_attempt(self, job: Job, a: Attempt) -> None:
         """The attempt row and the job row are one transaction."""
-        marks = ", ".join("?" * 21)
+        marks = ", ".join("?" * 22)
         with self._store.transaction() as conn:
             done = conn.execute(
                 "UPDATE jobs SET status = ?, finished_at = ?, data = ? WHERE id = ?",
@@ -1202,7 +1217,8 @@ class SqliteJobStore:
             if done.rowcount != 1:
                 raise KeyError(job.id)
             conn.execute(
-                f"INSERT INTO attempts ({_ATTEMPT_COLUMNS}) VALUES ({marks})", _attempt_values(a)
+                f"INSERT INTO attempts ({_STORED_ATTEMPT_COLUMNS}) VALUES ({marks})",
+                _attempt_values(a),
             )
 
     @staticmethod
@@ -1223,7 +1239,7 @@ class SqliteJobStore:
                 " outcome = ?, duration_s = ?, tokens_in = ?, tokens_out = ?, cost_usd = ?,"
                 " head_before = ?, tree_before = ?, log_tail = ?, pid = ?, exe_name = ?,"
                 " proc_started = ?, result = ?, spend_source = ?, decision = ?,"
-                " cost_estimated = ?"
+                " cost_estimated = ?, containment = ?"
                 " WHERE job_id = ? AND n = ?",
                 (*values[2:], a.job_id, a.n),
             )
@@ -1235,7 +1251,7 @@ class SqliteJobStore:
 
     def attempts(self, job_id: str) -> builtins.list[Attempt]:
         rows = self._store.connection().execute(
-            f"SELECT {_ATTEMPT_COLUMNS} FROM attempts WHERE job_id = ? ORDER BY n", (job_id,)
+            f"SELECT {_STORED_ATTEMPT_COLUMNS} FROM attempts WHERE job_id = ? ORDER BY n", (job_id,)
         )
         return [_attempt(row) for row in rows.fetchall()]
 

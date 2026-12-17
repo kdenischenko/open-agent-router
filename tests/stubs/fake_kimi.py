@@ -7,6 +7,8 @@ prompt, read from the argument or from the file the gateway points to, reached t
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -27,6 +29,16 @@ def task_text(argv: list[str]) -> str:
 
 
 def main(argv: list[str]) -> int:
+    if journal := os.environ.get("TEST_KIMI_CRASH_JOURNAL"):
+        Path("stub-write.txt").write_text("written before the crash\n", encoding="utf-8")
+        child = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(120)"],
+            stdin=subprocess.DEVNULL,
+        )
+        with Path(journal).open("a", encoding="utf-8") as log:
+            log.write(f"{os.getppid()} {os.getpid()} {child.pid}\n")
+        return child.wait()
+
     lines = [line for line in task_text(argv).splitlines() if line.strip()]
     events = [
         {"role": "meta", "type": "system.version", "version": "0.0.0"},

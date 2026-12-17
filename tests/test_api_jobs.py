@@ -294,6 +294,24 @@ def test_job_runs_to_success_and_has_fields(api, rig) -> None:
 
 
 @requires_git
+def test_read_file_result_is_compact_unless_text_is_requested(api, rig) -> None:
+    job = run_job(api, rig, result_path="report.md")
+    assert job["status"] == "completed"
+    assert job["result_path"] == "report.md"
+    assert job["result_size"] == len(b"exiting")
+    assert job["result_head"] == "exiting"
+    assert job["text"] is None
+    for suffix in ("", "/wait"):
+        url = f"/api/v1/jobs/{job['id']}{suffix}"
+        compact = api.get(url, params={"include_text": "false"}, headers=cl(rig)).json()
+        assert compact["result_head"] == "exiting"
+        assert compact["text"] is None
+        assert compact["log_tail"] is None
+        full = api.get(url, params={"include_text": "true"}, headers=cl(rig)).json()
+        assert full["text"] == "exiting"
+
+
+@requires_git
 def test_job_json_has_null_classifier_fields_by_default(api, rig) -> None:
     job_id = post(api, rig)
     job = api.get(f"/api/v1/jobs/{job_id}", headers=cl(rig)).json()
@@ -1681,6 +1699,13 @@ def test_wait_releases_waiter_when_client_drops_connection(live_gateway) -> None
 def test_failed_startup_still_releases_resources(make_rig, monkeypatch) -> None:
     rig = make_rig(background=True)
     closed: list[str] = []
+    samplers: list[threading.Thread] = []
+    real_start = api_module.Background.start
+
+    def recording_start(background, name, target) -> None:
+        real_start(background, name, target)
+        if name == "counter-sampler":
+            samplers.append(background._threads[-1])
 
     def broken_recover() -> None:
         raise RuntimeError("recover failed")
@@ -1693,11 +1718,13 @@ def test_failed_startup_still_releases_resources(make_rig, monkeypatch) -> None:
 
     monkeypatch.setattr(rig.dispatcher, "recover", broken_recover)
     monkeypatch.setattr(rig.jobs, "close", recording_close)
+    monkeypatch.setattr(api_module.Background, "start", recording_start)
     with pytest.raises(RuntimeError), TestClient(rig.app, base_url=BASE_URL):
         pass
     assert closed == ["jobs"]
-    alive = [x for x in threading.enumerate() if x.name == "counter-sampler" and x.is_alive()]
-    assert not alive
+    (sampler,) = samplers
+    sampler.join(timeout=5)
+    assert not sampler.is_alive()
 
 
 @requires_git
@@ -1717,7 +1744,7 @@ def test_app_stop_is_bounded_with_stuck_attempt(make_rig) -> None:
             is_final_line=None,
             is_progress_line=None,
             exit_grace_s=60,
-            on_start=None,
+            on_spawn=None,
             idle_timeout_s=None,
             quiet_while_working=False,
             on_liveness=None,
@@ -1872,6 +1899,21 @@ def test_request_id_is_scoped_per_caller(api, rig) -> None:
 
     assert mine.status_code == 201 and anonymous.status_code == 201
     assert mine.json()["job_id"] != anonymous.json()["job_id"]
+
+    before = rig.jobs.list(limit=10)
+    path = "/api/v1/jobs/by-request-id"
+    params = {"request_id": "req-1"}
+    for caller, expected in (("agent-a", mine), (None, anonymous)):
+        query = {**params, "caller": caller} if caller else params
+        response = api.get(path, params=query, headers=cl(rig))
+        assert response.status_code == 200
+        assert response.json()["id"] == expected.json()["job_id"]
+
+    for headers in (cl(rig), adm(rig)):
+        response = api.get(path, params={**params, "caller": "kimi-code"}, headers=headers)
+        assert response.status_code == 404
+        assert response.json()["error"]["code"] == "not_found"
+    assert rig.jobs.list(limit=10) == before
 
 
 @requires_git

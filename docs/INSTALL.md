@@ -652,11 +652,10 @@ Set `log_max_bytes` (default `5242880`, or 5 MiB) and `log_backup_count` (defaul
 `[server]` in `config.toml`, then restart the gateway. Both values are integers.
 Set the size to `0` to disable rotation, and keep the backup count at `1` or higher.
 A record larger than the configured size is shortened in the file. On Windows, an open
-reader can temporarily block rotation. The gateway keeps appending and retries on the next
-record. Rotation renames the backups before the active file, so each blocked attempt discards
-the oldest backup while records in the active file are not lost. Close a reader that you no
-longer need: repeated blocked attempts can leave fewer backups than configured, with gaps in
-their numbering. A file that grew past the limit while rotation was blocked or during an update
+reader of the active log can temporarily block rotation. The gateway keeps appending and
+retries on the next record. Existing backups stay unchanged while the reader blocks rotation.
+After the reader closes, the next rotation shifts the backups and saves the active log as
+`serve.log.1`. A file that grew past the limit while rotation was blocked or during an update
 can remain oversized until its backup expires.
 
 **Start automatically on Linux with a `systemd --user` unit.** Root is not required. Create
@@ -805,8 +804,12 @@ agent-router wait <job-id>
 ```
 
 `advice` shows which routes are suitable and why the others are excluded: the gateway's own
-choice, the one a job without `--route` gets. To run elsewhere, pin `--route`; excluding
-pools or preferring routes is rejected with `routing_override`. `run --no-wait` prints the
+choice, the one a job without `--route` gets. The pool lines above the routes show each
+window's used share, elapsed share, gap to pace and reset time. Check these lines before
+pinning `--route`, before starting a batch and again during a long batch.
+
+To run elsewhere, pin `--route`; excluding pools or preferring routes is rejected with
+`routing_override`. `run --no-wait` prints the
 job id. The template routes have `confirm = true`, so the job waits until you
 approve it with `agent-router approve` or on the dashboard; a route with `confirm = false`
 starts at once. Without `--no-wait`, `run` waits up to 100 seconds and prints
