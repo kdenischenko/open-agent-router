@@ -310,6 +310,7 @@ JOB_FIELDS = {
     "rating",
     "cancel_requested",
     "task_profile",
+    "same_model",
 }
 
 
@@ -330,7 +331,12 @@ def test_job_runs_to_success_and_has_fields(api, rig) -> None:
     assert attempt["route"] == "fake/main" and attempt["pool"] == "pool-a"
     assert attempt["timeout_kind"] is None
     assert attempt["tokens_in"] == 3 and attempt["tokens_out"] == 2
+    assert job["same_model"] is False
     assert job["created_at"] and job["finished_at"]
+
+    detail = api.get(f"/api/v1/jobs/{job['id']}?verbose=true", headers=cl(rig)).json()
+    assert detail["attempts"][0]["observed_model"] is None
+    assert detail["attempts"][0]["model_evidence"] == "unknown"
 
 
 @requires_git

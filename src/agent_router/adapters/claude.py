@@ -10,7 +10,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from agent_router.adapters.base import RunOutcome, as_int, executable, json_lines, settle
+from agent_router.adapters.base import (
+    ModelObservation,
+    RunOutcome,
+    as_int,
+    executable,
+    json_lines,
+    settle,
+)
 from agent_router.config import Mode
 from agent_router.registry import HarnessSpec
 from agent_router.runner import Invocation, ResolvedExecutable
@@ -128,6 +135,17 @@ class ClaudeAdapter:
             session_id=session if isinstance(session, str) else None,
             limit_reset_at=_limit_reset(rate_limit),
         )
+
+    def observe_model(self, stdout: str, model: str) -> ModelObservation:
+        _, events, _ = _result_object(stdout)
+        for event in reversed(events):
+            if event.get("type") != "assistant":
+                continue
+            message = event.get("message")
+            reported = message.get("model") if isinstance(message, dict) else None
+            if isinstance(reported, str) and reported.strip():
+                return ModelObservation.reported(reported)
+        return ModelObservation.argument(model)
 
     def is_final_line(self, line: str) -> bool:
         events, _ = json_lines(line)

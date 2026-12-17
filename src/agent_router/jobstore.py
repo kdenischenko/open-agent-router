@@ -346,6 +346,11 @@ _SCHEMA_V13 = (
     "CREATE INDEX task_profiles_work ON task_profiles (work, source)",
 )
 
+_SCHEMA_V16 = (
+    "ALTER TABLE attempts ADD COLUMN observed_model TEXT",
+    "ALTER TABLE attempts ADD COLUMN model_evidence TEXT NOT NULL DEFAULT 'unknown'",
+)
+
 
 def _newer(alias: str, condition: str = "") -> str:
     """SQL: an observation of the candidate's window recorded after the candidate."""
@@ -409,6 +414,7 @@ def migrate_jobs_schema(store: Store) -> None:
     store.migrate(13, _SCHEMA_V13)
     store.migrate(14, ["ALTER TABLE attempts ADD COLUMN containment TEXT"])
     store.migrate(15, ["ALTER TABLE attempts ADD COLUMN patch_unavailable TEXT"])
+    store.migrate(16, _SCHEMA_V16)
     # a new migration also raises store.LATEST_SCHEMA
 
 
@@ -417,7 +423,7 @@ _ATTEMPT_COLUMNS = (
     " tokens_out, cost_usd, head_before, tree_before, log_tail, pid, exe_name, proc_started,"
     " result, spend_source, decision, cost_estimated, patch_unavailable"
 )
-_STORED_ATTEMPT_COLUMNS = _ATTEMPT_COLUMNS + ", containment"
+_STORED_ATTEMPT_COLUMNS = _ATTEMPT_COLUMNS + ", containment, observed_model, model_evidence"
 
 _SPEND_COLUMNS = (
     "pool, at, source, route, tokens_in, tokens_out, cost_usd, estimated, prices_version,"
@@ -568,6 +574,7 @@ def _job_data(job: Job) -> str:
         "classifier_tier": job.classifier_tier,
         "classifier_confidence": job.classifier_confidence,
         "runner": job.runner,
+        "same_model": job.same_model,
         "prompt_sha256": job.prompt_sha256,
         "prompt_chars": job.prompt_chars,
         "tier_pending": job.tier_pending,
@@ -628,6 +635,7 @@ def _job(row: Sequence[Any]) -> Job:
         classifier_tier=data["classifier_tier"],
         classifier_confidence=data["classifier_confidence"],
         runner=data["runner"],
+        same_model=bool(data.get("same_model", False)),
         created_at=from_us(created_at),
         finished_at=_moment(finished_at),
         prompt_sha256=data.get("prompt_sha256"),
@@ -664,6 +672,8 @@ def _attempt_values(a: Attempt) -> tuple[Any, ...]:
         int(a.cost_estimated),
         a.patch_unavailable,
         a.containment,
+        a.observed_model,
+        a.model_evidence,
     )
 
 
@@ -698,6 +708,8 @@ def _attempt(row: Sequence[Any]) -> Attempt:
         cost_estimated=bool(row[20]),
         patch_unavailable=row[21],
         containment=row[22] if len(row) > 22 else None,
+        observed_model=row[23] if len(row) > 23 else None,
+        model_evidence=row[24] if len(row) > 24 else "unknown",
     )
 
 
@@ -1209,7 +1221,7 @@ class SqliteJobStore:
     # --- attempts --------------------------------------------------------------
 
     def add_attempt(self, a: Attempt) -> None:
-        marks = ", ".join("?" * 23)
+        marks = ", ".join("?" * 25)
         with self._store.transaction() as conn:
             conn.execute(
                 f"INSERT INTO attempts ({_STORED_ATTEMPT_COLUMNS}) VALUES ({marks})",
@@ -1218,7 +1230,7 @@ class SqliteJobStore:
 
     def start_attempt(self, job: Job, a: Attempt) -> None:
         """The attempt row and the job row are one transaction."""
-        marks = ", ".join("?" * 23)
+        marks = ", ".join("?" * 25)
         with self._store.transaction() as conn:
             done = conn.execute(
                 "UPDATE jobs SET status = ?, finished_at = ?, data = ? WHERE id = ?",
@@ -1249,7 +1261,8 @@ class SqliteJobStore:
                 " outcome = ?, duration_s = ?, tokens_in = ?, tokens_out = ?, cost_usd = ?,"
                 " head_before = ?, tree_before = ?, log_tail = ?, pid = ?, exe_name = ?,"
                 " proc_started = ?, result = ?, spend_source = ?, decision = ?,"
-                " cost_estimated = ?, patch_unavailable = ?, containment = ?"
+                " cost_estimated = ?, patch_unavailable = ?, containment = ?,"
+                " observed_model = ?, model_evidence = ?"
                 " WHERE job_id = ? AND n = ?",
                 (*values[2:], a.job_id, a.n),
             )

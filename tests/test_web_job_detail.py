@@ -223,6 +223,18 @@ def test_attempt_duration_has_unit_and_missing_cost_is_dash(web, rig) -> None:
     assert re.search(r"<dt>\s*Cost\s*</dt>\s*<dd>\s*—\s*</dd>", items[1])
 
 
+def test_attempt_timeline_shows_the_observed_model_and_evidence(web, rig) -> None:
+    job = rig.add_job("completed", text="done")
+    add_attempt(rig, job, 1, observed_model="provider/model-1", model_evidence="reported")
+
+    text = job_page(web, job)
+
+    timeline = re.search(r'<ol\b(?=[^>]*class="attempt-timeline")[^>]*>(.*?)</ol>', text, re.S)
+    assert timeline is not None
+    assert "<dt>Observed model</dt>" in timeline.group(1)
+    assert "provider/model-1 (reported)" in timeline.group(1)
+
+
 def test_attempts_without_log_tail_say_no_output(web, rig) -> None:
     job = rig.add_job("failed")
     add_attempt(rig, job, 1, log_tail=None)

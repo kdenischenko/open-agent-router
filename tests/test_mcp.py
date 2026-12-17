@@ -726,6 +726,16 @@ def test_job_tools_omit_no_changes_when_the_api_omits_it(name: str) -> None:
 
 
 @pytest.mark.parametrize("name", ["wait_job", "job_result"])
+def test_job_tools_include_a_same_model_review_flag(name: str) -> None:
+    gateway = FakeGateway()
+    gateway.answer = {**_job_answer(), "same_model": True}
+
+    payload = _payload(_call(gateway, name, {"job_id": "j_1"}))
+
+    assert payload["same_model"] is True
+
+
+@pytest.mark.parametrize("name", ["wait_job", "job_result"])
 @pytest.mark.parametrize(("total", "as_tuple"), [(20, False), (25, False), (25, True)])
 def test_job_tools_cap_compact_changed_files(name: str, total: int, as_tuple: bool) -> None:
     gateway = FakeGateway()

@@ -104,13 +104,25 @@ The base compact response from `wait_job` and `job_result` includes `id`, `statu
 `no_changes`. The `changed_files` list contains at most the first 20 entries, and
 `changed_files_total` gives the full count. Both fields are `null` when the job has no
 changed-file list. For a job whose status is `failed`, the compact result also includes the
-last 20 lines of `log_tail` when text is enabled.
+last 20 lines of `log_tail` when text is enabled. A compact review result also includes
+`same_model: true` when the review and reviewed job provably ran the same model;
+otherwise the key is omitted.
 A compact `wait_job` that returns while the job is still `running` and text is enabled includes a short
 `progress` summary of the running attempt: route, elapsed seconds, last sign of life and the
 last output line; `job_progress` returns the full live progress including the output tail.
 
 Pass `verbose=true` to either tool to return the complete gateway job record, including the
-full `changed_files` list, `log_tail`, attempts and timestamps.
+full `changed_files` list, `log_tail`, attempts and timestamps. Every attempt has
+`observed_model` and `model_evidence`. Evidence is `reported` when harness output names the model
+that produced the run, `argument` when only the model CLI argument is known, or `unknown` when
+neither is available; `observed_model` is `null` for `unknown`.
+
+For a job with `review_of`, `same_model` is true only when the latest review and reviewed attempts
+both have `reported` evidence and non-empty model identifiers equal after trimming surrounding
+whitespace and applying Unicode case folding. Argument-only and unknown evidence never qualify,
+and different reported names remain different even when their routes share a configured model
+group. The flag only informs the caller: it does not change status, routing exclusions or retries,
+and does not submit another job.
 
 `wait_many` always returns bounded compact records: `id`, `status`, `route`, `text`,
 `text_truncated`, `changed_files`, `changed_files_total`, `changed_files_truncated` and `error`.

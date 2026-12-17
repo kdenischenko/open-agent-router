@@ -13,6 +13,7 @@ import pytest
 
 from agent_router.adapters import (
     MAX_ARG_CHARS,
+    ModelObservation,
     RunOutcome,
     looks_like_limit,
     with_preamble,
@@ -668,6 +669,31 @@ def test_claude_stream_limit_detection(
     assert outcome.status == "limit"
     assert outcome.error == "You've hit your limit · resets 3am (Europe/Berlin)"
     assert outcome.limit_reset_at == expected_reset
+
+
+# --- model observation ----------------------------------------------------------------
+
+
+def test_claude_reports_the_assistant_message_model_not_the_init_model() -> None:
+    observed = claude.observe_model(sample("claude_stream_read.jsonl"), "claude-haiku-5-5")
+
+    assert observed == ModelObservation("claude-sonnet-5-5", "reported")
+
+
+def test_claude_falls_back_to_the_model_argument() -> None:
+    assert claude.observe_model(sample("claude_ok.json"), "sonnet") == ModelObservation(
+        "sonnet", "argument"
+    )
+
+
+@pytest.mark.parametrize("name", ["kimi", "opencode", "codex"])
+def test_adapter_reports_only_the_model_argument(name: str) -> None:
+    adapter = load_harness(name).adapter
+
+    assert adapter.observe_model("", "provider/model-1") == ModelObservation(
+        "provider/model-1", "argument"
+    )
+    assert adapter.observe_model("", "") == ModelObservation(None, "unknown")
 
 
 # --- shared cases ---------------------------------------------------------------------
