@@ -51,6 +51,47 @@ def test_plain_get_keeps_short_timeout_and_drops_none() -> None:
     assert seen[0].extensions["timeout"]["read"] == 5
 
 
+def test_post_can_extend_only_the_read_timeout() -> None:
+    client, seen = capture()
+    client.post("/api/v1/usage/refresh", {}, timeout=(5.0, 65.0))
+    assert seen[0].extensions["timeout"] == {
+        "connect": 5.0,
+        "read": 65.0,
+        "write": 5.0,
+        "pool": 5.0,
+    }
+
+
+def test_plain_post_keeps_short_timeout() -> None:
+    client, seen = capture()
+    client.post("/api/v1/observations", {})
+    assert seen[0].extensions["timeout"]["read"] == 5
+
+
+def test_httpx_read_timeout_is_distinct_from_unavailable() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("slow response", request=request)
+
+    client = GatewayClient(
+        "http://127.0.0.1:8788", "t", client=httpx.Client(transport=httpx.MockTransport(handler))
+    )
+    with pytest.raises(GatewayUnavailable) as caught:
+        client.post("/api/v1/usage/refresh", {})
+    assert type(caught.value) is not GatewayUnavailable
+
+
+def test_httpx_connect_timeout_remains_unavailable() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectTimeout("no listener", request=request)
+
+    client = GatewayClient(
+        "http://127.0.0.1:8788", "t", client=httpx.Client(transport=httpx.MockTransport(handler))
+    )
+    with pytest.raises(GatewayUnavailable) as caught:
+        client.post("/api/v1/usage/refresh", {})
+    assert type(caught.value) is GatewayUnavailable
+
+
 # --- default client: http.client, no proxy, no redirects ----------------------------------
 
 
@@ -156,6 +197,14 @@ def test_wait_keeps_short_connect_timeout(monkeypatch: pytest.MonkeyPatch) -> No
         client.get("/api/v1/jobs/j-1/wait", timeout=100)
         client.get("/api/v1/jobs")
     assert seen == [("connect", 5.0), ("read", 115.0), ("connect", 5.0), ("read", 5.0)]
+
+
+def test_urllib_read_timeout_is_distinct_from_unavailable() -> None:
+    with http_server(body=b'{"read": []}', delay_s=0.1) as (url, _):
+        client = GatewayClient(url, TOKEN, timeout=0.05)
+        with pytest.raises(GatewayUnavailable) as caught:
+            client._request("POST", "/api/v1/usage/refresh", json={}, timeout=(5.0, 0.05))
+    assert type(caught.value) is not GatewayUnavailable
 
 
 @pytest.mark.parametrize(
