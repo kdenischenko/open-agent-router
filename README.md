@@ -29,8 +29,9 @@ gateway that keeps your subscriptions busy without surprises:
 - **Subscriptions do not sit idle.** The gateway tracks usage in every limit window and
   prefers the pool that is furthest behind its pace for the time left in the window. When one
   window is far behind its pace, its pool takes every job it can serve until it catches up.
-  This is intended — the under-used subscription is spent first — and `priority` and `weight`
-  in the config change the order.
+  This is intended — the under-used subscription is spent first. Lower `priority` values win
+  before pace is compared, while `weight` adjusts the pace score; both can be set on a route,
+  backend or pool. Quality only breaks ties after priority, usage availability and pace score.
 - **Limits do not surprise you.** A pool that reports a limit is blocked until its reset;
   on a usage limit and on an executor error the job moves to another route. A writing
   attempt that already changed files ends `partial` and is not retried.

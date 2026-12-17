@@ -172,6 +172,12 @@ first), pacing score, `quality` (higher first), and route id. The score is
 plus a `weight` nudge. Levers resolve route → backend → pool default. Routes with no usage
 data get score 0 and sort after routes with data at equal priority.
 
+This intentionally concentrates eligible jobs on an under-used pool until it catches up, even
+when a comfortable pool has a higher-quality route. Tier and mode are hard eligibility checks;
+quality only breaks ties after priority, usage availability and pacing score. A lower `priority`
+on a route, backend or pool places it before the pace comparison, while `weight` offsets its
+pacing score.
+
 Pacing compares expected and actual usage per `pace` window, from the provider's facts only: the
 used share, the reset and the length `L` of the limit's period that ends at the reset. With
 `elapsed = L - (reset - now)`, `expected = clamp(elapsed / L, 0, 1)` is the elapsed share of the
