@@ -10,7 +10,7 @@ from collections.abc import Callable
 from agent_router import worktree
 from agent_router.dispatcher_support import _CWD_CHANGED, _cwd_matches, _measurement_tail
 from agent_router.jobs import Attempt, Job
-from agent_router.runner import PROC_START_TOLERANCE_S, ProcessQueryError
+from agent_router.runner import PROC_START_TOLERANCE_S, ProcessQueryError, _group_alive
 
 REAP_RETRY_PAUSE_S = 0.5  # pause before retrying the failed first process query in _reap
 _RECOVER_LIST = 1000
@@ -33,10 +33,20 @@ def reap_process(
     kill: Callable[[int], None],
     wait_s: float,
 ) -> bool:
-    """Kills only a process with a confirmed image and creation time."""
+    """Reaps a verified harness and checks whether its containment is clear."""
     pid = attempt.pid
     if pid is None:
-        return True
+        return attempt.containment != "launch_pending"
+
+    def containment_clear() -> bool:
+        if attempt.containment == "posix_group":
+            # A group can outlive its leader. A numeric group ID alone does not authorize a kill.
+            try:
+                return not _group_alive(pid)
+            except (OSError, AttributeError):
+                return False
+        return attempt.containment == "windows_job"
+
     deadline = time.monotonic() + wait_s
     try:
         name = image(pid)
@@ -47,16 +57,16 @@ def reap_process(
         except ProcessQueryError:
             return False
     if name is None:
-        return True
+        return containment_clear()
     if attempt.proc_started is None:
         return False
     if attempt.exe_name and name.lower() != attempt.exe_name.lower():
-        return True
+        return containment_clear()
     current_start = started(pid)
     if current_start is None:
         return False
     if abs(current_start - attempt.proc_started) > PROC_START_TOLERANCE_S:
-        return True  # the PID belongs to a foreign process: leave it alone
+        return containment_clear()
     if not attempt.exe_name:
         return False  # our process, but the image is unconfirmed: do not kill
     expected = attempt.exe_name.lower()
@@ -72,7 +82,10 @@ def reap_process(
         kill(pid)
     while True:  # one check after the kill is mandatory even if queries ate the deadline
         if not alive():
-            return True
+            if attempt.containment != "posix_group":
+                return containment_clear()
+            if containment_clear():
+                return True
         if time.monotonic() >= deadline:
             return False
         time.sleep(0.05)
@@ -124,12 +137,14 @@ class RecoveryMixin:
         violations = list(job.violations)
         unfinished = [a for a in attempts if a.finished_at is None]
         for attempt in unfinished or attempts[-1:]:
-            if (
-                attempt.finished_at is None
-                and not self._reap(attempt)
-                and "orphan_process" not in violations
-            ):
-                violations.append("orphan_process")
+            if attempt.finished_at is None and not self._reap(attempt):
+                for violation in ("orphan_process", "changes_unknown"):
+                    if violation not in violations:
+                        violations.append(violation)
+                if job.violations != tuple(violations):
+                    # Preserve the uncertainty if recovery stops after finalizing the attempt.
+                    job.violations = tuple(violations)
+                    self.jobs.update(job)
             if in_git and attempt.tree_before is not None:
                 try:
                     if checked is not None and not _cwd_matches(job, checked):

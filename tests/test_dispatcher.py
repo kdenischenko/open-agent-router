@@ -31,7 +31,13 @@ from agent_router.events import Event, EventBus
 from agent_router.jobs import Attempt, Job, JobRequest, RequestRejected, Vote, WrongState
 from agent_router.policy import PoolBlock
 from agent_router.registry import HarnessSpec
-from agent_router.runner import Invocation, ProcessQueryError, ProcessResult, ResolvedExecutable
+from agent_router.runner import (
+    Invocation,
+    ProcessQueryError,
+    ProcessResult,
+    ResolvedExecutable,
+    ShimUnsafeArgs,
+)
 from agent_router.store import Observation
 from helpers import break_index, git, make_empty_git_repo, make_git_repo, requires_git, write_config
 
@@ -93,6 +99,7 @@ class ScriptRunner:
         idle_timeout_s=None,
         quiet_while_working=False,
         on_liveness=None,
+        on_spawn=None,
     ) -> ProcessResult:
         step = self.steps.popleft() if self.steps else Step()
         self.calls.append(Call(inv, cwd, timeout_s, cancel, idle_timeout_s, quiet_while_working))
@@ -109,6 +116,8 @@ class ScriptRunner:
             )
         if step.raises is not None:
             raise step.raises
+        if on_spawn is not None:
+            on_spawn(step.pid, "windows_job")
         if on_start is not None:
             on_start(step.pid)
         step.started.set()
@@ -1864,6 +1873,7 @@ def orphan(
     pid: int | None = None,
     exe: str | None = None,
     started: float | None = 1000.0,
+    containment: str | None = "windows_job",
 ) -> Job:
     """A running job with an unfinished attempt, as after a gateway crash.
 
@@ -1886,7 +1896,15 @@ def orphan(
     )
     rig.jobs.create(job)
     attempt = Attempt(
-        job.id, 1, "a/main", "pool-a", rig.clock.now(), pid=pid, exe_name=exe, proc_started=recorded
+        job.id,
+        1,
+        "a/main",
+        "pool-a",
+        rig.clock.now(),
+        pid=pid,
+        exe_name=exe,
+        proc_started=recorded,
+        containment=containment if pid is not None else None,
     )
     attempt.head_before = worktree.head(cwd)
     attempt.tree_before = worktree.tree_snapshot(cwd)
@@ -1949,7 +1967,7 @@ def test_recover_leaves_foreign_pid_and_reports_survivor(make_rig) -> None:
     assert rig.killed == [556]
     assert rig.job(foreign).violations == ()
     done = rig.job(survivor)
-    assert done.violations == ("orphan_process",)
+    assert done.violations == ("orphan_process", "changes_unknown")
     assert (done.status, done.error_code) == ("failed", "gateway_restarted")
 
 
@@ -1962,7 +1980,7 @@ def test_recover_survivor_makes_writer_partial(make_rig) -> None:
     rig.images[556] = "harness.exe"  # does not die
     rig.dispatcher.recover()
     done = rig.job(job)
-    assert done.violations == ("orphan_process",)
+    assert done.violations == ("orphan_process", "changes_unknown")
     assert (done.status, done.error_code) == ("partial", "gateway_restarted")
     assert done.changed_files == ()
 
@@ -3536,17 +3554,62 @@ def test_reap_unconfirmed_identity_does_not_kill(make_rig, case: str) -> None:
     done = rig.job(job)
     assert rig.killed == []
     assert (done.status, done.error_code) == ("failed", "gateway_restarted")
-    assert done.violations == ("orphan_process",)
+    assert done.violations == ("orphan_process", "changes_unknown")
+
+
+@pytest.mark.parametrize(
+    ("containment", "group_alive", "clean"),
+    [
+        (None, False, False),
+        ("uncontained", False, False),
+        ("windows_job", False, True),
+        ("posix_group", False, True),
+        ("posix_group", True, False),
+    ],
+)
+@requires_git
+def test_reap_exited_harness_checks_containment(
+    make_rig, monkeypatch, containment: str | None, group_alive: bool, clean: bool
+) -> None:
+    rig = make_rig()
+    job = orphan(rig, rig.repo(), "write", pid=4242, exe="node.exe", containment=containment)
+    probes = []
+
+    def probe(pid: int) -> bool:
+        probes.append(pid)
+        return group_alive
+
+    monkeypatch.setattr("agent_router.dispatcher_recovery._group_alive", probe)
+    rig.restart().recover()
+    done = rig.job(job)
+    assert rig.killed == []
+    assert probes == ([4242] if containment == "posix_group" else [])
+    assert done.violations == (() if clean else ("orphan_process", "changes_unknown"))
+    assert (done.status, done.error_code) == ("failed" if clean else "partial", "gateway_restarted")
 
 
 @requires_git
-def test_reap_unconfirmed_identity_and_dead_pid_is_clean(make_rig) -> None:
+def test_recover_preserves_unconfirmed_containment_if_final_status_write_fails(
+    make_rig, monkeypatch
+) -> None:
     rig = make_rig()
-    job = orphan(rig, rig.repo(), "read", pid=4242, exe="node.exe", started=None)
+    job = orphan(rig, rig.repo(), "write")
+    (attempt,) = rig.attempts(job)
+    attempt.containment = "launch_pending"
+    rig.jobs.update_attempt(attempt)
+
+    dispatcher = rig.restart()
+    fail_once(monkeypatch, dispatcher, "_emergency")
+    with pytest.raises(dispatcher_module.RecoverFailed):
+        dispatcher.recover()
+    assert rig.attempts(job)[0].finished_at is not None
+    assert rig.status(job) == "running"
+
     rig.restart().recover()
     done = rig.job(job)
-    assert rig.killed == [] and done.violations == ()
-    assert (done.status, done.error_code) == ("failed", "gateway_restarted")
+    assert rig.killed == []
+    assert done.violations == ("orphan_process", "changes_unknown")
+    assert (done.status, done.error_code) == ("partial", "gateway_restarted")
 
 
 # --- a process query failure is not "process gone" ----------------------------------------
@@ -3616,6 +3679,20 @@ def test_on_start_records_process_start(make_rig) -> None:
     rig.tick()
     (attempt,) = rig.attempts(job)
     assert (attempt.pid, attempt.exe_name, attempt.proc_started) == (4242, "harness.exe", 1234.5)
+    assert attempt.containment == "windows_job"
+
+
+@requires_git
+def test_runner_failure_before_spawn_records_launch_pending(make_rig) -> None:
+    rig = make_rig()
+    rig.runner.add(Step(raises=ShimUnsafeArgs("launch failed")))
+    job = rig.submit(rig.plain())
+
+    rig.tick()
+
+    (attempt,) = rig.attempts(job)
+    assert attempt.containment == "launch_pending"
+    assert attempt.pid is None
 
 
 # --- limit with a surviving process; reason for unmeasured tree ---------------------------

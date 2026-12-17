@@ -125,17 +125,19 @@ dispatcher blocks the pool until the reported reset time, or by exponential back
 
 Recovery after restart: queued jobs are simply picked up again. Stored `running` jobs whose last
 attempt finished are finalized from the stored result; otherwise the dispatcher reaps the recorded
-harness process if its PID, image name and start time still match, re-measures the working tree,
-and finishes the job as `partial` or `failed` with `gateway_restarted`. A Windows job object's
-handle is deliberately not persisted: `KILL_ON_JOB_CLOSE` has already stopped its tree when the
-old gateway exited. Without a job object, recovery still checks only the harness PID; a descendant
-left behind by an already-exited harness is not discoverable and can escape both reaping and the
-`orphan_process` violation.
+harness tree if the leader's PID, image name and start time still match, re-measures the working
+tree, and finishes the job as `partial` or `failed` with `gateway_restarted`. Each launch records
+its containment. On Windows, successful Job Object assignment means `KILL_ON_JOB_CLOSE` stops
+the tree when the gateway exits. On POSIX, the harness PID is also its process group ID. Recovery
+checks the group even after the leader exits. A group that still exists without a verified leader
+is flagged because its numeric ID could have been reused. Descendants that leave the group are
+outside this check. Recovery records `orphan_process` and `changes_unknown` when it cannot
+confirm cleanup, including launches without recorded containment or without a Windows Job Object.
 
 Violations recorded on the job: `head_moved` (git HEAD changed during the attempt),
-`read_mode_files_changed`, `changes_unknown` (post-attempt tree measurement failed),
-`orphan_process` (the harness or a member of its Windows job survived its stop, or the recorded
-harness could not be reaped).
+`read_mode_files_changed`, `changes_unknown` (post-attempt tree measurement failed or restart
+recovery could not confirm process cleanup), `orphan_process` (a harness or descendant survived
+its stop, or restart recovery could not confirm process cleanup).
 
 ## Route choice
 
@@ -571,8 +573,9 @@ and `prompt_chars` let exports omit the text), `attempts` (one row per attempt w
 snapshots, log tail, spend source, decision snapshot), `pool_blocks`, `spend`, `ratings` (note kept
 as hash + length only), `classifier_votes`, `task_profiles` (shadow work, skills, scope, source,
 taxonomy and extractor versions, brief status/hash, extractor error and latency), and `settings`
-(atomic flags, panel epoch, export salt). Schema version 13 adds `task_profiles` and
-`optimizer_decisions`. Purge removes both tables' rows with their jobs.
+(atomic flags, panel epoch, export salt). Schema version 13 added `task_profiles` and
+`optimizer_decisions`; version 14 adds `attempts.containment`. Purge removes both tables' rows
+with their jobs.
 The `jobs` table also carries the idempotency key of a submit in the columns `request_caller` and
 `request_id`, with a UNIQUE index on the pair: a second job with the same key cannot be inserted,
 and a NULL `request_id` never collides because SQLite treats NULLs as distinct. The key lives as
