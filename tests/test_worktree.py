@@ -23,7 +23,14 @@ from agent_router.worktree import (
     tree_snapshot,
     without_paths,
 )
-from helpers import break_index, git, make_empty_git_repo, make_git_repo, requires_git
+from helpers import (
+    break_index,
+    git,
+    make_empty_git_repo,
+    make_git_repo,
+    requires_git,
+    set_local_identity,
+)
 
 _BACKSLASH = chr(92)
 _NAME = "someone"
@@ -898,6 +905,7 @@ def _repo_with_submodule(tmp_path: Path) -> tuple[Path, Path]:
         "module",
     )
     git(repo, "commit", "-q", "-m", "submodule")
+    set_local_identity(repo / "module")  # the clone does not copy the local identity
     return repo, repo / "module"
 
 
