@@ -54,7 +54,9 @@ protects against, what it does not, and how to report a vulnerability.
   the violation `read_mode_files_changed` and the list of changed files. This detects mistakes; it
   does not prevent or undo them. Outside a git repository nothing is checked. If another process
   writes to the same repository during the job, the violation is reported too, even though the
-  executor did not cause it.
+  executor did not cause it. During normal operation the gateway accounts for its own result
+  publications in overlapping attempts. Recovery after a restart can report those publications
+  as working-tree changes.
 - **The executor can read the gateway home directory**, including `admin.token`, the database and
   job logs. Do not delegate jobs to a harness or model you do not trust with your machine.
 - **`confirm = true` is a guard against accidents**, not a security boundary: it stops a route

@@ -58,7 +58,7 @@ class AttemptLive:
     liveness: Liveness | None = None  # set by the runner once the process is up
 
     def live_tail(self) -> str:
-        """The end of the attempt logs, joined like the stored tail, with paths redacted."""
+        """The end of the attempt logs, with credentials and job paths masked."""
         stdout = read_tail(self.log_dir / "stdout.log", TAIL_READ_BYTES)
         stderr = read_tail(self.log_dir / "stderr.log", TAIL_READ_BYTES)
         return worktree.without_paths(_tail(stdout, stderr), self.cwd)

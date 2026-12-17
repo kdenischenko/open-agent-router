@@ -35,8 +35,11 @@ delegate decisions that a human must make.
    have no route.
    Routing has two modes. Without `--route` the gateway alone picks the route; with
    `--route ROUTE` the job is pinned and a failure ends it. Nothing in between: excluding
-   pools or preferring routes is rejected with `routing_override`. To decide yourself, check
-   `agent-router advice` and `agent-router status`, then pin `--route`.
+   pools or preferring routes is rejected with `routing_override`. Check the pool summary in
+   `agent-router advice` before pinning or deciding to exclude pools, once before a batch and
+   again during a long batch. If the intended pool is ahead of pace, prefer a model of the same
+   tier from a pool behind pace or keep the pin deliberately. Use `agent-router status` for
+   full window detail.
    Every submit carries a request id: `run` generates one and retries a lost submit answer
    with it. When you repeat a submit whose answer was lost yourself, pass the same
    `--request-id ID`; the gateway returns the existing job instead of starting a second one.
