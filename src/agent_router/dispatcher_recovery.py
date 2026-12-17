@@ -161,10 +161,20 @@ class RecoveryMixin:
                 except Exception as exc:  # tree not measured: changes unknown
                     unknown = True
                     attempt.log_tail = _measurement_tail(attempt.log_tail, exc)
+            if in_git and job.request.mode == "write":
+                capture_cwd = checked or job.repo_root
+                try:
+                    if capture_cwd is None or not _cwd_matches(job, capture_cwd):
+                        raise worktree.WorktreeError(_CWD_CHANGED)
+                    self._capture_after(job, capture_cwd, attempt)
+                except Exception:
+                    attempt.patch_unavailable = "capture_failed"
             if attempt.finished_at is None:
                 attempt.finished_at = self.clock.now()
                 attempt.outcome = "gateway_restarted"
                 self._finalize_attempt(attempt)
+            elif in_git and job.request.mode == "write":
+                self.jobs.update_attempt(attempt)
         if measured:
             job.changed_files = tuple(sorted(changed | set(job.changed_files or ())))
         if moved and "head_moved" not in violations:

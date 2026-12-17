@@ -181,6 +181,7 @@ class Attempt:
     decision: dict | None = None  # snapshot of the route decision; None — an old row
     cost_estimated: bool = False  # cost_usd estimated from price_file, not reported by the harness
     containment: str | None = None  # for a POSIX group, the recorded PID is also its group ID
+    patch_unavailable: str | None = None  # capture_failed or patch_too_large
 
 
 Outcome = Literal["ok", "limit", "error", "timeout", "cancelled", "gateway_restarted"]

@@ -1093,6 +1093,13 @@ class Dispatcher(RecoveryMixin):
             if job.repo_root is not None:
                 with self._tree_lock:
                     self._tree_baselines.pop((attempt.job_id, attempt.n), None)
+        if (
+            job.request.mode == "write"
+            and job.repo_root is not None
+            and attempt.patch_unavailable is None
+            and not (prompt_file.parent / f"attempt-{attempt.n}" / "revert.json").is_file()
+        ):
+            attempt.patch_unavailable = "capture_failed"
         attempt.finished_at = self.clock.now()
         attempt.outcome = result.outcome
         attempt.duration_s = duration if duration is not None else time.monotonic() - started
@@ -1104,6 +1111,25 @@ class Dispatcher(RecoveryMixin):
         except Exception as exc:  # the measured outcome goes into the Future with the write error
             raise _WriteFailed(result, attempt) from exc
         return result
+
+    def _capture_before(self, job: Job, cwd: Path, attempt: Attempt, prompt_file: Path) -> None:
+        if job.request.mode != "write":
+            return
+        try:
+            worktree.capture_before(cwd, prompt_file.parent / f"attempt-{attempt.n}")
+        except Exception:
+            attempt.patch_unavailable = "capture_failed"
+            log.exception("attempt patch capture failed: %s", job.id)
+
+    def _capture_after(self, job: Job, cwd: Path, attempt: Attempt) -> None:
+        if job.request.mode != "write" or attempt.patch_unavailable is not None:
+            return
+        attempt_dir = self.home / "jobs" / job.id / f"attempt-{attempt.n}"
+        try:
+            attempt.patch_unavailable = worktree.capture_after(cwd, attempt_dir)
+        except Exception:
+            attempt.patch_unavailable = "capture_failed"
+            log.exception("attempt patch capture failed: %s", job.id)
 
     def _attempt(
         self,
@@ -1139,6 +1165,7 @@ class Dispatcher(RecoveryMixin):
                     "error", error=_safe_error(f"working tree snapshot failed: {exc}", cwd)
                 )
                 return failed, None, "", (None, None, None)
+            self._capture_before(job, cwd, attempt, prompt_file)
             self._write_attempt(attempt)  # recover() computes changes from the before snapshot
         duration: float | None = None
         tail = ""
@@ -1178,6 +1205,10 @@ class Dispatcher(RecoveryMixin):
                 except Exception as exc:  # measurement failed: changes are unknown, not "none"
                     result = replace(result, changed=(), changes_unknown=True)
                     tail = _measurement_tail(tail, exc)
+            if _cwd_matches(job, cwd):
+                self._capture_after(job, cwd, attempt)
+            elif job.request.mode == "write" and attempt.patch_unavailable is None:
+                attempt.patch_unavailable = "capture_failed"
         return result, duration, tail, tokens
 
     def _launch(
@@ -1366,6 +1397,7 @@ class Dispatcher(RecoveryMixin):
                     last.tokens_out = measured.tokens_out
                     last.cost_usd = measured.cost_usd
                     last.cost_estimated = measured.cost_estimated
+                    last.patch_unavailable = measured.patch_unavailable
                 last.finished_at = self.clock.now()
                 last.outcome = "error"
                 last.log_tail = result.error

@@ -581,6 +581,7 @@ def job_json(
                 "tokens_in": a.tokens_in,
                 "tokens_out": a.tokens_out,
                 "cost_usd": a.cost_usd,
+                "patch_unavailable": a.patch_unavailable,
                 "timeout_kind": a.result.timeout_kind
                 if a.outcome == "timeout" and a.result is not None
                 else None,

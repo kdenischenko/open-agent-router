@@ -1,11 +1,14 @@
-"""Git working tree snapshot before and after an attempt: read-only git commands."""
+"""Git working tree snapshots and checked patches without changing repository state."""
 
 from __future__ import annotations
 
+import hashlib
+import json
 import ntpath
 import os
 import posixpath
 import re
+import stat
 import subprocess
 from pathlib import Path
 
@@ -14,6 +17,26 @@ from agent_router.config import home_dir
 TreeSnapshot = dict[str, tuple[str, int, int]]
 
 _TIMEOUT_S = 30
+PATCH_LIMIT_BYTES = 20 * 1024 * 1024
+_BEFORE_NAME = "revert-before.json"
+_PATCH_NAME = "revert.patch"
+_AFTER_NAME = "revert.json"
+_SCRATCH_CONFIG = (
+    "-c",
+    "core.splitIndex=false",
+    "-c",
+    "index.sparse=false",
+    "-c",
+    "core.untrackedCache=false",
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "core.ignoreStat=false",
+    "-c",
+    "core.autocrlf=false",
+    "-c",
+    "core.eol=lf",
+)
 # git replies that reliably mean "not in a working tree" (text as printed with LC_ALL=C)
 _NOT_A_WORKTREE = ("not a git repository", "must be run in a work tree")
 # a `file://` address is an on-disk path: we do not protect it, the path rule will replace it
@@ -48,16 +71,31 @@ class WorktreeError(Exception):
     """git failed to start, exceeded its deadline, or returned an error: tree state unknown."""
 
 
-def _run(cwd: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
+class RevertRefusal(Exception):
+    """The saved after-state no longer matches or its patch cannot be reversed."""
+
+
+def _run(
+    cwd: Path,
+    *args: str,
+    data: bytes | None = None,
+    extra_env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[bytes]:
+    env = dict(os.environ, LC_ALL="C")
+    if extra_env is not None:
+        env.update(extra_env)
+    kwargs: dict[str, object] = {
+        "cwd": cwd,
+        "capture_output": True,
+        "timeout": _TIMEOUT_S,
+        "env": env,
+    }
+    if data is None:
+        kwargs["stdin"] = subprocess.DEVNULL
+    else:
+        kwargs["input"] = data
     try:
-        return subprocess.run(
-            ["git", "-c", "core.quotepath=off", *args],
-            cwd=cwd,
-            capture_output=True,
-            stdin=subprocess.DEVNULL,
-            timeout=_TIMEOUT_S,
-            env=dict(os.environ, LC_ALL="C"),
-        )
+        return subprocess.run(["git", "-c", "core.quotepath=off", *args], **kwargs)
     except subprocess.TimeoutExpired as exc:
         raise WorktreeError(f"git {args[0]}: no response within {_TIMEOUT_S} s") from exc
     except (OSError, subprocess.SubprocessError) as exc:
@@ -371,3 +409,275 @@ def committed_files(cwd: Path, head_before: str | None, head_after: str) -> list
         args = ("diff", "--name-only", "-z", head_before, head_after)
     output = _git(root, *args, errors="surrogateescape")
     return [_shown_name(path) for path in output.split("\0") if path]
+
+
+def _capture_object_env(root: Path, attempt_dir: Path) -> dict[str, str]:
+    return {
+        "GIT_OBJECT_DIRECTORY": str(attempt_dir / "revert-objects"),
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES": str(_git_path(root, "objects")),
+    }
+
+
+def _scratch_git(
+    root: Path,
+    index: Path,
+    *args: str,
+    data: bytes | None = None,
+    capture_env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[bytes]:
+    extra_env = {"GIT_INDEX_FILE": str(index), "GIT_OPTIONAL_LOCKS": "0"}
+    if capture_env is not None:
+        extra_env.update(capture_env)
+    done = _run(
+        root,
+        *_SCRATCH_CONFIG,
+        *args,
+        data=data,
+        extra_env=extra_env,
+    )
+    if done.returncode != 0:
+        raise _failure(root, args[0], done)
+    return done
+
+
+def _raw_index_entries(root: Path, index: Path, capture_env: dict[str, str]) -> None:
+    """Replace cleaned regular-file blobs with the exact working-tree bytes."""
+    output = _scratch_git(root, index, "ls-files", "--stage", "-z", capture_env=capture_env).stdout
+    entries: list[tuple[str, str]] = []
+    for raw in output.split(b"\0"):
+        if not raw:
+            continue
+        record = raw.decode("utf-8", "surrogateescape")
+        metadata, path = record.split("\t", 1)
+        mode = metadata.split(" ", 1)[0]
+        if mode in {"100644", "100755"}:
+            entries.append((mode, path))
+    start = 0
+    while start < len(entries):
+        size = 0
+        stop = start
+        while stop < len(entries) and size + len(entries[stop][1]) + 1 < 8000:
+            size += len(entries[stop][1]) + 1
+            stop += 1
+        if stop == start:
+            stop += 1
+        chunk = entries[start:stop]
+        paths = [path for _, path in chunk]
+        done = _scratch_git(
+            root,
+            index,
+            "hash-object",
+            "-w",
+            "--no-filters",
+            "--",
+            *paths,
+            capture_env=capture_env,
+        )
+        hashes = done.stdout.decode("ascii").splitlines()
+        if len(hashes) != len(chunk):
+            raise WorktreeError("git hash-object: incomplete response")
+        index_info = "".join(
+            f"{mode} {digest}\t{path}\0" for (mode, path), digest in zip(chunk, hashes, strict=True)
+        ).encode("utf-8", "surrogateescape")
+        _scratch_git(
+            root,
+            index,
+            "update-index",
+            "-z",
+            "--index-info",
+            data=index_info,
+            capture_env=capture_env,
+        )
+        start = stop
+
+
+def _capture_tree(cwd: Path, attempt_dir: Path, head_value: str | None) -> str:
+    root = _require_root(cwd, "write-tree")
+    attempt_dir.mkdir(parents=True, exist_ok=True)
+    (attempt_dir / "revert-objects").mkdir(exist_ok=True)
+    capture_env = _capture_object_env(root, attempt_dir)
+    index = attempt_dir / "revert.index"
+    index.unlink(missing_ok=True)
+    try:
+        if head_value is None:
+            _scratch_git(root, index, "read-tree", "--empty", capture_env=capture_env)
+        else:
+            _scratch_git(root, index, "read-tree", head_value, capture_env=capture_env)
+        _scratch_git(root, index, "add", "--all", "--", ".", capture_env=capture_env)
+        _raw_index_entries(root, index, capture_env)
+        tree = (
+            _scratch_git(root, index, "write-tree", capture_env=capture_env)
+            .stdout.decode("ascii")
+            .strip()
+        )
+        if not tree:
+            raise WorktreeError("git write-tree: empty response")
+        return tree
+    finally:
+        index.unlink(missing_ok=True)
+        (attempt_dir / "revert.index.lock").unlink(missing_ok=True)
+
+
+def _write_json(path: Path, data: dict) -> None:
+    path.write_text(json.dumps(data, ensure_ascii=True, sort_keys=True), encoding="utf-8")
+
+
+def capture_before(cwd: Path, attempt_dir: Path) -> None:
+    """Save the exact pre-attempt tree through an index private to the job directory."""
+    head_before = head(cwd)
+    tree = _capture_tree(cwd, attempt_dir, head_before)
+    target = attempt_dir / _BEFORE_NAME
+    temporary = attempt_dir / f"{_BEFORE_NAME}.tmp"
+    try:
+        _write_json(temporary, {"version": 1, "head": head_before, "tree": tree})
+        os.replace(temporary, target)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _fingerprint(root: Path, relative: str) -> dict[str, str | int] | None:
+    path = root / relative
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    mode = stat.S_IMODE(info.st_mode)
+    if stat.S_ISLNK(info.st_mode):
+        data = os.readlink(path).encode("utf-8", "surrogateescape")
+        kind = "symlink"
+    elif stat.S_ISREG(info.st_mode):
+        kind = "file"
+        digest = hashlib.sha256()
+        with path.open("rb") as source:
+            for block in iter(lambda: source.read(1024 * 1024), b""):
+                digest.update(block)
+        return {"kind": kind, "mode": mode, "sha256": digest.hexdigest()}
+    elif stat.S_ISDIR(info.st_mode):
+        if (path / ".git").exists():
+            raise WorktreeError(f"revert capture: changed gitlink at {_shown_name(relative)}")
+        return None
+    else:
+        raise WorktreeError(f"revert capture: unsupported file type at {_shown_name(relative)}")
+    return {"kind": kind, "mode": mode, "sha256": hashlib.sha256(data).hexdigest()}
+
+
+def capture_after(cwd: Path, attempt_dir: Path, max_bytes: int | None = None) -> str | None:
+    """Save a binary-safe attempt patch and after-state; return its explicit size refusal."""
+    root = _require_root(cwd, "diff")
+    try:
+        before = json.loads((attempt_dir / _BEFORE_NAME).read_text(encoding="utf-8"))
+        head_after = head(root)
+        tree_after = _capture_tree(root, attempt_dir, head_after)
+        capture_env = _capture_object_env(root, attempt_dir)
+        patch = _run(
+            root,
+            "diff",
+            "--binary",
+            "--full-index",
+            "--no-renames",
+            before["tree"],
+            tree_after,
+            extra_env=capture_env,
+        )
+        if patch.returncode != 0:
+            raise _failure(root, "diff", patch)
+        patch_bytes = patch.stdout
+        limit = PATCH_LIMIT_BYTES if max_bytes is None else max_bytes
+        if len(patch_bytes) > limit:
+            return "patch_too_large"
+        names = _run(
+            root,
+            "diff",
+            "--name-only",
+            "-z",
+            "--no-renames",
+            before["tree"],
+            tree_after,
+            extra_env=capture_env,
+        )
+        if names.returncode != 0:
+            raise _failure(root, "diff", names)
+        paths = sorted(
+            path for path in names.stdout.decode("utf-8", "surrogateescape").split("\0") if path
+        )
+        after = {
+            "version": 1,
+            "before_head": before["head"],
+            "head": head_after,
+            "paths": paths,
+            "files": {path: _fingerprint(root, path) for path in paths},
+        }
+        patch_tmp = attempt_dir / f"{_PATCH_NAME}.tmp"
+        after_tmp = attempt_dir / f"{_AFTER_NAME}.tmp"
+        patch_target = attempt_dir / _PATCH_NAME
+        after_target = attempt_dir / _AFTER_NAME
+        try:
+            patch_tmp.write_bytes(patch_bytes)
+            _write_json(after_tmp, after)
+            os.replace(patch_tmp, patch_target)
+            os.replace(after_tmp, after_target)
+        except Exception:
+            patch_target.unlink(missing_ok=True)
+            after_target.unlink(missing_ok=True)
+            raise
+        finally:
+            patch_tmp.unlink(missing_ok=True)
+            after_tmp.unlink(missing_ok=True)
+        return None
+    finally:
+        (attempt_dir / f"{_PATCH_NAME}.tmp").unlink(missing_ok=True)
+        (attempt_dir / f"{_AFTER_NAME}.tmp").unlink(missing_ok=True)
+
+
+def _load_after(attempt_dir: Path) -> tuple[dict, bytes]:
+    try:
+        after = json.loads((attempt_dir / _AFTER_NAME).read_text(encoding="utf-8"))
+        patch = (attempt_dir / _PATCH_NAME).read_bytes()
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RevertRefusal("revert artifacts unavailable: capture_failed") from exc
+    return after, patch
+
+
+def _check_after_state(root: Path, after: dict) -> None:
+    if after.get("before_head") != after.get("head"):
+        raise RevertRefusal("attempt moved HEAD; commits cannot be reverted")
+    if head(root) != after.get("head"):
+        raise RevertRefusal("HEAD changed after the attempt")
+    for path in after.get("paths", []):
+        if _fingerprint(root, path) != after["files"][path]:
+            raise RevertRefusal(f"working tree changed after the attempt: {_shown_name(path)}")
+
+
+def _apply_reverse(root: Path, patch: bytes, *, check: bool) -> None:
+    args = ["apply", "--no-index", "--reverse", "--whitespace=nowarn"]
+    if check:
+        args.append("--check")
+    done = _run(
+        root,
+        *_SCRATCH_CONFIG,
+        *args,
+        "-",
+        data=patch,
+        extra_env={"GIT_DIR": str(root)},
+    )
+    if done.returncode != 0:
+        action = "reverse apply check failed" if check else "reverse apply failed"
+        raise RevertRefusal(str(_failure(root, action, done)))
+
+
+def attempt_paths(attempt_dir: Path) -> list[str]:
+    """Paths named by a saved patch, for a stacked dry run after the newest attempt."""
+    after, _ = _load_after(attempt_dir)
+    return list(after.get("paths", []))
+
+
+def revert_attempt(cwd: Path, attempt_dir: Path, dry_run: bool = False) -> list[str]:
+    """Return intended paths; reverse only an unchanged after-state, without index updates."""
+    root = _require_root(cwd, "apply")
+    after, patch = _load_after(attempt_dir)
+    _check_after_state(root, after)
+    if patch:
+        _apply_reverse(root, patch, check=True)
+        if not dry_run:
+            _apply_reverse(root, patch, check=False)
+    return list(after.get("paths", []))

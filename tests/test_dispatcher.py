@@ -4864,3 +4864,110 @@ def test_optimizer_observes_dispatch_and_survives_failure(make_rig, monkeypatch)
     rig.tick()
     assert rig.job(fourth).status == "completed"
     assert rig.job(fourth).route == baseline
+
+
+@pytest.mark.parametrize(
+    ("step", "status"),
+    [
+        (Step(action=new_file()), "completed"),
+        (Step("error:broken", exit_code=2, action=new_file()), "partial"),
+    ],
+    ids=["completed", "partial"],
+)
+@requires_git
+def test_finished_write_attempt_has_revert_patch(make_rig, step, status) -> None:
+    rig = make_rig()
+    rig.runner.add(step)
+    job = rig.submit(rig.repo(), "write", route="a/main")
+
+    rig.tick(2)
+
+    assert rig.status(job) == status
+    (attempt,) = rig.attempts(job)
+    assert attempt.patch_unavailable is None
+    artifacts = rig.home / "jobs" / job.id / "attempt-1"
+    assert (artifacts / "revert.patch").is_file()
+    assert (artifacts / "revert.json").is_file()
+    assert not (artifacts / "revert.index").exists()
+
+
+@requires_git
+def test_patch_capture_failure_keeps_job_outcome_and_records_reason(make_rig, monkeypatch) -> None:
+    rig = make_rig()
+
+    def fail_capture(*args, **kwargs):
+        raise OSError("capture unavailable")
+
+    monkeypatch.setattr(worktree, "capture_before", fail_capture)
+    job = rig.submit(rig.repo(), "write", route="a/main")
+
+    rig.tick(2)
+
+    assert rig.status(job) == "completed"
+    assert len(rig.runner.calls) == 1
+    (attempt,) = rig.attempts(job)
+    assert attempt.patch_unavailable == "capture_failed"
+    artifacts = rig.home / "jobs" / job.id / "attempt-1"
+    assert not (artifacts / "revert.patch").exists()
+
+
+@requires_git
+def test_patch_over_cap_keeps_completed_outcome_and_leaves_no_patch(make_rig, monkeypatch) -> None:
+    rig = make_rig()
+    rig.runner.add(Step(action=new_file()))
+    monkeypatch.setattr(worktree, "PATCH_LIMIT_BYTES", 1)
+    job = rig.submit(rig.repo(), "write", route="a/main")
+
+    rig.tick(2)
+
+    assert rig.status(job) == "completed"
+    (attempt,) = rig.attempts(job)
+    assert attempt.patch_unavailable == "patch_too_large"
+    artifacts = rig.home / "jobs" / job.id / "attempt-1"
+    assert not (artifacts / "revert.patch").exists()
+    assert list(artifacts.glob("*.tmp")) == []
+
+
+@requires_git
+def test_recovery_saves_patch_for_interrupted_write(make_rig) -> None:
+    rig = make_rig()
+    repo = rig.repo()
+    job = orphan(rig, repo, "write")
+    artifacts = rig.home / "jobs" / job.id / "attempt-1"
+    worktree.capture_before(repo, artifacts)
+    new_file()(repo)
+
+    rig.dispatcher.recover()
+
+    assert rig.status(job) == "partial"
+    (attempt,) = rig.attempts(job)
+    assert attempt.patch_unavailable is None
+    assert (artifacts / "revert.patch").is_file()
+
+
+@requires_git
+def test_early_failed_attempt_records_missing_patch_reason_after_retry(
+    make_rig, monkeypatch
+) -> None:
+    rig = make_rig()
+    real_snapshot = worktree.tree_snapshot
+    calls = 0
+
+    def fail_first(cwd):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise worktree.WorktreeError("temporary snapshot failure")
+        return real_snapshot(cwd)
+
+    monkeypatch.setattr(worktree, "tree_snapshot", fail_first)
+    job = rig.submit(rig.repo(), "write")
+
+    rig.tick(3)
+
+    assert rig.status(job) == "completed"
+    first, second = rig.attempts(job)
+    assert first.patch_unavailable == "capture_failed"
+    assert second.patch_unavailable is None
+    artifacts = rig.home / "jobs" / job.id / "attempt-2"
+    assert (artifacts / "revert.patch").is_file()

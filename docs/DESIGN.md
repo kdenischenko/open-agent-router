@@ -641,11 +641,12 @@ One SQLite database (`agent-router.sqlite` in the gateway home; WAL, schema vers
 `user_version`, pluggable through the `agent_router.storage` entry point). Tables: `observations`,
 `counter_samples`, `jobs` (JSON blob per job, including the request with its prompt; `prompt_sha256`
 and `prompt_chars` let exports omit the text), `attempts` (one row per attempt with result, git
-snapshots, log tail, spend source, decision snapshot), `pool_blocks`, `spend`, `ratings` (note kept
-as hash + length only), `classifier_votes`, `task_profiles` (shadow work, skills, scope, source,
-taxonomy and extractor versions, brief status/hash, extractor error and latency), and `settings`
-(atomic flags, panel epoch, export salt). Schema version 13 added `task_profiles` and
-`optimizer_decisions`; version 14 adds `attempts.containment`. Purge removes both tables' rows
+snapshots, log tail, spend source, decision snapshot and `patch_unavailable`), `pool_blocks`,
+`spend`, `ratings` (note kept as hash + length only), `classifier_votes`, `task_profiles` (shadow
+work, skills, scope, source, taxonomy and extractor versions, brief status/hash, extractor error
+and latency), and `settings` (atomic flags, panel epoch, export salt). Schema version 13 added
+`task_profiles` and `optimizer_decisions`; version 14 adds `attempts.containment`; version 15
+adds `attempts.patch_unavailable` for revert capture failures. Purge removes both tables' rows
 with their jobs.
 The `jobs` table also carries the idempotency key of a submit in the columns `request_caller` and
 `request_id`, with a UNIQUE index on the pair: a second job with the same key cannot be inserted,
@@ -867,7 +868,7 @@ gateway wait after admission.
 | `cli.py` | `agent-router` root app and the `advice`, `calibrate`, `purge`, `backup`, `export`, `usage`, `classifier`, `profile`, `report`, `doctor` and `mcp` commands |
 | `cli_common.py` | Helpers shared by the CLI command modules (config loading, gateway client, quoting) |
 | `cli_gateway.py` | CLI commands `init`, `serve`, `status` and `self-update` with their helpers |
-| `cli_jobs.py` | CLI job commands: `run`, `wait`, `logs`, `result`, `rate`, `cancel`, `jobs`, `approve`, `deny`, `unblock` |
+| `cli_jobs.py` | CLI job commands: `run`, `wait`, `logs`, `result`, `rate`, `cancel`, `revert`, `jobs`, `approve`, `deny`, `unblock` |
 | `client.py` | Minimal stdlib HTTP client used by the CLI |
 | `clock.py` | Clock protocol (system/fake), UTC helpers, local-time formatting |
 | `config.py` | TOML parsing and validation: `load_config`, config template, re-exports of the config model |

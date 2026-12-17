@@ -53,13 +53,20 @@ def git(cwd: Path, *args: str) -> str:
     return done.stdout.decode("utf-8", "replace")
 
 
+def set_local_identity(path: Path) -> None:
+    """Gives a repository its own author identity, whatever the machine's global config says."""
+    git(path, "config", "user.name", "test")
+    git(path, "config", "user.email", "test@example.com")
+    git(path, "config", "commit.gpgsign", "false")
+
+
 def make_empty_git_repo(path: Path) -> Path:
     """Creates a repository with no commits and a local author identity."""
     path.mkdir(parents=True, exist_ok=True)
     git(path, "init", "-q", "-b", "main")
-    git(path, "config", "user.name", "test")
-    git(path, "config", "user.email", "test@example.com")
-    git(path, "config", "commit.gpgsign", "false")
+    set_local_identity(path)
+    # a detached auto maintenance outlives the commit and holds objects/maintenance.lock
+    git(path, "config", "gc.autoDetach", "false")
     return path
 
 
