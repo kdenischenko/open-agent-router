@@ -179,6 +179,7 @@ class Attempt:
     spend_source: SpendSource | None = None
     decision: dict | None = None  # snapshot of the route decision; None — an old row
     cost_estimated: bool = False  # cost_usd estimated from price_file, not reported by the harness
+    containment: str | None = None  # for a POSIX group, the recorded PID is also its group ID
 
 
 Outcome = Literal["ok", "limit", "error", "timeout", "cancelled", "gateway_restarted"]

@@ -1687,7 +1687,7 @@ def test_app_stop_is_bounded_with_stuck_attempt(make_rig) -> None:
             is_final_line=None,
             is_progress_line=None,
             exit_grace_s=60,
-            on_start=None,
+            on_spawn=None,
             idle_timeout_s=None,
             quiet_while_working=False,
             on_liveness=None,
