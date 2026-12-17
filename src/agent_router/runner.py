@@ -584,13 +584,16 @@ class LocalRunner:
                 job = None
             if suspended:
                 resume_process(proc.pid)
-            if on_start is not None:
-                on_start(proc.pid)
+            launched = time.monotonic()
             assert proc.stdout is not None and proc.stderr is not None
-            liveness = Liveness(started, max(0.0, float(timeout_s)), idle_timeout_s)
+            liveness = Liveness(
+                started, max(0.0, float(timeout_s)), idle_timeout_s, launched=launched
+            )
             if on_liveness is not None:
                 # the dispatcher watches the attempt's signs of life while it runs
                 on_liveness(liveness)
+            if on_start is not None:
+                on_start(proc.pid)
 
             def on_activity() -> None:
                 liveness.touch(time.monotonic())

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import calendar
 import ctypes
+import io
 import json
 import os
 import subprocess
@@ -13,6 +14,7 @@ import threading
 import time
 import types
 from collections.abc import Callable, Sequence
+from datetime import UTC, datetime
 from functools import cache, partial
 from pathlib import Path
 
@@ -20,6 +22,7 @@ import pytest
 
 from agent_router import runner as runner_module
 from agent_router.adapters.opencode import OpenCodeAdapter
+from agent_router.progress import AttemptLive
 from agent_router.runner import (
     Invocation,
     JobQueryError,
@@ -241,6 +244,87 @@ def test_silent_harness_is_stopped_as_idle(
     assert result.timed_out and result.idle and not result.cancelled
     assert result.duration_s < wall_clock_bound(10)  # the hard cap of 60 s was never reached
     assert pids and wait_dead(pids[0], wall_clock_bound(5))
+
+
+def test_delayed_launch_does_not_consume_idle_budget(
+    work: Path, logs: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = [0.0]
+    stopped_at: list[float] = []
+    trackers = []
+    during_start: list[int | None] = []
+    started_at = datetime(2026, 1, 1, tzinfo=UTC)
+    live = AttemptLive(
+        job_id="j_1",
+        n=1,
+        route="a/main",
+        started_at=started_at,
+        started_mono=0,
+        cwd=work,
+        log_dir=logs,
+        timeout_s=30,
+        idle_timeout_s=10,
+    )
+
+    class SilentProcess:
+        pid = 4242
+        returncode: int | None = None
+        stdin = None
+        stdout = io.BytesIO()
+        stderr = io.BytesIO()
+
+        def poll(self) -> int | None:
+            return self.returncode
+
+        def wait(self, timeout: float) -> int:
+            assert self.returncode is not None
+            return self.returncode
+
+    proc = SilentProcess()
+
+    def delayed_launch(*args, **kwargs) -> SilentProcess:
+        now[0] += 8
+        return proc
+
+    def sleep(seconds: float) -> None:
+        now[0] += seconds
+
+    def stop(process: SilentProcess, job=None) -> None:
+        stopped_at.append(now[0])
+        process.returncode = -9
+
+    def on_start(pid: int) -> None:
+        assert pid == proc.pid
+        now[0] += 4
+        during_start.append(live.attempt_json(started_at, now[0])["idle_left_s"])
+
+    def watch(tracker) -> None:
+        live.liveness = tracker
+        trackers.append(tracker)
+
+    monkeypatch.setattr(runner_module.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(runner_module.time, "sleep", sleep)
+    monkeypatch.setattr(runner_module.subprocess, "Popen", delayed_launch)
+    monkeypatch.setattr(runner_module, "create_job", lambda: None)
+    monkeypatch.setattr(runner_module, "_survived", lambda *args: False)
+    monkeypatch.setattr(LocalRunner, "_kill", staticmethod(stop))
+
+    result = LocalRunner().run(
+        harness("quiet-sleep", "120"),
+        work,
+        timeout_s=30,
+        log_dir=logs,
+        cancel=threading.Event(),
+        idle_timeout_s=10,
+        on_start=on_start,
+        on_liveness=watch,
+    )
+
+    assert result.timed_out and result.idle and not result.cancelled
+    assert during_start == [6]
+    assert trackers[0].last_activity == pytest.approx(8)
+    assert stopped_at == pytest.approx([18])
+    assert result.duration_s == pytest.approx(18)
 
 
 def test_ticking_harness_outlives_idle_limit(
