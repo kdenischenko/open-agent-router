@@ -749,14 +749,14 @@ windows = { monthly = "week" }
         b'{"read": [{"pool": "auto-pool", "windows": ["week"]}, '
         b'{"pool": "second-auto", "windows": ["week"]}], "failed": [], "skipped": []}'
     )
-    with http_server(body=body, delay_s=0.15) as (url, seen):
+    with http_server(body=body, delay_s=0.4) as (url, seen):
         monkeypatch.setenv("AGENT_ROUTER_URL", url)
 
         def factory(base_url: str, token: str) -> GatewayClient:
             return GatewayClient(base_url, token, timeout=0.05)
 
         monkeypatch.setattr(cli_common, "make_client", factory)
-        monkeypatch.setattr(cli, "_USAGE_REFRESH_READ_TIMEOUT_S", 0.1, raising=False)
+        monkeypatch.setattr(cli, "_USAGE_REFRESH_READ_TIMEOUT_S", 0.3, raising=False)
         result = runner.invoke(cli.app, ["usage", "refresh"])
 
     assert result.exit_code == 0
