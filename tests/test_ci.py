@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-WORKFLOW = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "ci.yml"
+ROOT = Path(__file__).resolve().parent.parent
+WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
+RELEASE = ROOT / ".github" / "workflows" / "release.yml"
 
 
 def _workflow() -> str:
@@ -20,6 +22,26 @@ def test_ci_runs_on_three_systems() -> None:
 
 def test_ci_only_windows_is_required() -> None:
     assert "continue-on-error: ${{ matrix.os != 'windows-latest' }}" in _workflow()
+
+
+def test_ci_and_release_use_python_314() -> None:
+    for workflow in (WORKFLOW, RELEASE):
+        text = workflow.read_text(encoding="utf-8")
+        assert 'python-version: "3.14"' in text
+        assert '"3.12"' not in text
+        assert '"3.13"' not in text
+
+
+def test_ci_windows_runs_chromium_smoke() -> None:
+    text = _workflow()
+    smoke = text.index("- name: Install Chromium")
+    build = text.index("- name: Build")
+    step = text[smoke:build]
+
+    assert step.count("if: matrix.os == 'windows-latest'") == 2
+    assert "uv sync --locked --group smoke" in step
+    assert "uv run --group smoke playwright install chromium" in step
+    assert "run: uv run --group smoke pytest -q -m smoke tests/test_web_smoke.py" in step
 
 
 def test_ci_runs_the_gates() -> None:

@@ -11,7 +11,7 @@ been checked live there.
 
 ## 0. What you need first
 
-- Python 3.12, [uv](https://docs.astral.sh/uv/), and git.
+- Python 3.14 or newer, [uv](https://docs.astral.sh/uv/), and git.
 - At least one harness, installed and signed in using its own method:
 
 | Harness | Executable | Authentication | Pool in config |

@@ -13,7 +13,7 @@ OpenCode, Codex, Cline, ZCode — and let a local gateway pick the one with the 
 [![PyPI](https://img.shields.io/pypi/v/open-agent-router.svg)](https://pypi.org/project/open-agent-router/)
 [![CI](https://github.com/kdenischenko/open-agent-router/actions/workflows/ci.yml/badge.svg)](https://github.com/kdenischenko/open-agent-router/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/kdenischenko/open-agent-router/blob/main/LICENSE)
-[![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org)
+[![Python 3.14 or newer](https://img.shields.io/badge/python-3.14%2B-blue.svg)](https://www.python.org)
 [![Windows | Linux | macOS (experimental)](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS%20(experimental)-blue.svg)](https://github.com/kdenischenko/open-agent-router#platforms)
 [![Status: alpha](https://img.shields.io/badge/status-alpha-orange.svg)](https://github.com/kdenischenko/open-agent-router/blob/main/ROADMAP.md)
 
@@ -60,7 +60,7 @@ Kimi Code, OpenCode, Codex, Cline or ZCode) and an orchestrator agent that deleg
 
 ## Quick start
 
-You need Python 3.12, [uv](https://docs.astral.sh/uv/), git, and at least one harness CLI
+You need Python 3.14 or newer, [uv](https://docs.astral.sh/uv/), git, and at least one harness CLI
 (Kimi Code, OpenCode, Codex, Cline, Claude Code or ZCode), installed and signed in.
 
 ```bash
