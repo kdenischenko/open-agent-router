@@ -105,6 +105,7 @@ class RecoveryMixin:
                             last.pool,
                             last.result,
                             shutdown=last.result.outcome == "cancelled",
+                            recovering=True,
                         )
                         continue
                     self._recover_emergency(job, attempts)

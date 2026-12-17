@@ -594,6 +594,17 @@ def test_run_sends_options_and_absolute_cwd(
     assert gateway.tokens_used == [gateway.client_token]
 
 
+def test_run_saves_read_result(runner: CliRunner, gateway: FakeGateway) -> None:
+    gateway.job.update(text=None, result_path="report.md", result_size=1500, result_head="preview")
+    result = runner.invoke(cli.app, ["run", "prompt", "--out", "report.md", "--overwrite"])
+    assert result.exit_code == 0
+    assert "report.md (1500 bytes)\npreview" in result.stdout
+    body = gateway.calls[0][2]
+    assert isinstance(body, dict)
+    assert body["result_path"] == "report.md"
+    assert body["overwrite"] is True
+
+
 def test_run_sends_task_profile(runner: CliRunner, gateway: FakeGateway) -> None:
     result = runner.invoke(
         cli.app,

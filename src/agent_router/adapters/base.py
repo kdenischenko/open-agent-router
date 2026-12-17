@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Literal, Protocol
 
 from agent_router.config import Mode
+from agent_router.credential_mask import mask_credentials
 from agent_router.runner import Invocation, ResolvedExecutable
 
 MAX_ARG_CHARS = 20_000
@@ -236,11 +237,13 @@ def settle(
     notes = "\n".join([*service, stderr])
     unavailable = model_unavailable_hint or looks_like_model_unavailable(notes)
     if harness_error:
-        message = harness_error
+        message = mask_credentials(harness_error)
     elif exit_code == 0:
         message = EMPTY_OUTPUT
     else:
-        message = _last_line(stderr) or _last_line("\n".join(service))
+        message = _last_line(mask_credentials(stderr)) or _last_line(
+            mask_credentials("\n".join(service))
+        )
         if not message:
             message = "process did not exit" if exit_code is None else _format_exit_code(exit_code)
     if limit_hint or looks_like_limit(notes):
