@@ -4,16 +4,18 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import hashlib
 import json
 import logging
 import sqlite3
 import threading
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import Annotated, Any
 
+from anyio import CapacityLimiter, to_thread
 from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
@@ -23,6 +25,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    StrictBool,
     StrictFloat,
     StrictInt,
     StrictStr,
@@ -56,7 +59,7 @@ from agent_router.jobs import (
 from agent_router.ledger import window_state
 from agent_router.periods import parse_span
 from agent_router.registry import Counter, load_counter
-from agent_router.service import Gateway, decision_json, worker_loop
+from agent_router.service import Gateway, advice_pool_summary, advise, decision_json, worker_loop
 from agent_router.sinks import EventSink, SinkMonitor, attach_sinks
 from agent_router.store import Observation, Store
 from agent_router.task_profile import (
@@ -70,6 +73,9 @@ from agent_router.usage_reader import UnknownPoolError, UsageReader
 STOP_WAIT_S = 2.0
 WAIT_MAX_S = 110.0  # max time to wait for a job in a single request
 WAIT_SAFETY_S = 1.0  # safety interval for re-reading the job in wait
+WAIT_MANY_MAX = 50
+WAIT_MANY_CHANGED_FILES_MAX = 20
+WAIT_MANY_TEXT_BYTES_MAX = 8 * 1024
 JOBS_LIST_MAX = 200
 
 
@@ -282,10 +288,10 @@ class BodyLimit:
         await response(scope, receive, send)
 
 
-def require(gateway: Gateway, role: Role) -> Callable[[Request], Role]:
+def require(gateway: Gateway, role: Role) -> Callable[[Request], Awaitable[Role]]:
     """FastAPI dependency: role from the Authorization header; admin works wherever client does."""
 
-    def check(request: Request) -> Role:
+    async def check(request: Request) -> Role:
         scheme, _, value = request.headers.get("authorization", "").partition(" ")
         found = role_for(value.strip(), gateway.tokens) if scheme.lower() == "bearer" else None
         if found is None:
@@ -425,6 +431,8 @@ class JobBody(BaseModel):
     review_of: Annotated[StrictStr, Field(min_length=1)] | None = None
     request_id: StrictStr | None = None  # format checked later: bad_request_id, not bad_request
     task_profile: dict[str, Any] | None = None
+    result_path: StrictStr | None = None
+    overwrite: StrictBool = False
 
 
 class RatingBody(BaseModel):
@@ -436,6 +444,18 @@ class RatingBody(BaseModel):
     should_tier: StrictStr | None = None
     by: StrictStr | None = None
     note: StrictStr | None = None
+
+
+class WaitManyBody(BaseModel):
+    """POST /api/v1/jobs/wait body: one any-completion wait and optional state deltas."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    job_ids: list[Annotated[StrictStr, Field(min_length=1)]] = Field(
+        min_length=1, max_length=WAIT_MANY_MAX
+    )
+    timeout: float = WAIT_MAX_S
+    known: dict[StrictStr, StrictStr] = Field(default_factory=dict)
 
 
 def _iso(moment: datetime | None) -> str | None:
@@ -488,6 +508,8 @@ def submit_job_created(gateway: Gateway, body: JobBody) -> tuple[Job, bool]:
         review_of=body.review_of,
         request_id=body.request_id,
         task_profile=task_profile,
+        result_path=body.result_path,
+        overwrite=body.overwrite,
     )
     try:
         return dispatcher.submit_tracked(request)
@@ -501,9 +523,15 @@ def job_json(
     attempts: Sequence[Attempt],
     rating: Rating | None = None,
     task_profile: TaskProfileRecord | None = None,
+    *,
+    include_text: bool | None = None,
 ) -> dict[str, Any]:
     """Job state and result; the prompt and tokens are not included."""
-    tail = next((a.log_tail for a in reversed(attempts) if a.log_tail), None)
+    if include_text is None:
+        include_text = job.request.result_path is None
+    tail = None
+    if include_text:
+        tail = next((a.log_tail for a in reversed(attempts) if a.log_tail), None)
     return {
         "id": job.id,
         "status": job.status,
@@ -536,7 +564,16 @@ def job_json(
             }
             for a in attempts
         ],
-        "text": job.text,
+        "text": job.text if include_text else None,
+        **(
+            {
+                "result_path": job.request.result_path,
+                "result_size": job.result_size,
+                "result_head": job.result_head,
+            }
+            if job.request.result_path is not None
+            else {}
+        ),
         "changed_files": None if job.changed_files is None else list(job.changed_files),
         "violations": list(job.violations),
         "error": None
@@ -558,6 +595,7 @@ def stored_job_json(
     rating: Rating | None = None,
     *,
     verbose: bool = False,
+    include_text: bool | None = None,
 ) -> dict[str, Any]:
     records = []
     try:
@@ -568,7 +606,9 @@ def stored_job_json(
             records = [profile] if profile else []
     except Exception:
         logging.getLogger(__name__).exception("task profiles unavailable: %s", job.id)
-    data = job_json(job, attempts, rating, records[0] if records else None)
+    data = job_json(
+        job, attempts, rating, records[0] if records else None, include_text=include_text
+    )
     if verbose:
         data["task_profiles"] = [profile_json(record) for record in records]
     return data
@@ -618,6 +658,42 @@ def _settled(job: Job, now: datetime) -> bool:
         or job.status == "awaiting_approval"
         or (job.approval_deadline is not None and job.approval_deadline <= now)
     )
+
+
+def _wait_many_job_json(job: Job) -> dict[str, Any]:
+    text = job.text if job.request.result_path is None else None
+    text_truncated = False
+    if text is not None:
+        encoded = text.encode("utf-8")
+        if len(encoded) > WAIT_MANY_TEXT_BYTES_MAX:
+            text = encoded[:WAIT_MANY_TEXT_BYTES_MAX].decode("utf-8", errors="ignore")
+            text_truncated = True
+    changed_files = job.changed_files
+    total = None if changed_files is None else len(changed_files)
+    return {
+        "id": job.id,
+        "status": job.status,
+        "route": job.route,
+        "text": text,
+        **(
+            {
+                "result_path": job.request.result_path,
+                "result_size": job.result_size,
+                "result_head": job.result_head,
+            }
+            if job.request.result_path is not None
+            else {}
+        ),
+        "text_truncated": text_truncated,
+        "changed_files": None
+        if changed_files is None
+        else list(changed_files[:WAIT_MANY_CHANGED_FILES_MAX]),
+        "changed_files_total": total,
+        "changed_files_truncated": total is not None and total > WAIT_MANY_CHANGED_FILES_MAX,
+        "error": None
+        if job.error_code is None
+        else {"code": job.error_code, "message": job.error_message or ""},
+    }
 
 
 class Background:
@@ -675,6 +751,7 @@ def api_router(gateway: Gateway) -> APIRouter:
     router = APIRouter(prefix="/api/v1")
     client = Depends(require(gateway, "client"))
     admin = Depends(require(gateway, "admin"))
+    wait_read_limiter = CapacityLimiter(1)
 
     @router.get("/snapshot")
     def get_snapshot(role: Role = client) -> dict[str, Any]:
@@ -729,8 +806,20 @@ def api_router(gateway: Gateway) -> APIRouter:
             if reviewed is None:
                 raise ApiError(422, "bad_request", f"unknown job: {review_of}")
             reviewed_route = reviewed.route
-        decision = gateway.advise(tier, caller, mode, reviewed_route)  # type: ignore[arg-type]
-        return decision_json(tier, decision, mode)  # type: ignore[arg-type]
+        snapshot = gateway.snapshot()
+        decision = advise(
+            gateway.config,
+            snapshot,
+            tier,  # type: ignore[arg-type]
+            caller,
+            mode,  # type: ignore[arg-type]
+            gateway.views(),
+            reviewed_route,
+        )
+        return {
+            "pool_summary": advice_pool_summary(snapshot),
+            **decision_json(tier, decision, mode),  # type: ignore[arg-type]
+        }
 
     @router.get("/health")
     def get_health(role: Role = client) -> dict[str, Any]:
@@ -792,31 +881,112 @@ def api_router(gateway: Gateway) -> APIRouter:
             ]
         }
 
-    @router.get("/jobs/{job_id}")
-    def get_job(job_id: str, role: Role = client, verbose: bool = False) -> dict[str, Any]:
+    @router.post("/jobs/wait")
+    async def wait_many(
+        body: WaitManyBody, request: Request, role: Role = client
+    ) -> dict[str, Any]:
+        """Waits for any newly settled job and returns only states the caller has not seen."""
         dispatcher = tasks()
-        job = dispatcher.jobs.get(job_id)
-        if job is None:
-            raise not_found(job_id)
+        job_ids = body.job_ids
+        if len(set(job_ids)) != len(job_ids):
+            duplicate = next(job_id for job_id in job_ids if job_ids.count(job_id) > 1)
+            raise ApiError(422, "bad_request", f"duplicate job id: {duplicate}")
+        unknown_known = next((job_id for job_id in body.known if job_id not in job_ids), None)
+        if unknown_known is not None:
+            raise ApiError(422, "bad_request", f"known job id not requested: {unknown_known}")
+        for status in body.known.values():
+            if status not in STATUSES:
+                raise ApiError(422, "bad_request", f"unknown status: {status}")
+        if not body.timeout >= 0:  # also rejects NaN
+            raise ApiError(422, "bad_request", "timeout must be non-negative")
+
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + min(body.timeout, WAIT_MAX_S)
+
+        def read_jobs() -> list[Job]:
+            jobs = []
+            for job_id in job_ids:
+                job = dispatcher.jobs.get(job_id)
+                if job is None:
+                    raise not_found(job_id)
+                jobs.append(job)
+            return jobs
+
+        with gateway.waiters.watch_many(job_ids) as changed:
+            while True:
+                changed.clear()  # before reading: notifications after this point are not lost
+                jobs = await to_thread.run_sync(read_jobs, limiter=wait_read_limiter)
+                now = dispatcher.clock.now()
+                newly_settled = any(
+                    _settled(job, now) and body.known.get(job.id) != job.status for job in jobs
+                )
+                left = deadline - loop.time()
+                disconnected = False
+                if not newly_settled and left > 0:
+                    disconnected = await request.is_disconnected()
+                if newly_settled or left <= 0 or disconnected:
+                    return {
+                        "jobs": [
+                            _wait_many_job_json(job)
+                            for job in jobs
+                            if body.known.get(job.id) != job.status
+                        ]
+                    }
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(changed.wait(), min(WAIT_SAFETY_S, left))
+
+    def job_detail(
+        jobs: Any, job: Job, verbose: bool, include_text: bool | None = None
+    ) -> dict[str, Any]:
         return stored_job_json(
-            dispatcher.jobs,
+            jobs,
             job,
-            dispatcher.jobs.attempts(job_id),
-            dispatcher.jobs.last_rating(job_id),
+            jobs.attempts(job.id),
+            jobs.last_rating(job.id),
             verbose=verbose,
+            include_text=include_text,
         )
 
+    @router.get("/jobs/by-request-id")
+    def get_job_by_request_id(
+        request_id: str,
+        caller: str = "",
+        verbose: bool = False,
+        include_text: bool | None = None,
+        role: Role = client,
+    ) -> dict[str, Any]:
+        jobs = tasks().jobs
+        job = jobs.by_request_id(caller, request_id)
+        if job is None:
+            raise not_found(request_id)
+        return job_detail(jobs, job, verbose, include_text)
+
+    @router.get("/jobs/{job_id}")
+    def get_job(
+        job_id: str, role: Role = client, verbose: bool = False, include_text: bool | None = None
+    ) -> dict[str, Any]:
+        jobs = tasks().jobs
+        job = jobs.get(job_id)
+        if job is None:
+            raise not_found(job_id)
+        return job_detail(jobs, job, verbose, include_text)
+
     @router.get("/jobs/{job_id}/progress")
-    def get_progress(job_id: str, role: Role = client) -> dict[str, Any]:
+    async def get_progress(job_id: str, role: Role = client) -> dict[str, Any]:
         dispatcher = tasks()
-        found = dispatcher.progress(job_id)
+        # A compact MCP wait holds its slot until this lookup returns.
+        found = await to_thread.run_sync(dispatcher.progress, job_id, limiter=wait_read_limiter)
         if found is None:
             raise not_found(job_id)
         return found
 
     @router.get("/jobs/{job_id}/wait")
     async def wait_job(
-        job_id: str, request: Request, timeout: float = WAIT_MAX_S, role: Role = client
+        job_id: str,
+        request: Request,
+        timeout: float = WAIT_MAX_S,
+        role: Role = client,
+        include_text: bool | None = None,
     ) -> Any:
         """Waits for a terminal status or an approval prompt without holding a server thread.
 
@@ -830,18 +1000,46 @@ def api_router(gateway: Gateway) -> APIRouter:
         with gateway.waiters.watch(job_id) as changed:
             while True:
                 changed.clear()  # before reading: a notification issued after it will not be lost
-                job = await run_in_threadpool(dispatcher.jobs.get, job_id)
+                job = await to_thread.run_sync(
+                    dispatcher.jobs.get, job_id, limiter=wait_read_limiter
+                )
                 if job is None:
                     raise not_found(job_id)
                 left = deadline - loop.time()
                 if _settled(job, dispatcher.clock.now()) or left <= 0:
-                    attempts = await run_in_threadpool(dispatcher.jobs.attempts, job_id)
-                    rating = await run_in_threadpool(dispatcher.jobs.last_rating, job_id)
-                    return stored_job_json(dispatcher.jobs, job, attempts, rating)
+                    attempts = await to_thread.run_sync(
+                        dispatcher.jobs.attempts, job_id, limiter=wait_read_limiter
+                    )
+                    rating = await to_thread.run_sync(
+                        dispatcher.jobs.last_rating, job_id, limiter=wait_read_limiter
+                    )
+                    return await to_thread.run_sync(
+                        functools.partial(
+                            stored_job_json,
+                            dispatcher.jobs,
+                            job,
+                            attempts,
+                            rating,
+                            include_text=include_text,
+                        ),
+                        limiter=wait_read_limiter,
+                    )
                 if await request.is_disconnected():
                     # uvicorn does not cancel the handler on disconnect: leave on our own
-                    rating = await run_in_threadpool(dispatcher.jobs.last_rating, job_id)
-                    return stored_job_json(dispatcher.jobs, job, (), rating)
+                    rating = await to_thread.run_sync(
+                        dispatcher.jobs.last_rating, job_id, limiter=wait_read_limiter
+                    )
+                    return await to_thread.run_sync(
+                        functools.partial(
+                            stored_job_json,
+                            dispatcher.jobs,
+                            job,
+                            (),
+                            rating,
+                            include_text=include_text,
+                        ),
+                        limiter=wait_read_limiter,
+                    )
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(changed.wait(), min(WAIT_SAFETY_S, left))
 

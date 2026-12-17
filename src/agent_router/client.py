@@ -186,4 +186,9 @@ class GatewayClient:
         return self._request("GET", path, params=query, **extra)
 
     def post(self, path: str, body: dict | None = None) -> dict:
-        return self._request("POST", path, json={} if body is None else body)
+        extra: dict[str, Any] = {}
+        wait_s = (body or {}).get("timeout") if path.endswith("/wait") else None
+        if isinstance(wait_s, int | float) and math.isfinite(wait_s):
+            read = min(max(float(wait_s), 0.0), WAIT_CAP_S) + WAIT_READ_MARGIN_S
+            extra["timeout"] = (self.timeout, read)
+        return self._request("POST", path, json={} if body is None else body, **extra)
