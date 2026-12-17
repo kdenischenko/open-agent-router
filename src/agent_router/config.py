@@ -35,6 +35,7 @@ from agent_router.config_model import (
     ModelSettings,
     OptimizerSettings,
     Pool,
+    PoolRenewal,
     PoolUsage,
     Route,
     RouteKind,
@@ -85,6 +86,7 @@ __all__ = [
     "model_key",
     "ModelSettings",
     "Pool",
+    "PoolRenewal",
     "PoolUsage",
     "Route",
     "RouteKind",
@@ -213,6 +215,7 @@ _POOL_KEYS = frozenset(
         "model_limits",
         "model_limits_date",
         "usage",
+        "renewal",
     }
 )
 
@@ -272,6 +275,44 @@ def _parse_pool_usage(value: Any, label: str, window_ids: set[str], errors: list
     )
 
 
+_POOL_RENEWAL_KEYS = frozenset({"renews_on", "period", "warn_before_days"})
+
+
+def _parse_pool_renewal(value: Any, label: str, errors: list[str]) -> PoolRenewal | None:
+    if value is None:
+        return None
+    raw = _table(value, f"{label}.renewal", errors)
+    _check_keys(raw, _POOL_RENEWAL_KEYS, f"{label}.renewal", errors)
+    renews_on = None
+    raw_date = raw.get("renews_on")
+    if isinstance(raw_date, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw_date):
+        try:
+            renews_on = date.fromisoformat(raw_date)
+        except ValueError:
+            renews_on = None
+    elif isinstance(raw_date, date) and not isinstance(raw_date, datetime):
+        renews_on = raw_date
+    if renews_on is None:
+        errors.append(f"{label}.renewal.renews_on: must be a date of form YYYY-MM-DD")
+    period = _choice(
+        raw.get("period", "monthly"),
+        ("monthly", "yearly"),
+        f"{label}.renewal.period",
+        errors,
+        "monthly",
+    )
+    warn_before_days = _integer(
+        raw.get("warn_before_days", 7), f"{label}.renewal.warn_before_days", errors, 7
+    )
+    if warn_before_days < 0:
+        errors.append(f"{label}.renewal.warn_before_days: must be at least 0")
+    return PoolRenewal(
+        renews_on=renews_on or date.min,
+        period=period,  # type: ignore[arg-type]
+        warn_before_days=warn_before_days,
+    )
+
+
 def _parse_pools(value: Any, directory: Path, errors: list[str]) -> tuple[Pool, ...]:
     pools: list[Pool] = []
     seen: set[str] = set()
@@ -288,6 +329,7 @@ def _parse_pools(value: Any, directory: Path, errors: list[str]) -> tuple[Pool, 
         usage = _parse_pool_usage(
             raw.get("usage"), label, {window.id for window in windows}, errors
         )
+        renewal = _parse_pool_renewal(raw.get("renewal"), label, errors)
         if not any(window.role == "pace" for window in windows):
             errors.append(f"{label}: the pool must have at least one pace window")
         reserve = _number(raw.get("reserve", 0.0), f"{label}.reserve", errors, 0.0)
@@ -363,6 +405,7 @@ def _parse_pools(value: Any, directory: Path, errors: list[str]) -> tuple[Pool, 
                 model_limits=model_limits,
                 model_limits_date=model_limits_date,
                 usage=usage,
+                renewal=renewal,
             )
         )
     return tuple(pools)

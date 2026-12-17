@@ -342,6 +342,14 @@ format may have changed; update agent-router or switch the pool to mode = "manua
 `doctor` prefixes both with `Warning: pool <id>: `; the dashboard pool card shows the same texts.
 Pools in manual mode do not show these drift warnings.
 
+Each pool also carries `renewal` and `plan_type` beside its windows. Without `[pools.renewal]`,
+`renewal` is null; otherwise it is `{renews_on, days_left, warning}`. The gateway computes the next
+date from the configured anchor and its monthly or yearly period in the gateway's local timezone.
+Cycles always count from the anchor, clamping to the end of a short month rather than drifting;
+the renewal day is day zero. `warning` is true when `days_left <= warn_before_days`. `plan_type`
+is the latest non-empty plan hint reported by a usage source, currently Codex `planType`, or null.
+Quota `resetAt` values remain window data and never become billing renewal dates.
+
 Cost is exact when the harness reports it (`cost_estimated = false`). Otherwise it is estimated
 from the pool's `price_file` — a TOML table `"<model>" = [in, out]` in USD per 1M tokens —
 multiplied by the model weight `limit_base_usd / model_limits[model]`, and tagged with the price
@@ -607,10 +615,17 @@ reserved for the model-request path. The built-ins report each of these keys as 
 not implemented, and a configuration that lists them under a built-in does not load.
 
 The published event types: `job.<status>` for each job status, `attempt.exited`, `job.rated`,
-`classifier.voted`, `pool.blocked`, `pool.unblocked`, `spend.recorded`, `observation.added`,
-`observation.updated`, `counter.sampled`, `usage.read`, `usage.read_failed` and
+`classifier.voted`, `pool.blocked`, `pool.unblocked`, `pool.renewal_warning`, `spend.recorded`,
+`observation.added`, `observation.updated`, `counter.sampled`, `usage.read`, `usage.read_failed` and
 `usage.fields_missing`, `health.changed`. Job events carry the job id in `job`; `job.rated` and
 `classifier.voted` carry it in both `job` and `job_id`, and the webhook sink reads either.
+
+`pool.renewal_warning` carries exactly `pool`, `renews_on` and `days_left`. A dedicated background
+thread checks configured renewals at startup and hourly, publishing when the warning threshold is
+reached. The announced renewal date is stored per pool in the settings table; a pass or restart
+that resolves to the same cycle is silent, while a later cycle may publish once. The webhook text
+form includes the date and days left after the pool and action. Renewal dates come from manual pool
+configuration: collectors neither read credentials nor call private billing APIs to obtain them.
 
 `health.changed` is published by a background thread that evaluates the health checks every
 `[health].interval_s` and reports each check whose status differs from the last one it published:
@@ -812,6 +827,7 @@ the gateway wait after admission.
 | `progress.py` | Live state of a running attempt: bounded log-tail reads and the progress payload |
 | `projects.py` | Project name and worktree label for the Jobs list and project filter |
 | `registry.py` | Harness/counter specs, backend resolution, config validation |
+| `renewal.py` | Anchored monthly/yearly renewal dates and persistent once-per-cycle warnings |
 | `route_report.py` | Route scorecard core: rows per route, tier and mode from jobs, attempts, ratings and config quality |
 | `runner.py` | Child-process execution, log capture, timeouts, process-tree kill |
 | `selfupdate.py` | Latest PyPI release check and `uv tool install` update for `self-update` and `server.auto_update` |

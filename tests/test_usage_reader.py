@@ -303,6 +303,19 @@ def test_successful_read_writes_observations_and_newest_wins(
     assert read_state.last_reason is None
 
 
+def test_plan_type_is_kept_in_the_pool_read_state(
+    usage_config, store, clock, tokens, home, bus
+) -> None:
+    fake = FakeSource(UsageRead(points=FakeSource().result.points, plan_type="plus"))
+    reader = make_reader(usage_config, store, clock, tokens, home, bus, {"auto-pool": fake})
+
+    reader.refresh("auto-pool")
+
+    state = reader.state("auto-pool")
+    assert state is not None
+    assert state.plan_type == "plus"
+
+
 def test_warning_is_published_and_cleared_by_the_next_clean_read(
     usage_config, store, clock, tokens, home, bus, events
 ) -> None:

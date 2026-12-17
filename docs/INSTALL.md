@@ -504,6 +504,36 @@ Open the file whose path was printed by `init`. At minimum, configure the follow
     pool to `mode = "manual"` in `[pools.usage]` and calibrate its windows by hand until then. See
     [TROUBLESHOOTING.md](TROUBLESHOOTING.md#usage-sources-do-not-refresh) for the fixes.
 
+    **Plan renewals (optional).** Add a `[pools.renewal]` sub-table after the pool's windows and
+    usage source to record the plan's billing cycle:
+
+    ```toml
+    [pools.renewal]
+    renews_on = 2027-01-04  # the first renewal date
+    period = "monthly"      # "monthly" (default) or "yearly"
+    warn_before_days = 7    # default 7; 0 warns on the renewal date
+    ```
+
+    `renews_on` is an ISO date, either a TOML date or a `YYYY-MM-DD` string. The next renewal stays
+    on that anchor's day where the month has it, otherwise on the last day of the month; a yearly
+    February 29 renewal uses February 28 in non-leap years. The renewal date itself is day zero,
+    and the following day rolls the next cycle forward. Window quota resets are separate and are
+    never used as the billing date.
+
+    `agent-router status` prints the next renewal, days left and whether the warning threshold has
+    been reached. When Codex reports `planType`, the same output shows it as a plan hint next to the
+    pool. At startup and then hourly, a gateway with a configured renewal checks whether
+    `days_left <= warn_before_days` and publishes `pool.renewal_warning` with exactly `{pool,
+    renews_on, days_left}`. The published cycle date is kept in the gateway store, so repeated
+    checks and restarts do not send the same warning again; the next renewal cycle can warn once
+    again. Existing JSONL and webhook sinks receive the event. A webhook `events` filter must
+    include `pool.renewal_warning` to forward it.
+
+    No current usage source exposes the billing renewal or expiry date. Enter it once in the pool
+    config and restart after changing it. Usage collectors do not read credentials or call private
+    billing APIs to discover renewal dates; only metadata a supported source already exposes, such
+    as Codex `planType`, is collected automatically.
+
 11. **Notifications (optional).** The `webhook` event sink posts gateway events to an HTTP
     endpoint, for example an [ntfy](https://ntfy.sh) topic:
 

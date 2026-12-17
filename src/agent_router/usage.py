@@ -35,11 +35,12 @@ class UsagePoint:
 
 @dataclass(frozen=True)
 class UsageRead:
-    """The result of one source read: data points or a reason, plus an optional warning."""
+    """Window points or a reason, plus optional source metadata and a non-fatal warning."""
 
     points: tuple[UsagePoint, ...] = ()
     reason: str | None = None  # e.g. "unauthorized"
     warning: str | None = None  # a non-fatal problem alongside usable points
+    plan_type: str | None = None  # plan hint when the source reports one
 
     @property
     def ok(self) -> bool:

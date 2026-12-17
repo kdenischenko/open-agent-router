@@ -528,15 +528,27 @@ def _port_in_use(port: int) -> bool:
 
 
 def status() -> None:
-    """Show pool usage, pace and window resets."""
+    """Show pool usage, pace and window resets, with configured renewals and plan hints."""
     snapshot = _request(lambda: _gateway().get("/api/v1/snapshot"))
     for pool in snapshot["pools"]:
         windows = pool["windows"]
         calibrated = any(window.get("source") for window in windows)
         header = f"{pool['id']} — {pool['title']}"
+        hints = []
+        if pool.get("plan_type"):
+            hints.append(f"plan: {pool['plan_type']}")
         if not calibrated:
-            header += " (not calibrated)"
+            hints.append("not calibrated")
+        if hints:
+            header += f" ({'; '.join(hints)})"
         typer.echo(header)
+        renewal = pool.get("renewal")
+        if renewal:
+            days = renewal["days_left"]
+            line = f"  renewal: {renewal['renews_on']}; {days} day{'s' if days != 1 else ''} left"
+            if renewal.get("warning"):
+                line += "; warning"
+            typer.echo(line)
         for window in windows:
             typer.echo(_status_window_line(window))
             note = window.get("note")

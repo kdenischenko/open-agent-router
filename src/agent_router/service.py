@@ -29,6 +29,7 @@ from agent_router.policy import (
     Snapshot,
     decide,
 )
+from agent_router.renewal import renewal_state
 from agent_router.runner import LocalRunner
 from agent_router.settings_store import SqliteSettings
 from agent_router.spend import SpendReader
@@ -247,6 +248,17 @@ def _usage_json(
     }
 
 
+def _renewal_json(pool: Pool, now: datetime, tz: tzinfo | None) -> dict[str, Any] | None:
+    if pool.renewal is None:
+        return None
+    state = renewal_state(pool.renewal, now, tz)
+    return {
+        "renews_on": state.renews_on.isoformat(),
+        "days_left": state.days_left,
+        "warning": state.warning,
+    }
+
+
 def _via_gateway(jobs: JobStore, status: PoolStatus) -> dict[str, Any]:
     """Pool spend via the gateway since the latest observation of any of its windows."""
     seen = [pace.state.observed_at for pace in status.windows if pace.state.observed_at]
@@ -276,6 +288,7 @@ def snapshot_json(
         block = snapshot.blocks.get(pool.id)
         sampled = store.last_counter(pool.id) if pool.counter else None
         observation_source = _pool_observation_source(pool)
+        usage_state = None if usage_states is None else usage_states.get(pool.id)
         pools.append(
             {
                 "id": pool.id,
@@ -296,6 +309,8 @@ def snapshot_json(
                     _window_json(pace, snapshot.now, observation_source) for pace in status.windows
                 ],
                 "usage": _usage_json(pool, config, usage_states, snapshot.now),
+                "renewal": _renewal_json(pool, snapshot.now, snapshot.tz),
+                "plan_type": None if usage_state is None else usage_state.plan_type,
             }
         )
     result = {"now": _iso(snapshot.now), "pools": pools}
