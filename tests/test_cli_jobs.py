@@ -714,7 +714,9 @@ def test_result_requires_one_identifier(runner, gateway, args) -> None:
     message = (
         "specify --request-id when using --caller" if "--caller" in args else "provide exactly one"
     )
-    assert message in result.output
+    # a narrow console boxes the error and wraps the message: compare it without colours and borders
+    flat = " ".join(re.sub(r"\x1b\[[0-9;]*m", "", result.output).replace("│", " ").split())
+    assert message in flat
     assert gateway.calls == []
 
 
