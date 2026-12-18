@@ -25,6 +25,8 @@ auto_update = false
 [tasks]
 allowed_roots = []
 denied_roots = []
+# optional parent for isolated write-job worktrees; default: <gateway home>/worktrees
+# worktree_dir = "C:/agent-router-worktrees"
 max_parallel = 3
 max_queued = 200
 max_attempts = 3

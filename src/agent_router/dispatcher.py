@@ -45,6 +45,7 @@ from agent_router.jobs import (
     TERMINAL,
     Attempt,
     AttemptResult,
+    CheckedDirectory,
     Job,
     JobRequest,
     RequestRejected,
@@ -530,15 +531,46 @@ class Dispatcher(RecoveryMixin):
         with self._lock:
             if self.jobs.count_waiting() >= self.config.tasks.max_queued:
                 raise RequestRejected("queue_full", "queue is full, try again later")
+        isolated = None
+        if req.isolation == "worktree":
+            assert checked.repo_root is not None
             try:
+                isolated = worktree.create_isolated(
+                    checked.cwd,
+                    checked.repo_root,
+                    self.config.tasks.worktree_dir or self.home / "worktrees",
+                    job.id,
+                )
+            except worktree.WorktreeError as exc:
+                raise RequestRejected(
+                    "worktree_unavailable", f"could not create isolated worktree: {exc}"
+                ) from exc
+            job.worktree_path = isolated.path
+            job.worktree_cwd = isolated.cwd
+            job.worktree_branch = isolated.branch
+            job.base_commit = isolated.base_commit
+        with self._lock:
+            try:
+                if self.jobs.count_waiting() >= self.config.tasks.max_queued:
+                    raise RequestRejected("queue_full", "queue is full, try again later")
                 self.jobs.create(job)
-            except sqlite3.IntegrityError:
+            except Exception as exc:
+                if isolated is not None:
+                    with contextlib.suppress(Exception):
+                        worktree.remove_isolated(
+                            isolated.path,
+                            checked.repo_root,
+                            isolated.branch,
+                            delete_branch=True,
+                        )
+                if not isinstance(exc, sqlite3.IntegrityError):
+                    raise
                 # the constraint is the source of truth: a twin won the race to the insert
                 existing = self._request_replay(req)
                 if existing is None:
                     raise
                 return self._replayed(existing, req), False
-            self._checked_cwds[job.id] = checked.cwd
+            self._checked_cwds[job.id] = isolated.cwd if isolated is not None else checked.cwd
             if brief.text:
                 try:
                     job_dir = self.home / "jobs" / job.id
@@ -609,6 +641,7 @@ class Dispatcher(RecoveryMixin):
             and stored.task_profile == req.task_profile
             and stored.result_path == req.result_path
             and stored.overwrite == req.overwrite
+            and stored.isolation == req.isolation
         )
         if not same:
             raise RequestRejected(
@@ -842,6 +875,23 @@ class Dispatcher(RecoveryMixin):
             if len(page) < QUEUE_PAGE:
                 return
 
+    def _validate_attempt_directory(self, job: Job) -> CheckedDirectory:
+        if job.worktree_path is None:
+            return validate_request_directory(job.request, self.config)
+        cwd = job.worktree_cwd
+        if cwd is None:
+            raise RequestRejected("cwd_changed", _CWD_CHANGED)
+        try:
+            resolved = cwd.resolve()
+            root = worktree.repo_root(resolved)
+        except worktree.WorktreeError as exc:
+            raise RequestRejected("git_unavailable", str(exc)) from exc
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise RequestRejected("cwd_changed", _CWD_CHANGED) from exc
+        if root is None:
+            raise RequestRejected("cwd_changed", _CWD_CHANGED)
+        return CheckedDirectory(resolved, root)
+
     def _consider(self, job: Job) -> None:
         """One queued job: writer lock → directory → attempts → route → start."""
         if self._stopped:
@@ -865,10 +915,11 @@ class Dispatcher(RecoveryMixin):
         ):
             return  # native sessions persist conversation state even for read-mode jobs
         write = job.request.mode == "write"
-        if write and _writer_key(job.repo_root) in self._writers:
+        lock_root = job.worktree_path or job.repo_root
+        if write and _writer_key(lock_root) in self._writers:
             return  # repository held by another writer: the job waits without holding up others
         try:
-            current = validate_request_directory(job.request, self.config)
+            current = self._validate_attempt_directory(job)
         except RequestRejected as exc:
             if not self._stopped:
                 self._fail(job, exc.code, exc.message)  # do not touch the job root
@@ -877,7 +928,8 @@ class Dispatcher(RecoveryMixin):
             return  # after the shutdown flag, the step must not touch the store
         checked = self._checked_cwds.get(job.id)
         changed = checked is not None and _repo_key(checked) != _repo_key(current.cwd)
-        if changed or _repo_key(job.repo_root) != _repo_key(current.repo_root):
+        expected_root = job.worktree_path or job.repo_root
+        if changed or _repo_key(expected_root) != _repo_key(current.repo_root):
             self._fail(job, "cwd_changed", _CWD_CHANGED)
             return
         if checked is None:
@@ -925,7 +977,7 @@ class Dispatcher(RecoveryMixin):
             checked,
             choice,
             len(attempts) + 1,
-            _writer_key(job.repo_root) if write else None,
+            _writer_key(lock_root) if write else None,
             decision,
         )
 

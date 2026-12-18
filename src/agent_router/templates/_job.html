@@ -8,6 +8,11 @@
     <li>Mode: {{ job.request.mode }}</li>
     <li>Tier: {{ job.tier or '—' }}</li>
     <li>Directory: {{ job.request.cwd }}</li>
+    {% if job.worktree_path %}
+    <li>Worktree: <code>{{ job.worktree_path }}</code></li>
+    <li>Branch: {{ job.worktree_branch }}</li>
+    <li>Base commit: {{ job.base_commit }}</li>
+    {% endif %}
     <li>Reason: {{ job.reason or '—' }}</li>
     {% if job.same_model %}
     <li>Review model: same as the reviewed job</li>
