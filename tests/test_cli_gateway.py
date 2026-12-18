@@ -118,6 +118,28 @@ def test_autostart_errors_have_no_traceback(scheduler: Scheduler) -> None:
     assert "Traceback" not in result.output
 
 
+@pytest.mark.parametrize("command", ["install", "status", "remove"])
+def test_autostart_timeout_is_an_error_without_a_traceback(
+    command: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def hang(argv: list[str], **kwargs) -> subprocess.CompletedProcess:
+        if Path(argv[0]).name.lower() == "whoami.exe":
+            return _query_result(argv, Path.cwd())
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+    monkeypatch.setattr(autostart.subprocess, "run", hang)
+
+    result = CliRunner().invoke(cli.app, ["autostart", command])
+
+    # an exception other than the exit would reach the user as a traceback
+    assert isinstance(result.exception, SystemExit)
+    assert result.exit_code == 1
+    assert result.output == (
+        f"task scheduler failed: schtasks.exe timed out after "
+        f"{autostart._SCHEDULER_TIMEOUT_S:g} seconds\n"
+    )
+
+
 def test_autostart_run_starts_on_the_configured_port_without_external_prechecks(
     home: Path, executable: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
