@@ -51,6 +51,7 @@ from agent_router.collectors.claude_statusline import (
 from agent_router.config import TIERS, Config
 from agent_router.events import EventBus
 from agent_router.jobs import (
+    KINDS,
     MODES,
     RATING_VALUES,
     STATUSES,
@@ -62,11 +63,19 @@ from agent_router.jobs import (
     RequestRejected,
     WrongState,
     routing_override,
+    validate_request_directory,
 )
 from agent_router.ledger import window_state
 from agent_router.periods import parse_span
 from agent_router.registry import Counter, load_counter
-from agent_router.service import Gateway, advice_pool_summary, advise, decision_json, worker_loop
+from agent_router.service import (
+    Gateway,
+    advice_pool_summary,
+    advise,
+    decision_json,
+    inferred_review_targets,
+    worker_loop,
+)
 from agent_router.sinks import EventSink, SinkMonitor, attach_sinks
 from agent_router.store import Observation, Store
 from agent_router.task_profile import (
@@ -818,12 +827,16 @@ def api_router(gateway: Gateway) -> APIRouter:
         exclude_pools: Annotated[list[Annotated[str, Field(min_length=1)]] | None, Query()] = None,
         prefer_routes: Annotated[list[Annotated[str, Field(min_length=1)]] | None, Query()] = None,
         review_of: str | None = None,
+        kind: str | None = None,
+        cwd: str | None = None,
         role: Identity = client,
     ) -> dict[str, Any]:
         if tier not in TIERS:
             raise ApiError(422, "bad_request", f"unknown tier: {tier}")
         if mode is not None and mode not in MODES:
             raise ApiError(422, "bad_request", f"unknown mode: {mode}")
+        if kind is not None and kind not in KINDS:
+            raise ApiError(422, "bad_request", f"unknown job kind: {kind}")
         # advice shows the gateway's own choice, the same one an automatic job would get
         override = routing_override(exclude_pools or (), prefer_routes or (), None)
         if override is not None:
@@ -834,6 +847,18 @@ def api_router(gateway: Gateway) -> APIRouter:
             if reviewed is None:
                 raise ApiError(422, "bad_request", f"unknown job: {review_of}")
             reviewed_route = reviewed.route
+        inferred_model_group, inferred_pool = None, None
+        if kind == "review" and review_of is None and cwd is not None:
+            try:
+                checked = validate_request_directory(
+                    JobRequest("advice", Path(cwd), kind=kind), gateway.config
+                )
+            except RequestRejected as exc:
+                raise ApiError(422, "bad_request", exc.message) from exc
+            if gateway.jobs is not None:
+                inferred_model_group, inferred_pool = inferred_review_targets(
+                    gateway.config, gateway.jobs, checked.repo_root
+                )
         snapshot = gateway.snapshot()
         decision = advise(
             gateway.config,
@@ -843,6 +868,8 @@ def api_router(gateway: Gateway) -> APIRouter:
             mode,  # type: ignore[arg-type]
             gateway.views(),
             reviewed_route,
+            inferred_model_group,
+            inferred_pool,
         )
         return {
             "pool_summary": advice_pool_summary(snapshot),

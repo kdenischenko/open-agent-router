@@ -716,6 +716,42 @@ def test_advice_excludes_author_route_of_the_reviewed_job(make_rig) -> None:
 
 
 @requires_git
+def test_inferred_review_author_matches_advice_and_dispatch(make_rig) -> None:
+    rig = make_rig(two_routes=True)
+    with TestClient(rig.app, base_url=BASE_URL) as api:
+        repo = rig.repo()
+        author = run_job(
+            api,
+            rig,
+            scenario="write README.md",
+            cwd=repo,
+            mode="write",
+            route="fake/main",
+        )
+        assert author["changed_files"] == ["README.md"]
+
+        review = run_job(api, rig, cwd=repo, kind="review")
+        response = api.get(
+            "/api/v1/advice",
+            params={"kind": "review", "cwd": str(repo)},
+            headers=cl(rig),
+        )
+
+        assert review["route"] == "fake/second"
+        assert response.status_code == 200
+        body = response.json()
+        assert [item["route"] for item in body["chosen"]] == ["fake/second"]
+        assert [(item["route"], item["reason"], item["code"]) for item in body["excluded"]] == [
+            ("fake/main", "author of reviewed job", "review_author")
+        ]
+        stored = rig.jobs.attempts(review["id"])[0]
+        assert stored.decision is not None
+        assert [
+            {"route": item["route"], "reason": item["reason"]} for item in body["excluded"]
+        ] == stored.decision["excluded"]
+
+
+@requires_git
 def test_advice_review_fallback_notes_the_author_model(api, rig) -> None:
     author = run_job(api, rig)["id"]
 

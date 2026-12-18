@@ -12,12 +12,13 @@ from datetime import datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from agent_router import registry
+from agent_router import registry, worktree
 from agent_router.auth import JobCredentials, PanelAuth, Tokens
 from agent_router.classifier import snapshot_classifier
 from agent_router.clock import Clock, to_utc
 from agent_router.config import Config, ConfigError, Mode, Pool, Tier, UsageSettings
 from agent_router.events import Event, EventBus
+from agent_router.jobs import directory_key
 from agent_router.jobstore import JobStore, migrate_jobs_schema
 from agent_router.ledger import window_state
 from agent_router.pacing import PoolStatus, WindowPace, pool_status
@@ -138,6 +139,32 @@ def review_targets(config: Config, route_id: str | None) -> tuple[str | None, st
     return route.model_group, route.pool
 
 
+def inferred_review_targets(
+    config: Config, jobs: JobStore, repo_root: Path | None
+) -> tuple[str | None, str | None]:
+    """The one author pair named by finished writes intersecting the uncommitted diff."""
+    if repo_root is None:
+        return None, None
+    try:
+        paths = set(worktree.uncommitted_files(repo_root))
+    except worktree.WorktreeError:
+        return None, None
+    if not paths:
+        return None, None
+    repository = directory_key(repo_root)
+    targets = {
+        review_targets(config, candidate.route)
+        for candidate in jobs.finished_write_jobs()
+        if candidate.repo_root is not None
+        and directory_key(candidate.repo_root) == repository
+        and paths.intersection(candidate.changed_files or ())
+    }
+    targets.discard((None, None))
+    if len(targets) != 1:
+        return None, None
+    return targets.pop()
+
+
 def advise(
     config: Config,
     snapshot: Snapshot,
@@ -146,6 +173,8 @@ def advise(
     mode: Mode | None = None,
     views: Sequence[RouteView] | None = None,
     reviewed_route: str | None = None,
+    inferred_model_group: str | None = None,
+    inferred_pool: str | None = None,
 ) -> Decision:
     """Advice on where to send; without a mode, routes of either mode match.
 
@@ -153,7 +182,11 @@ def advise(
     reviewed: its model group and pool are excluded.
     """
     caller_pool = config.callers.get(caller) if caller else None
-    model_group, pool = review_targets(config, reviewed_route)
+    model_group, pool = (
+        review_targets(config, reviewed_route)
+        if reviewed_route is not None
+        else (inferred_model_group, inferred_pool)
+    )
     request = RouteRequest(
         tier=tier,
         mode=mode,

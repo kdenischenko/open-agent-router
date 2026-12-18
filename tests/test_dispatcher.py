@@ -4379,6 +4379,186 @@ def test_review_of_survives_restart(make_rig) -> None:
     assert (done.status, done.route) == ("completed", "c/other")
 
 
+DISTINCT_REVIEW_ROUTES = (
+    route("a/main", "pool-a", 5, model_key="mk-a"),
+    route("b/other", "pool-b", 4, model_key="mk-b"),
+    route("c/other", "pool-c", 3, model_key="mk-c"),
+)
+
+
+def write_author(rig: Rig, cwd: Path, route_id: str = "a/main") -> Job:
+    def change(root: Path) -> None:
+        with (root / "README.md").open("a", encoding="utf-8") as stream:
+            stream.write(f"change by {route_id}\n")
+
+    rig.runner.add(Step(action=change))
+    author = rig.submit(cwd, mode="write", route=route_id)
+    rig.tick(2)
+    assert rig.status(author) == "completed"
+    assert rig.job(author).changed_files == ("README.md",)
+    return author
+
+
+@requires_git
+def test_review_infers_a_unique_author_from_the_working_tree_diff(make_rig) -> None:
+    rig = make_rig(routes=REVIEW_ROUTES)
+    repo = rig.repo()
+    write_author(rig, repo)
+
+    review = rig.submit(repo, kind="review")
+    rig.tick(2)
+
+    done = rig.job(review)
+    assert (done.status, done.route) == ("completed", "c/other")
+    (attempt,) = rig.attempts(review)
+    assert attempt.decision is not None
+    assert {item["route"]: item["reason"] for item in attempt.decision["excluded"]} == {
+        "a/main": "author of reviewed job",
+        "b/twin": "author of reviewed job",
+    }
+
+
+@requires_git
+def test_review_explicit_target_takes_precedence_over_inference(make_rig) -> None:
+    rig = make_rig(routes=DISTINCT_REVIEW_ROUTES)
+    repo = rig.repo()
+    explicit = reviewed(rig)
+    write_author(rig, repo, "b/other")
+
+    review = rig.submit(repo, kind="review", review_of=explicit.id)
+    rig.tick(2)
+
+    done = rig.job(review)
+    assert (done.status, done.route) == ("completed", "b/other")
+    (attempt,) = rig.attempts(review)
+    assert attempt.decision is not None
+    assert [(item["route"], item["reason"]) for item in attempt.decision["excluded"]] == [
+        ("a/main", "author of reviewed job")
+    ]
+
+
+@requires_git
+def test_review_with_several_candidate_authors_has_no_inferred_exclusion(make_rig) -> None:
+    rig = make_rig(routes=DISTINCT_REVIEW_ROUTES)
+    repo = rig.repo()
+    write_author(rig, repo, "a/main")
+    write_author(rig, repo, "b/other")
+
+    review = rig.submit(repo, kind="review")
+    rig.tick(2)
+
+    done = rig.job(review)
+    assert (done.status, done.route) == ("completed", "a/main")
+    (attempt,) = rig.attempts(review)
+    assert attempt.decision is not None
+    assert all(item["reason"] != "author of reviewed job" for item in attempt.decision["excluded"])
+
+
+@requires_git
+def test_review_does_not_infer_an_author_from_another_repository(make_rig) -> None:
+    rig = make_rig(routes=DISTINCT_REVIEW_ROUTES)
+    author_repo = rig.repo("автор")  # non-ascii on purpose
+    write_author(rig, author_repo)
+    review_repo = rig.repo("проверка")  # non-ascii on purpose
+    (review_repo / "README.md").write_text("local change\n", encoding="utf-8")
+
+    review = rig.submit(review_repo, kind="review")
+    rig.tick(2)
+
+    assert (rig.status(review), rig.job(review).route) == ("completed", "a/main")
+
+
+@requires_git
+def test_review_of_committed_changes_has_no_inferred_exclusion(make_rig) -> None:
+    rig = make_rig(routes=DISTINCT_REVIEW_ROUTES)
+    repo = rig.repo()
+    write_author(rig, repo)
+    git(repo, "add", "README.md")
+    git(repo, "commit", "-q", "-m", "authored")
+
+    review = rig.submit(repo, kind="review")
+    rig.tick(2)
+
+    assert (rig.status(review), rig.job(review).route) == ("completed", "a/main")
+
+
+@requires_git
+def test_review_without_git_diff_data_has_no_inferred_exclusion(make_rig, monkeypatch) -> None:
+    rig = make_rig(routes=DISTINCT_REVIEW_ROUTES)
+    repo = rig.repo()
+    write_author(rig, repo)
+    real_git = worktree._git
+
+    def fail_diff(cwd, *args, **kwargs):
+        if args and args[0] == "diff":
+            raise worktree.WorktreeError("git diff: unavailable")
+        return real_git(cwd, *args, **kwargs)
+
+    monkeypatch.setattr(worktree, "_git", fail_diff)
+    review = rig.submit(repo, kind="review")
+    monkeypatch.setattr(worktree, "_git", real_git)
+    rig.tick(2)
+
+    assert (rig.status(review), rig.job(review).route) == ("completed", "a/main")
+
+
+@requires_git
+@pytest.mark.parametrize("kind", [None, "code", "research", "other"])
+def test_author_inference_requires_an_explicit_review_kind(make_rig, kind) -> None:
+    rig = make_rig(routes=DISTINCT_REVIEW_ROUTES)
+    repo = rig.repo()
+    write_author(rig, repo)
+
+    review = rig.submit(repo, kind=kind)
+    rig.tick(2)
+
+    assert (rig.status(review), rig.job(review).route) == ("completed", "a/main")
+
+
+@requires_git
+def test_review_inference_does_not_override_a_pinned_route(make_rig) -> None:
+    rig = make_rig(routes=DISTINCT_REVIEW_ROUTES)
+    repo = rig.repo()
+    write_author(rig, repo)
+
+    review = rig.submit(repo, kind="review", route="a/main")
+    rig.tick(2)
+
+    assert (rig.status(review), rig.job(review).route) == ("completed", "a/main")
+
+
+@requires_git
+def test_inferred_review_author_is_fixed_at_intake_and_survives_restart(make_rig) -> None:
+    rig = make_rig(routes=DISTINCT_REVIEW_ROUTES)
+    repo = rig.repo()
+    write_author(rig, repo, "a/main")
+    review = rig.submit(repo, kind="review")
+    git(repo, "add", "README.md")
+    git(repo, "commit", "-q", "-m", "authored")
+
+    rig.restart()
+    rig.tick(2)
+
+    assert (rig.status(review), rig.job(review).route) == ("completed", "b/other")
+
+
+@requires_git
+def test_inferred_review_author_uses_the_existing_fallback(make_rig) -> None:
+    rig = make_rig(routes=(route("a/main", "pool-a", 5),))
+    repo = rig.repo()
+    write_author(rig, repo)
+
+    review = rig.submit(repo, kind="review")
+    rig.tick(2)
+
+    done = rig.job(review)
+    note = "review runs on the author's model: nothing else was eligible"
+    assert (done.status, done.route) == ("completed", "a/main")
+    assert done.reason is not None and done.reason.endswith(f"; {note}")
+    (attempt,) = rig.attempts(review)
+    assert attempt.decision is not None and attempt.decision["note"] == note
+
+
 class ObservingAdapter(ScriptAdapter):
     def observe_model(self, stdout: str, model: str) -> ModelObservation:
         for line in stdout.splitlines():

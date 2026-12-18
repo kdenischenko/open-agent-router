@@ -85,6 +85,10 @@ class JobStore(Protocol):
 
     def update(self, job: Job) -> None: ...
 
+    def finished_write_jobs(self) -> builtins.list[Job]:
+        """Finished write jobs with a route and at least one recorded changed file."""
+        ...
+
     def list(self, status: Status | None = None, limit: int = 50) -> builtins.list[Job]:
         """Jobs, newest first."""
         ...
@@ -578,6 +582,8 @@ def _job_data(job: Job) -> str:
         "prompt_sha256": job.prompt_sha256,
         "prompt_chars": job.prompt_chars,
         "tier_pending": job.tier_pending,
+        "inferred_model_group": job.inferred_model_group,
+        "inferred_pool": job.inferred_pool,
     }
     if request.mode == "write":
         data["no_changes"] = job.no_changes
@@ -641,6 +647,8 @@ def _job(row: Sequence[Any]) -> Job:
         prompt_sha256=data.get("prompt_sha256"),
         prompt_chars=data.get("prompt_chars"),
         tier_pending=bool(data.get("tier_pending", False)),
+        inferred_model_group=data.get("inferred_model_group"),
+        inferred_pool=data.get("inferred_pool"),
     )
 
 
@@ -979,6 +987,16 @@ class SqliteJobStore:
             )
             if done.rowcount != 1:
                 raise KeyError(job.id)
+
+    def finished_write_jobs(self) -> builtins.list[Job]:
+        rows = self._store.connection().execute(
+            f"SELECT {self._JOB_COLUMNS} FROM jobs WHERE finished_at IS NOT NULL"
+            " AND json_extract(data, '$.request.mode') = 'write'"
+            " AND json_extract(data, '$.route') IS NOT NULL"
+            " AND json_array_length(json_extract(data, '$.changed_files')) > 0"
+            " ORDER BY created_at DESC, seq DESC"
+        )
+        return [_job(row) for row in rows.fetchall()]
 
     def list(self, status: Status | None = None, limit: int = 50) -> builtins.list[Job]:
         conn = self._store.connection()

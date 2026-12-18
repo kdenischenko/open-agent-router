@@ -106,6 +106,8 @@ class Job:
     result_size: int | None = None
     result_head: str | None = None
     worktree_project: str | None = None
+    inferred_model_group: str | None = None
+    inferred_pool: str | None = None
 
 
 @dataclass(frozen=True)
