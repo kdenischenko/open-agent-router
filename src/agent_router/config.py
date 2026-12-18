@@ -828,6 +828,7 @@ _SERVER_KEYS = frozenset(
         "panel_session_days",
         "mcp_http",
         "auto_update",
+        "restart_command",
         "log_max_bytes",
         "log_backup_count",
     }
@@ -1011,6 +1012,13 @@ def load_config(path: Path) -> Config:
     )
     mcp_http = _boolean(server.get("mcp_http", True), "server.mcp_http", errors, True)
     auto_update = _boolean(server.get("auto_update", False), "server.auto_update", errors, False)
+    restart_command = None
+    if "restart_command" in server:
+        parts = _strings(server["restart_command"], "server.restart_command", errors)
+        if not parts or any(not item for item in parts):
+            errors.append("server.restart_command: must contain non-empty arguments")
+        else:
+            restart_command = tuple(parts)
     log_max_bytes = _integer(
         server.get("log_max_bytes", DEFAULT_LOG_MAX_BYTES),
         "server.log_max_bytes",
@@ -1055,6 +1063,7 @@ def load_config(path: Path) -> Config:
         panel_session_days=panel_session_days,
         mcp_http=mcp_http,
         auto_update=auto_update,
+        restart_command=restart_command,
         log_max_bytes=log_max_bytes,
         log_backup_count=log_backup_count,
         usage=usage,
