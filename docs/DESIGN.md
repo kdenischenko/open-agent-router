@@ -165,7 +165,8 @@ is available again. A route the caller pinned still runs, and a job already appr
 keeps it.
 
 Model availability: a typed `model_unavailable` refusal on an `error` or `timeout` attempt stores
-a mark for the route and its exact configured model. The mark expires after
+a mark for the route and the attempt's exact observed model. If the attempt has no model
+observation, the route's configured model is the fallback. The mark expires after
 `tasks.model_unavailable_cooldown_s` (default 1800 s) and is persisted in the job store, so a
 dispatcher restart does not clear it or restart its TTL. Until it expires, automatic routing and
 `advice` exclude that route and model with code `model_unavailable_cooldown` and reason
@@ -181,9 +182,18 @@ it again. The refusal otherwise remains an ordinary `error` outcome, or a
 ZCode has no typed model-unavailable refusal: when it does not know the route's model it runs its
 default model and exits 0. Its `check_model(parsed, model, stdout)` hook turns a reported run on
 another model, or on a model the output does not name, into an ordinary error without an
-availability mark. Generic provider 5xx responses and ordinary errors likewise create no mark and
-no pool block. Rate limits create no availability mark; their existing subscription-limit pool
-blocking is unchanged.
+availability mark. Outcome classification gives a typed refusal priority over all limit and
+provider-error heuristics. Typed subscription exhaustion — OpenCode's quota error, Z.AI's plan
+credit codes, or Claude's rejected rate-limit window — is a `limit` even when a 429 or 5xx status
+accompanies it. Without a typed exhaustion signal, a structured server error reported by an
+adapter (Claude's 5xx `api_error_status`, `api_error` or `overloaded_error`, and Codex's
+`server_error`), an HTTP 5xx status, or a service message naming an internal server error, bad
+gateway, unavailable service, or gateway timeout is an ordinary `error`, even when it also contains
+subscription wording. Otherwise explicit subscription wording
+(`usage limit`, `quota`, `limit reached`, or `hit your limit`), or provider throttling with a
+reported reset time, is a `limit` and blocks the pool. A provider rate limit without one of those
+signals — HTTP 429, a typed `rate_limit` error, or `rate limit` / `too many requests` — is an
+ordinary `error`. Provider server errors and rate limits create no availability mark or pool block.
 
 Model observation: every built-in adapter implements `observe_model(stdout, model)`, and the
 attempt stores the result as `observed_model` and `model_evidence`. The evidence levels are:
@@ -216,9 +226,10 @@ unless a model-unavailable report applies. The route is available again after th
 exclusions are per route, held in memory, and do not stop a caller-pinned route. There is no active
 HTTP health check or separate local availability probe.
 
-Limit detection is adapter-side (error patterns and reset times parsed from CLI output). The
-dispatcher blocks the pool until the reported reset time, or by exponential backoff
-(`tasks.limit_backoff_s` doubling per consecutive limit hit, capped at
+Limit detection is adapter-side (typed error fields, error patterns and reset times parsed from
+CLI output). Only an exhausted subscription limit produces the `limit` outcome; provider throttling
+stays an `error`. The dispatcher blocks the pool until the reported reset time, or by exponential
+backoff (`tasks.limit_backoff_s` doubling per consecutive limit hit, capped at
 `tasks.limit_backoff_max_s`). Blocks expire on tick or via manual `unblock` (admin).
 
 Recovery after restart: queued jobs are simply picked up again. Stored `running` jobs whose last

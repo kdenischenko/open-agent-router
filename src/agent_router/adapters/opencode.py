@@ -89,6 +89,7 @@ class OpenCodeAdapter:
         session_id: str | None = None
         harness_error: str | None = None
         limit_hint = False
+        provider_rate_limit_hint = False
         # the harness may print a typed provider error on stderr instead of a JSON error event
         refusal_hint = next(
             (
@@ -127,7 +128,10 @@ class OpenCodeAdapter:
                 harness_error = f"{error_type}: {message}" if error_type else message
                 service.append(harness_error)
                 lowered = error_type.lower()
-                limit_hint = limit_hint or "limit" in lowered or "quota" in lowered
+                limit_hint = limit_hint or "quota" in lowered
+                provider_rate_limit_hint = provider_rate_limit_hint or (
+                    "rate" in lowered and "limit" in lowered
+                )
                 classified = _refusal(error_type, message)
                 if classified == "content_refused" or refusal_hint is None:
                     refusal_hint = classified
@@ -141,6 +145,7 @@ class OpenCodeAdapter:
             service=service,
             stderr=stderr,
             limit_hint=limit_hint,
+            provider_rate_limit_hint=provider_rate_limit_hint,
             harness_error=harness_error,
             refusal_hint=refusal_hint,
             tokens_in=tokens_in if steps else None,

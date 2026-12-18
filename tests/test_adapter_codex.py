@@ -159,6 +159,21 @@ def test_parse_server_error_has_no_refusal_class() -> None:
     assert outcome.refusal is None
 
 
+def test_parse_typed_server_error_wins_over_subscription_wording() -> None:
+    stdout = json.dumps(
+        {
+            "type": "turn.failed",
+            "error": {"code": "server_error", "message": "quota check failed"},
+        }
+    )
+
+    outcome = adapter().parse(stdout + "\n", "", 1)
+
+    assert outcome.status == "error"
+    assert outcome.limit_reset_at is None
+    assert outcome.refusal is None
+
+
 def test_parse_synthetic_limit_fixture() -> None:
     # Synthetic fixture in the recorded error shape; no live exhausted-plan capture exists
     outcome = adapter().parse(sample("codex_limit.jsonl"), "", 1)

@@ -64,8 +64,16 @@ _STRUCTURED_FINDINGS_RULES = (
 )
 
 _LIMIT_SIGNS = re.compile(
-    r"rate[ _-]?limit|usage[ _-]?limit|quota|limit reached|hit your limit|"
-    r"too many requests|(?<!\d)429(?!\d)",
+    r"usage[ _-]?limit|quota|limit reached|hit your limit",
+    re.IGNORECASE,
+)
+_PROVIDER_RATE_LIMIT_SIGNS = re.compile(
+    r"rate[ _-]?limit|too many requests|(?<!\d)429(?!\d)",
+    re.IGNORECASE,
+)
+_PROVIDER_SERVER_ERROR_SIGNS = re.compile(
+    r"\bHTTP[ /]?5\d{2}\b|internal[ _-]?server[ _-]?error|bad[ _-]?gateway|"
+    r"service[ _-]?unavailable|gateway[ _-]?timeout",
     re.IGNORECASE,
 )
 _MODEL_UNAVAILABLE_SIGNS = re.compile(r"provider\.no-route|model unavailable", re.IGNORECASE)
@@ -180,6 +188,14 @@ def looks_like_limit(text: str) -> bool:
     return bool(_LIMIT_SIGNS.search(text))
 
 
+def _looks_like_provider_rate_limit(text: str) -> bool:
+    return bool(_PROVIDER_RATE_LIMIT_SIGNS.search(text))
+
+
+def _looks_like_provider_server_error(text: str) -> bool:
+    return bool(_PROVIDER_SERVER_ERROR_SIGNS.search(text))
+
+
 def looks_like_model_unavailable(text: str) -> bool:
     """Whether a harness service message reports the route's model as unavailable."""
     return bool(_MODEL_UNAVAILABLE_SIGNS.search(text))
@@ -265,6 +281,8 @@ def settle(
     service: list[str],
     stderr: str,
     limit_hint: bool = False,
+    provider_rate_limit_hint: bool = False,
+    provider_server_error_hint: bool = False,
     harness_error: str | None = None,
     tokens_in: int | None = None,
     tokens_out: int | None = None,
@@ -278,11 +296,14 @@ def settle(
     """Shared outcome resolution order.
 
     Zero exit code with non-empty text is ok unless a typed refusal was reported. A typed refusal
-    is an error before limit heuristics. Without one, the outcome is limit if limit signs appear in
-    the service messages (`service`, stderr) or the harness itself reported the error as a limit
-    (`limit_hint`); otherwise error. The model response text is not checked for limit signs. Error
-    outcomes carry a refusal only when the adapter supplies a typed class (`refusal_hint`, or a
-    legacy typed hint); service-message text alone is never classified.
+    is an error before limit heuristics, and typed subscription exhaustion (`limit_hint`) is a
+    limit before provider-error heuristics. Otherwise a provider server error reported by an
+    adapter (`provider_server_error_hint`), an HTTP 5xx status, or a service message is an error.
+    Without one, subscription-limit signs in service messages (`service`, stderr), or a provider
+    rate limit with a reported reset time, produce a limit; a provider rate limit without those
+    signals is an error. The model response text is not checked for limit signs. Error outcomes
+    carry a refusal only when the adapter supplies a typed class (`refusal_hint`, or a legacy typed
+    hint); service-message text alone is never classified.
     """
     common = {
         "tokens_in": tokens_in,
@@ -308,11 +329,17 @@ def settle(
         )
         if not message:
             message = "process did not exit" if exit_code is None else _format_exit_code(exit_code)
-    if refusal is None and (limit_hint or looks_like_limit(notes)):
+    provider_rate_limit = provider_rate_limit_hint or _looks_like_provider_rate_limit(notes)
+    reported_reset = reset_time(notes)
+    subscription_limit = looks_like_limit(notes) or (
+        provider_rate_limit and reported_reset is not None
+    )
+    server_error = provider_server_error_hint or _looks_like_provider_server_error(notes)
+    if refusal is None and (limit_hint or (subscription_limit and not server_error)):
         return RunOutcome(
             "limit",
             text=text,
-            limit_reset_at=limit_reset_at or reset_time(notes),
+            limit_reset_at=limit_reset_at or reported_reset,
             error=_short(message),
             **common,
         )

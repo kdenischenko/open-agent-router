@@ -1670,16 +1670,24 @@ class Dispatcher(RecoveryMixin):
             cooldown = timedelta(seconds=self.config.tasks.model_unavailable_cooldown_s)
             self._local_timeouts[job.route] = self.clock.now() + cooldown
         route = next((item for item in self.config.routes if item.id == job.route), None)
-        finished_at = self.jobs.attempts(job.id)[-1].finished_at
+        attempt = self.jobs.attempts(job.id)[-1]
+        finished_at = attempt.finished_at
         if route is not None and finished_at is not None:
-            model = route.model or ""
+            configured_model = route.model or ""
+            model = attempt.observed_model or configured_model
             if result.outcome == "ok":
                 self.jobs.clear_model_unavailable(route.id, model, finished_at)
             elif result.outcome in {"error", "timeout"} and result.refusal == "model_unavailable":
                 cooldown = timedelta(seconds=self.config.tasks.model_unavailable_cooldown_s)
                 until = finished_at + cooldown
                 if until > self.clock.now():
-                    self.jobs.mark_model_unavailable(route.id, model, finished_at, until)
+                    self.jobs.mark_model_unavailable(
+                        route.id,
+                        model,
+                        finished_at,
+                        until,
+                        configured_model=configured_model,
+                    )
         if job.cancel_requested or (result.outcome == "cancelled" and not shutdown):
             self._move(job, "cancelled")
         elif result.outcome == "ok":

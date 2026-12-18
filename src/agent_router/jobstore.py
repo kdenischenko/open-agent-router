@@ -204,11 +204,18 @@ class JobStore(Protocol):
         ...
 
     def mark_model_unavailable(
-        self, route: str, model: str, marked_at: datetime, until: datetime
+        self,
+        route: str,
+        model: str,
+        marked_at: datetime,
+        until: datetime,
+        *,
+        configured_model: str | None = None,
     ) -> None:
         """Exclude this exact route and model unless a later success is already recorded.
 
-        An older mark never replaces a newer one.
+        A success without an observed model uses `configured_model`; a direct caller that omits it
+        uses the mark's model. An older mark never replaces a newer one.
         """
         ...
 
@@ -1736,7 +1743,13 @@ class SqliteJobStore:
     # --- model availability marks -------------------------------------------------
 
     def mark_model_unavailable(
-        self, route: str, model: str, marked_at: datetime, until: datetime
+        self,
+        route: str,
+        model: str,
+        marked_at: datetime,
+        until: datetime,
+        *,
+        configured_model: str | None = None,
     ) -> None:
         with self._store.transaction() as conn:
             conn.execute(
@@ -1744,7 +1757,7 @@ class SqliteJobStore:
                 " SELECT ?, ?, ?, ?"
                 " WHERE NOT EXISTS ("
                 " SELECT 1 FROM attempts"
-                " WHERE route = ? AND observed_model = ?"
+                " WHERE route = ? AND COALESCE(observed_model, ?) = ?"
                 " AND outcome = 'ok' AND finished_at > ?"
                 " )"
                 " ON CONFLICT (route, model) DO UPDATE SET"
@@ -1756,6 +1769,7 @@ class SqliteJobStore:
                     to_us(marked_at),
                     to_us(until),
                     route,
+                    model if configured_model is None else configured_model,
                     model,
                     to_us(marked_at),
                 ),

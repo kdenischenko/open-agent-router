@@ -25,6 +25,7 @@ import pytest
 from agent_router import dispatcher as dispatcher_module
 from agent_router import worktree
 from agent_router.adapters import ModelObservation, RunOutcome
+from agent_router.adapters.claude import ClaudeAdapter
 from agent_router.auth import Tokens
 from agent_router.clock import format_local
 from agent_router.config import ClassifierModel, ClassifierSettings
@@ -5186,13 +5187,14 @@ def test_older_success_does_not_clear_a_newer_model_unavailable_mark(make_rig, m
 
 
 @requires_git
+@pytest.mark.parametrize("success_output", ["ok:done\nargument:model-x", "ok:done"])
 def test_out_of_order_failure_does_not_mark_a_route_with_a_later_success(
-    make_rig, monkeypatch
+    make_rig, monkeypatch, success_output: str
 ) -> None:
     executor = ManualExecutor()
     rig = make_rig(executor, routes=TWO_ROUTES, model_unavailable_cooldown_s=600)
     rig.dispatcher.harnesses["fake"] = HarnessSpec("fake", ObservingAdapter(), ("fake",), "journal")
-    rig.runner.add(Step("nomodel", exit_code=2), Step("ok:done\nargument:model-x"))
+    rig.runner.add(Step("nomodel", exit_code=2), Step(success_output))
     failed = rig.submit(rig.plain("failed"), route="a/main")
     succeeded = rig.submit(rig.plain("succeeded"), route="a/main")
     rig.tick()
@@ -5241,6 +5243,49 @@ def test_success_clears_model_unavailable_mark(make_rig) -> None:
 
 
 @requires_git
+def test_model_unavailable_mark_uses_the_observed_model(make_rig) -> None:
+    rig = make_rig(routes=TWO_ROUTES, model_unavailable_cooldown_s=600)
+    rig.dispatcher.harnesses["fake"] = HarnessSpec("fake", ObservingAdapter(), ("fake",), "journal")
+    rig.runner.add(Step("nomodel\nreported:model-y", exit_code=2))
+    job = rig.submit(rig.plain(), route="a/main")
+    rig.tick(2)
+
+    (attempt,) = rig.attempts(job)
+    assert attempt.observed_model == "model-y"
+    assert set(rig.jobs.active_model_unavailable(rig.clock.now())) == {("a/main", "model-y")}
+    assert views_of(rig)["a/main"].available
+
+    rig.clock.advance(timedelta(seconds=1))
+    rig.runner.add(Step("ok:done\nreported:model-y"))
+    recovered = rig.submit(rig.plain("next"), route="a/main")
+    rig.tick(2)
+
+    assert rig.job(recovered).status == "completed"
+    assert rig.jobs.active_model_unavailable(rig.clock.now()) == {}
+
+
+@requires_git
+def test_recovery_after_model_change_marks_the_attempts_observed_model(make_rig) -> None:
+    executor = ManualExecutor()
+    routes = (route("a/main", "pool-a", 5, model="model-old"), TWO_ROUTES[1])
+    rig = make_rig(executor, routes=routes, model_unavailable_cooldown_s=600)
+    rig.dispatcher.harnesses["fake"] = HarnessSpec("fake", ObservingAdapter(), ("fake",), "journal")
+    rig.runner.add(Step("nomodel\nargument:model-old", exit_code=2))
+    job = rig.submit(rig.plain(), route="a/main")
+    rig.tick()
+    executor.run_all()
+
+    changed = dataclasses.replace(rig.config.routes[0], model="model-new")
+    rig.config = dataclasses.replace(rig.config, routes=(changed, *rig.config.routes[1:]))
+    rig.restart().recover()
+
+    (attempt,) = rig.attempts(job)
+    assert attempt.observed_model == "model-old"
+    assert set(rig.jobs.active_model_unavailable(rig.clock.now())) == {("a/main", "model-old")}
+    assert views_of(rig)["a/main"].available
+
+
+@requires_git
 def test_ordinary_provider_error_creates_no_model_mark_or_pool_block(make_rig) -> None:
     rig = make_rig(routes=TWO_ROUTES)
     rig.runner.add(Step("error:HTTP 500", exit_code=2))
@@ -5254,12 +5299,67 @@ def test_ordinary_provider_error_creates_no_model_mark_or_pool_block(make_rig) -
 @requires_git
 def test_ordinary_provider_rate_limit_creates_no_model_mark_or_pool_block(make_rig) -> None:
     rig = make_rig(routes=TWO_ROUTES)
-    rig.runner.add(Step("error:429 Too Many Requests", exit_code=2))
-    rig.submit(rig.plain(), route="a/main")
+    rig.dispatcher.harnesses["fake"] = HarnessSpec("fake", ClaudeAdapter(), ("claude",), "journal")
+    result = {
+        "type": "result",
+        "is_error": True,
+        "result": "HTTP 429 Too Many Requests",
+        "api_error_status": 429,
+    }
+    rig.runner.add(Step(json.dumps(result), exit_code=1))
+    job = rig.submit(rig.plain(), route="a/main")
     rig.tick(2)
 
+    (attempt,) = rig.attempts(job)
+    assert attempt.outcome == "error"
     assert rig.jobs.active_model_unavailable(rig.clock.now()) == {}
     assert rig.jobs.active_blocks(rig.clock.now()) == {}
+
+
+@requires_git
+def test_provider_server_error_with_subscription_wording_creates_no_blocks(make_rig) -> None:
+    rig = make_rig(routes=TWO_ROUTES)
+    rig.dispatcher.harnesses["fake"] = HarnessSpec("fake", ClaudeAdapter(), ("claude",), "journal")
+    result = {
+        "type": "result",
+        "is_error": True,
+        "result": "HTTP 503 Service Unavailable: quota check failed, try again",
+        "api_error_status": 503,
+    }
+    rig.runner.add(Step(json.dumps(result), exit_code=1))
+    job = rig.submit(rig.plain(), route="a/main")
+    rig.tick(2)
+
+    (attempt,) = rig.attempts(job)
+    assert attempt.outcome == "error"
+    assert rig.jobs.active_model_unavailable(rig.clock.now()) == {}
+    assert rig.jobs.active_blocks(rig.clock.now()) == {}
+
+
+@requires_git
+def test_typed_subscription_limit_with_429_keeps_pool_block(make_rig) -> None:
+    rig = make_rig(routes=TWO_ROUTES)
+    rig.dispatcher.harnesses["fake"] = HarnessSpec("fake", ClaudeAdapter(), ("claude",), "journal")
+    events = [
+        {
+            "type": "rate_limit_event",
+            "rate_limit_info": {"status": "rejected", "resetsAt": 1795389000},
+        },
+        {
+            "type": "result",
+            "is_error": True,
+            "result": "You've hit your limit",
+            "api_error_status": 429,
+        },
+    ]
+    rig.runner.add(Step("\n".join(json.dumps(event) for event in events), exit_code=1))
+    job = rig.submit(rig.plain(), route="a/main")
+    rig.tick(2)
+
+    (attempt,) = rig.attempts(job)
+    assert attempt.outcome == "limit"
+    assert rig.jobs.active_model_unavailable(rig.clock.now()) == {}
+    assert set(rig.jobs.active_blocks(rig.clock.now())) == {"pool-a"}
 
 
 @requires_git
