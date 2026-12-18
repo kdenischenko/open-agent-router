@@ -54,17 +54,25 @@ class FakeAdapter:
     name = "fake"
 
     reports_progress = True
+    supports_resume = True
 
-    def build(self, text, mode, model, exe, prompt_file) -> Invocation:
+    def build(self, text, mode, model, exe, prompt_file, *, resume_session=None) -> Invocation:
         line = next((ln for ln in text.splitlines() if ln.startswith(PREFIX)), PREFIX + " exit 0")
         scenario = line[len(PREFIX) :].split()
         if scenario == ["echo"]:
             scenario = ["echo-file", str(prompt_file)]
+        if resume_session is not None:
+            scenario += ["--native-resume", resume_session]
         return Invocation((str(exe.path), str(HARNESS), "--scenario", *scenario))
 
     def parse(self, stdout: str, stderr: str, exit_code: int | None) -> RunOutcome:
         if exit_code == 0:
-            return RunOutcome("ok", text=stdout.strip(), tokens_in=3, tokens_out=2)
+            session_id = None
+            if stdout.startswith("session "):
+                session_id = stdout.split()[1]
+            return RunOutcome(
+                "ok", text=stdout.strip(), tokens_in=3, tokens_out=2, session_id=session_id
+            )
         return RunOutcome("error", error=f"exit code {exit_code}")
 
     def is_final_line(self, line: str) -> bool:
@@ -313,6 +321,8 @@ JOB_FIELDS = {
     "cancel_requested",
     "task_profile",
     "same_model",
+    "resume_of",
+    "resumed",
 }
 
 
@@ -728,6 +738,41 @@ def test_review_of_rejects_unknown_job(api, rig) -> None:
         "code": "bad_review_of",
         "message": "unknown job: j_missing",
     }
+
+
+@requires_git
+def test_resume_of_runs_the_same_session_and_reports_the_lineage(api, rig) -> None:
+    original = run_job(api, rig, scenario="session original-session")
+    assert original["text"] == "session original-session"
+    assert original["attempts"][0]["session_id"] == "original-session"
+
+    follow = run_job(api, rig, scenario="session original-session", resume_of=original["id"])
+
+    assert original["resumed"] is False and original["resume_of"] is None
+    assert follow["status"] == "completed"
+    assert follow["route"] == original["route"]
+    assert follow["resume_of"] == original["id"] and follow["resumed"] is True
+    assert follow["attempts"][0]["session_id"] == "original-session"
+    assert follow["attempts"][0]["resumed"] is True
+    assert "--native-resume original-session" in follow["text"]
+
+
+@requires_git
+def test_failed_resume_ends_with_resume_unavailable(api, rig) -> None:
+    original = run_job(api, rig, scenario="session original-session")
+
+    follow = run_job(api, rig, scenario="exit 1", resume_of=original["id"])
+
+    assert follow["status"] == "failed"
+    assert follow["error"]["code"] == "resume_unavailable"
+    assert len(follow["attempts"]) == 1
+
+
+def test_resume_of_rejects_an_unknown_job(api, rig) -> None:
+    response = api.post("/api/v1/jobs", json=rig.body(resume_of="j_missing"), headers=cl(rig))
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "bad_resume_of"
 
 
 @pytest.mark.parametrize("review_of", [7, ""])
@@ -2345,6 +2390,7 @@ def test_request_id_is_scoped_per_caller(api, rig) -> None:
         {"prefer_routes": ["fake/main"]},
         {"review_of": "j_missing"},
         {"structured_findings": True},
+        {"resume_of": "j_missing"},
     ],
     ids=[
         "prompt",
@@ -2358,6 +2404,7 @@ def test_request_id_is_scoped_per_caller(api, rig) -> None:
         "prefer_routes",
         "review_of",
         "structured_findings",
+        "resume_of",
     ],
 )
 def test_conflicting_reuse_of_a_request_id_is_rejected(api, rig, change) -> None:

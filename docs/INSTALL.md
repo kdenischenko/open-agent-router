@@ -357,6 +357,14 @@ Open the file whose path was printed by `init`. At minimum, configure the follow
    show the route as excluded with `model unavailable, retry after <local time>`, and a route the
    caller pinned still runs.
 
+   A timeout on a route in a local pool also takes that route out of rotation for
+   `tasks.model_unavailable_cooldown_s`, even when a hang produces no model-unavailable report.
+   The attempt remains a `timeout`, with the usual failed/partial job result and no retry within
+   that job. Later automatically routed jobs fall back to another eligible route, including a
+   subscription route. Until the cooldown ends, `advice` and the dashboard show
+   `local route timed out, retry after <local time>` unless a model-unavailable report applies;
+   a caller-pinned route still runs, and the route is available again after the cooldown.
+
    Kimi Code is silent while it writes a long answer or waits for a subagent; Codex is silent
    while the model reasons; ZCode is silent while a tool runs. All three adapters declare
    `quiet_while_working`, so for kimi, codex and zcode
@@ -625,6 +633,36 @@ Open the file whose path was printed by `init`. At minimum, configure the follow
     and publishes a `health.changed` event for each one whose status differs from the last one it
     published, so a webhook sink tells you when a classifier starts failing and when it recovers.
     After a start only checks that are not `ok` are announced.
+
+13. **Local pool (optional).** OpenCode can run cheap read jobs on an Ollama model without a
+    subscription pool. Configure the provider and pull the model in Ollama first, then add a
+    windowless pool and a route; the model uses OpenCode's `provider/model` form:
+
+    ```toml
+    [[pools]]
+    id = "ollama"
+    title = "Local Ollama"
+    kind = "local"
+    priority = -10
+
+    [[routes]]
+    id = "opencode/ollama"
+    pool = "ollama"
+    backend = "opencode"
+    model = "ollama/qwen3:4b"
+    tiers = ["cheap"]
+    modes = ["read"]
+    quality = 2
+    max_parallel = 1
+    ```
+
+    Lower numeric `priority` wins, so this route is preferred to subscription routes at their
+    default priority 0. At equal priority, a subscription with known pace outranks a windowless
+    local pool. The optional positive `max_parallel` limits active attempts on this route; when it
+    is full, automatic selection tries another eligible route. A caller-pinned route waits for
+    capacity instead. Executable checks and the existing error/model/local-timeout cooldowns control
+    local availability; no separate health-check setup is needed. A windowless local pool has no
+    usage pace, reserve, calibration, or subscription-window accounting.
 
 For more about pools, model groups, `priority`, and `weight`, see “How to add a subscription or
 harness” in [README](../README.md).
@@ -957,8 +995,15 @@ starts at once. Without `--no-wait`, `run` waits up to 100 seconds and prints
 when the job awaits approval; for longer jobs, use `agent-router wait <id> --timeout 1500`.
 Without a decision the approval expires after `tasks.approval_timeout_s` (default 600 s): the
 job ends as `declined` with error `approval_expired` and does not move to another route.
-A writing job uses `--mode write`; check its changes yourself with `git diff`. Rate the result
-with `agent-router rate <id> good|bad|partial`. Ratings are used by `classifier report` and
+A writing job uses `--mode write`; check its changes yourself with `git diff`. To continue the
+harness session of a completed job, use `agent-router run --resume-of <job-id> "Follow up"` with
+the same `--cwd` and `--caller`. The follow-up inherits the original route; `--route` may only
+repeat it. Codex and Kimi Code support this native one-shot resume; Claude Code, Cline, OpenCode
+and ZCode do not. An invalid lineage is rejected with `bad_resume_of`. An unsupported harness ends
+with `resume_unavailable` before launch; a session the harness cannot resume ends with the same
+error after its attempt. Neither case tries another route or starts a fresh session. Rate the
+result with `agent-router rate <id> good|bad|partial`.
+Ratings are used by `classifier report` and
 `agent-router export`. The dashboard job page refreshes itself, shows the error, and lets
 you rate a finished job. Attempt, token, cost and duration totals, a per-attempt timeline,
 and expandable prompt, result and output blocks keep the details together; copy buttons

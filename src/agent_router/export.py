@@ -15,7 +15,13 @@ from typing import Any, Literal
 
 from agent_router.config import effort_of
 from agent_router.jobs import Attempt, Job, Rating
-from agent_router.jobstore import _ATTEMPT_COLUMNS, _RATING_COLUMNS, _attempt, _job, _rating
+from agent_router.jobstore import (
+    _ATTEMPT_COLUMNS_BASE,
+    _RATING_COLUMNS,
+    _attempt,
+    _job,
+    _rating,
+)
 from agent_router.store import LATEST_SCHEMA, from_us, schema_too_new_message, to_us
 
 JOB_CSV_COLUMNS = (
@@ -222,7 +228,7 @@ def _job_record(
     route_models: Mapping[str, str] | None,
 ) -> dict[str, Any]:
     attempt_rows = conn.execute(
-        f"SELECT {_ATTEMPT_COLUMNS} FROM attempts WHERE job_id = ? ORDER BY n", (job.id,)
+        f"SELECT {_ATTEMPT_COLUMNS_BASE} FROM attempts WHERE job_id = ? ORDER BY n", (job.id,)
     ).fetchall()
     attempts = [_attempt(row) for row in attempt_rows]
     rating_row = conn.execute(

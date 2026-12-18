@@ -206,6 +206,11 @@ def run(
         help="Id of the job this job reviews: submits a review that stays off the model "
         "and pool that wrote the code",
     ),
+    resume_of: str | None = typer.Option(
+        None,
+        "--resume-of",
+        help="Id of the completed job whose harness session this job resumes on the same route",
+    ),
     timeout: int | None = typer.Option(
         None,
         "--timeout",
@@ -262,6 +267,7 @@ def run(
         ("timeout_s", timeout),
         ("review_of", review_of),
         ("result_path", out),
+        ("resume_of", resume_of),
     ):
         if value is not None:
             body[name] = value
