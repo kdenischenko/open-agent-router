@@ -149,6 +149,71 @@ def test_resume_adapters_build_and_parse_output(make_rig, name: str, option: str
     assert rig.job(follow).text == "PELICAN-741"
 
 
+def kimi_rig(make_rig) -> tuple[Rig, KimiAdapter, Path, Job]:
+    """A rig whose route runs the Kimi Code adapter, and its job on a completed session."""
+    rig = make_rig()
+    adapter = KimiAdapter(rig.home / "kimi-home")
+    rig.dispatcher.harnesses["fake"] = HarnessSpec("fake", adapter, ("fake",), "journal")
+    cwd = rig.plain()
+    original = complete(rig, cwd, resume_output("kimi"))
+    return rig, adapter, cwd, original
+
+
+@pytest.mark.parametrize(
+    ("step", "code"),
+    [
+        (Step(resume_output("kimi")), None),
+        (
+            Step('{"role":"meta","type":"error","content":"session is gone"}', exit_code=1),
+            "resume_unavailable",
+        ),
+        (Step(raises=RuntimeError("harness did not start")), "executor_error"),
+    ],
+    ids=["parsed", "no-session-id", "runner-failure"],
+)
+def test_ended_resume_attempt_leaves_no_usage_offsets_behind(
+    make_rig, step: Step, code: str | None
+) -> None:
+    rig, adapter, cwd, original = kimi_rig(make_rig)
+
+    rig.runner.add(step)
+    follow = rig.submit(cwd, resume_of=original.id)
+    rig.tick(3)
+
+    done = rig.job(follow)
+    assert (done.status, done.error_code) == ("completed" if code is None else "failed", code)
+    assert rig.runner.calls[-1].inv.argv[-2:] == ("--session", "session-1")
+    assert adapter._usage_offsets == {}
+
+
+def test_cancelled_resume_leaves_no_usage_offsets_behind(make_rig) -> None:
+    rig, adapter, cwd, original = kimi_rig(make_rig)
+    release = threading.Event()
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+        rig.dispatcher.executor = executor
+        step = Step(resume_output("kimi"), release=release)
+        rig.runner.add(step)
+        follow = rig.submit(cwd, resume_of=original.id)
+        try:
+            rig.tick()
+            assert step.started.wait(5)
+            assert adapter._usage_offsets == {"session-1": {}}  # the mark of the running attempt
+            rig.dispatcher.cancel(follow.id)
+            release.set()
+            active = rig.dispatcher._active[follow.id]
+            assert active.future is not None
+            active.future.result(timeout=5)
+            rig.tick()
+        finally:
+            release.set()
+
+    done = rig.job(follow)
+    assert (done.status, done.error_code) == ("cancelled", None)
+    assert rig.attempts(follow)[0].outcome == "cancelled"
+    assert adapter._usage_offsets == {}
+
+
 def test_resume_rejects_unknown_and_unfinished_jobs_before_queueing(make_rig) -> None:
     rig = make_rig()
     use_sessions(rig)
@@ -178,6 +243,19 @@ def test_resume_requires_the_same_caller_directory_and_route(make_rig) -> None:
     rejection(lambda: rig.submit(cwd, caller="agent-a", resume_of=original.id), "bad_resume_of")
     rejection(lambda: rig.submit(rig.plain("other"), resume_of=original.id), "bad_resume_of")
     rejection(lambda: rig.submit(cwd, route="b/main", resume_of=original.id), "bad_resume_of")
+    assert len(rig.jobs.list(limit=10)) == 1
+
+
+def test_resume_target_whose_route_left_the_config_is_an_unknown_route(make_rig) -> None:
+    rig = make_rig()
+    use_sessions(rig)
+    cwd = rig.plain()
+    original = complete(rig, cwd)  # runs on a/main
+    kept = tuple(item for item in rig.config.routes if item.id != "a/main")
+    rig.config = replace(rig.config, routes=kept)
+    rig.dispatcher.config = rig.config
+
+    rejection(lambda: rig.submit(cwd, resume_of=original.id), "bad_route")
     assert len(rig.jobs.list(limit=10)) == 1
 
 
@@ -280,6 +358,25 @@ def test_a_fresh_session_id_is_not_accepted_as_a_resume(make_rig) -> None:
     assert len(rig.runner.calls) == 2
 
 
+def test_parse_failure_of_a_resumed_attempt_is_an_executor_error(make_rig) -> None:
+    # the harness could not report its result: an executor fault as on any other job, which says
+    # nothing about the session, so it is not a failed resume
+    rig = make_rig()
+    use_sessions(rig)
+    cwd = rig.plain()
+    original = complete(rig, cwd)
+
+    rig.runner.add(Step("crash"))
+    follow = rig.submit(cwd, resume_of=original.id)
+    rig.tick(3)
+
+    done = rig.job(follow)
+    assert (done.status, done.error_code) == ("failed", "executor_error")
+    assert (done.error_message or "").startswith("attempt failed: ValueError")
+    assert len(rig.attempts(follow)) == 1
+    assert len(rig.runner.calls) == 2
+
+
 @pytest.mark.parametrize(
     ("step", "code"),
     [
@@ -311,8 +408,9 @@ def test_resume_keeps_non_resume_failure_outcomes(make_rig, step: Step, code: st
         (Step("limit", action=new_file()), "limit"),
         (Step("", exit_code=None, timed_out=True, action=new_file()), "timeout"),
         (Step("rejected", exit_code=1, action=new_file()), "executor_error"),
+        (Step("crash", action=new_file()), "executor_error"),
     ],
-    ids=["limit", "timeout", "content-rejected"],
+    ids=["limit", "timeout", "content-rejected", "parse-failure"],
 )
 def test_changed_resume_attempt_keeps_emergency_outcome(make_rig, step: Step, code: str) -> None:
     rig = make_rig()

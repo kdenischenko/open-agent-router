@@ -164,6 +164,10 @@ class Adapter(Protocol):
     # and may reject it; the dispatcher calls it with the route's model, for a harness that can
     # run another model than the one asked for
 
+    # optional: `release_session(session_id)` runs when the attempt launched with
+    # `resume_session=session_id` has ended, whether or not its output was parsed; an adapter
+    # that keeps a mark for the session from `build` until `parse` drops it there
+
     # optional: `version_command(exe) -> (argv, env)` prints the harness version where
     # `<exe> --version` would not; `doctor` runs it instead of the default command
 

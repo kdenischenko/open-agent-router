@@ -787,7 +787,9 @@ confirmation on a resumed attempt ends the job with `resume_unavailable`, withou
 a fresh session. A route without one-shot resume support produces the same terminal outcome before
 launch and without an attempt. Usage limits, timeouts and content refusals keep their normal
 outcomes, including `partial` for a writing attempt with changes. A route excluded before launch
-keeps its normal `no_route` or `declined` outcome.
+keeps its normal `no_route` or `declined` outcome. A harness that fails while its result is
+parsed is an executor fault as on any other job: the job ends with `executor_error` and not with
+`resume_unavailable`.
 
 Every adapter prepends a preamble to the prompt: work only in the given directory, no
 `git commit` / `git push` / history rewriting, no long-running background processes, end with a
@@ -931,7 +933,8 @@ or `prefer_routes` with `routing_override`, alongside `bad_route`,
 `bad_tier`, `bad_caller` and the other field codes, and a `review_of` without `kind=review` or
 naming an unknown job with `bad_review_of`. `structured_findings` without `kind=review` is
 rejected with `bad_structured_findings`. An unknown, unfinished or incompatible resume target is
-rejected with `bad_resume_of`. Worktree requests add `bad_isolation`,
+rejected with `bad_resume_of`; a target whose route is no longer in the config is rejected with
+`bad_route`, like any other unknown route. Worktree requests add `bad_isolation`,
 `isolation_requires_write` and `worktree_unavailable`. `GET /advice` rejects the same two parameters with
 `routing_override` and reports other invalid query values — an unknown tier, mode or reviewed
 job — as `bad_request`.
