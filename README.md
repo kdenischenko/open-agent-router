@@ -419,6 +419,7 @@ still be running; any read still in progress continues and its recorded result i
 exits `1` unless every probe completes.
 
 Common failures and their fixes are in [docs/TROUBLESHOOTING.md](https://github.com/kdenischenko/open-agent-router/blob/main/docs/TROUBLESHOOTING.md).
+Known limitations of existing features are tracked in [docs/FEATURES.md](https://github.com/kdenischenko/open-agent-router/blob/main/docs/FEATURES.md).
 
 ## Environment variables
 
