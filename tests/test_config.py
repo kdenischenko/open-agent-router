@@ -743,6 +743,23 @@ def test_server_values_out_of_range_are_rejected(tmp_path: Path, config_module, 
     assert any(line.split()[0] in message for message in messages)
 
 
+def test_server_restart_command_is_an_argument_list(tmp_path: Path, config_module) -> None:
+    text = VALID_CONFIG + '\n[server]\nrestart_command = ["wscript.exe", "start-hidden.vbs"]\n'
+    assert load_text(tmp_path, config_module, text).restart_command == (
+        "wscript.exe",
+        "start-hidden.vbs",
+    )
+
+
+@pytest.mark.parametrize("value", ['"agent-router serve"', "[]", '[""]'])
+def test_server_restart_command_rejects_empty_or_scalar_values(
+    tmp_path: Path, config_module, value: str
+) -> None:
+    text = VALID_CONFIG + f"\n[server]\nrestart_command = {value}\n"
+    messages = error_messages(tmp_path, config_module, text)
+    assert any("server.restart_command" in message for message in messages)
+
+
 def test_empty_agent_router_home_is_ignored(monkeypatch: pytest.MonkeyPatch, config_module) -> None:
     monkeypatch.setenv("AGENT_ROUTER_HOME", "")
     assert config_module.home_dir().name == "agent-router"

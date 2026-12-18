@@ -356,6 +356,19 @@ def test_advice_sends_review_of(
     assert gateway.params["review_of"] == "j_1"
 
 
+def test_advice_sends_review_kind_and_cwd_for_author_inference(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch, config, tokens
+) -> None:
+    gateway = AdviceGateway()
+    monkeypatch.setattr(cli_common, "make_client", lambda base_url, token: gateway)
+
+    result = runner.invoke(cli.app, ["advice", "--kind", "review", "--cwd", "C:/work/repo"])
+
+    assert result.exit_code == 0
+    assert gateway.params["kind"] == "review"
+    assert gateway.params["cwd"] == "C:/work/repo"
+
+
 def test_advice_omits_review_of_without_the_option(
     runner: CliRunner, monkeypatch: pytest.MonkeyPatch, config, tokens
 ) -> None:
