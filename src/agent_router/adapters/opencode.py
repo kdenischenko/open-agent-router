@@ -7,6 +7,7 @@ from typing import Any
 
 from agent_router.adapters.base import (
     ModelObservation,
+    Refusal,
     RunOutcome,
     as_int,
     executable,
@@ -17,8 +18,8 @@ from agent_router.config import Mode
 from agent_router.registry import HarnessSpec
 from agent_router.runner import Invocation, ResolvedExecutable
 
-# wording observed in real provider rejections; new markers are added only from real samples
-_CONTENT_REJECTION_MARKERS = ("security_audit_fail",)
+# typed provider codes observed in real rejections; new codes are added only from real samples
+_CONTENT_REJECTION_MARKERS = ("[security_audit_fail]",)
 
 
 def _part(event: dict[str, Any]) -> dict[str, Any]:
@@ -33,6 +34,14 @@ def _has_marker(text: str) -> bool:
 
 def _is_content_rejection(error_type: str, message: str) -> bool:
     return error_type.strip().lower() == "provider.invalid-request" and _has_marker(message)
+
+
+def _refusal(error_type: str, message: str) -> Refusal | None:
+    if _is_content_rejection(error_type, message):
+        return "content_refused"
+    if error_type.strip().lower() == "provider.no-route":
+        return "model_unavailable"
+    return None
 
 
 class OpenCodeAdapter:
@@ -80,11 +89,16 @@ class OpenCodeAdapter:
         session_id: str | None = None
         harness_error: str | None = None
         limit_hint = False
-        model_unavailable_hint = False
-        # the harness may print the rejection on stderr instead of a JSON error event
-        content_rejected_hint = any(
-            _is_content_rejection(line.partition(":")[0], line.partition(":")[2])
-            for line in stderr.splitlines()
+        provider_rate_limit_hint = False
+        # the harness may print a typed provider error on stderr instead of a JSON error event
+        refusal_hint = next(
+            (
+                classified
+                for line in stderr.splitlines()
+                if (classified := _refusal(line.partition(":")[0], line.partition(":")[2]))
+                is not None
+            ),
+            None,
         )
         service = list(other)
         for event in events:
@@ -114,15 +128,13 @@ class OpenCodeAdapter:
                 harness_error = f"{error_type}: {message}" if error_type else message
                 service.append(harness_error)
                 lowered = error_type.lower()
-                limit_hint = limit_hint or "limit" in lowered or "quota" in lowered
-                model_unavailable_hint = (
-                    model_unavailable_hint
-                    or "no-route" in lowered
-                    or "model unavailable" in message.lower()
+                limit_hint = limit_hint or "quota" in lowered
+                provider_rate_limit_hint = provider_rate_limit_hint or (
+                    "rate" in lowered and "limit" in lowered
                 )
-                content_rejected_hint = content_rejected_hint or _is_content_rejection(
-                    error_type, message
-                )
+                classified = _refusal(error_type, message)
+                if classified == "content_refused" or refusal_hint is None:
+                    refusal_hint = classified
         if texts:
             # the last message counts even when the run stopped before its step finished
             answers.add(texts[-1][0])
@@ -133,9 +145,9 @@ class OpenCodeAdapter:
             service=service,
             stderr=stderr,
             limit_hint=limit_hint,
+            provider_rate_limit_hint=provider_rate_limit_hint,
             harness_error=harness_error,
-            model_unavailable_hint=model_unavailable_hint,
-            content_rejected_hint=content_rejected_hint,
+            refusal_hint=refusal_hint,
             tokens_in=tokens_in if steps else None,
             tokens_out=tokens_out if steps else None,
             cost_usd=cost if cost > 0 else None,

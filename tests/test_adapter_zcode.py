@@ -477,7 +477,6 @@ def test_check_model_rejects_a_run_on_the_default_model() -> None:
         tokens_in=22150,
         tokens_out=3,
         session_id=OTHER_SESSION,
-        model_unavailable=True,
     )
 
 
@@ -511,7 +510,6 @@ def test_check_model_rejects_a_run_that_reports_no_model() -> None:
         "error",
         error="zcode ran an unreported model instead of GLM-5.4$low",
         session_id=READ_SESSION,
-        model_unavailable=True,
     )
 
 

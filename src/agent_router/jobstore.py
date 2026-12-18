@@ -203,6 +203,30 @@ class JobStore(Protocol):
         finish time; None when the count is 0. Content-rejected attempts are not counted."""
         ...
 
+    def mark_model_unavailable(
+        self,
+        route: str,
+        model: str,
+        marked_at: datetime,
+        until: datetime,
+        *,
+        configured_model: str | None = None,
+    ) -> None:
+        """Exclude this exact route and model unless a later success is already recorded.
+
+        A success without an observed model uses `configured_model`; a direct caller that omits it
+        uses the mark's model. An older mark never replaces a newer one.
+        """
+        ...
+
+    def clear_model_unavailable(self, route: str, model: str, succeeded_at: datetime) -> None:
+        """Clear a mark that began before the successful attempt finished."""
+        ...
+
+    def active_model_unavailable(self, now: datetime) -> dict[tuple[str, str], datetime]:
+        """Unexpired availability marks keyed by route and exact model."""
+        ...
+
 
 _SCHEMA_V2 = (
     """
@@ -358,6 +382,18 @@ _SCHEMA_V16 = (
     "ALTER TABLE attempts ADD COLUMN model_evidence TEXT NOT NULL DEFAULT 'unknown'",
 )
 
+_SCHEMA_V17 = (
+    """
+    CREATE TABLE model_unavailable_marks (
+        route TEXT NOT NULL,
+        model TEXT NOT NULL,
+        marked_at INTEGER NOT NULL,
+        until INTEGER NOT NULL,
+        PRIMARY KEY (route, model)
+    )
+    """,
+)
+
 
 def _newer(alias: str, condition: str = "") -> str:
     """SQL: an observation of the candidate's window recorded after the candidate."""
@@ -423,6 +459,7 @@ def migrate_jobs_schema(store: Store) -> None:
     store.migrate(15, ["ALTER TABLE attempts ADD COLUMN patch_unavailable TEXT"])
     store.migrate(16, _SCHEMA_V16)
     store.migrate(17, ["ALTER TABLE attempts ADD COLUMN session_id TEXT"])
+    store.migrate(18, _SCHEMA_V17)
     # a new migration also raises store.LATEST_SCHEMA
 
 
@@ -465,6 +502,7 @@ def _result_data(result: AttemptResult | None) -> str | None:
             "survived": result.survived,
             "model_unavailable": result.model_unavailable,
             "content_rejected": result.content_rejected,
+            "refusal": result.refusal,
             "timeout_kind": result.timeout_kind,
             "resumed": result.resumed,
             "resume_failed": result.resume_failed,
@@ -498,6 +536,9 @@ def _attempt_result(raw: str | None) -> AttemptResult | None:
         rejected = data.get("content_rejected", False)
         if not isinstance(unavailable, bool) or not isinstance(rejected, bool):
             return None
+        refusal = data.get("refusal")
+        if refusal not in (None, "content_refused", "model_unavailable"):
+            return None
         timeout_kind = data.get("timeout_kind")
         if timeout_kind not in (None, "hard", "idle"):
             return None
@@ -514,6 +555,7 @@ def _attempt_result(raw: str | None) -> AttemptResult | None:
             survived=data["survived"],
             model_unavailable=unavailable,
             content_rejected=rejected,
+            refusal=refusal,
             timeout_kind=timeout_kind if outcome == "timeout" else None,
             resumed=data.get("resumed", False) is True,
             resume_failed=data.get("resume_failed", False) is True,
@@ -1697,6 +1739,60 @@ class SqliteJobStore:
             ).fetchone()
         count = int(row[0])
         return count, None if count == 0 else from_us(row[1])
+
+    # --- model availability marks -------------------------------------------------
+
+    def mark_model_unavailable(
+        self,
+        route: str,
+        model: str,
+        marked_at: datetime,
+        until: datetime,
+        *,
+        configured_model: str | None = None,
+    ) -> None:
+        with self._store.transaction() as conn:
+            conn.execute(
+                "INSERT INTO model_unavailable_marks (route, model, marked_at, until)"
+                " SELECT ?, ?, ?, ?"
+                " WHERE NOT EXISTS ("
+                " SELECT 1 FROM attempts"
+                " WHERE route = ? AND COALESCE(observed_model, ?) = ?"
+                " AND outcome = 'ok' AND finished_at > ?"
+                " )"
+                " ON CONFLICT (route, model) DO UPDATE SET"
+                " marked_at = excluded.marked_at, until = excluded.until"
+                " WHERE excluded.marked_at >= model_unavailable_marks.marked_at",
+                (
+                    route,
+                    model,
+                    to_us(marked_at),
+                    to_us(until),
+                    route,
+                    model if configured_model is None else configured_model,
+                    model,
+                    to_us(marked_at),
+                ),
+            )
+
+    def clear_model_unavailable(self, route: str, model: str, succeeded_at: datetime) -> None:
+        with self._store.transaction() as conn:
+            conn.execute(
+                "DELETE FROM model_unavailable_marks"
+                " WHERE route = ? AND model = ? AND marked_at < ?",
+                (route, model, to_us(succeeded_at)),
+            )
+
+    def active_model_unavailable(self, now: datetime) -> dict[tuple[str, str], datetime]:
+        moment = to_us(now)
+        with self._store.transaction() as conn:
+            conn.execute("DELETE FROM model_unavailable_marks WHERE until <= ?", (moment,))
+            rows = conn.execute(
+                "SELECT route, model, until FROM model_unavailable_marks WHERE until > ?"
+                " ORDER BY route, model",
+                (moment,),
+            ).fetchall()
+        return {(route, model): from_us(until) for route, model, until in rows}
 
     # --- pool blocks ------------------------------------------------------------
 
