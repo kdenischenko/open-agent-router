@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
 import threading
 import time
@@ -519,7 +520,9 @@ def test_restart_cli_requires_drain() -> None:
     result = CliRunner().invoke(cli.app, ["restart"])
 
     assert result.exit_code == 2
-    assert "--drain" in result.output
+    # a coloured console boxes the error and wraps its text: compare without colours and borders
+    flat = re.sub(r"[\s│╭╮╰╯─]", "", re.sub(r"\x1b\[[0-9;]*m", "", result.output))
+    assert "--drain" in flat
 
 
 def test_replacement_command_preserves_launcher_and_port(config) -> None:
