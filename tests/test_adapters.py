@@ -179,13 +179,39 @@ def test_typed_subscription_limit_wins_over_provider_rate_limit() -> None:
         "internal server error: quota check failed",
         "bad gateway: quota check failed",
         "service unavailable: quota check failed",
+        "unavailable service: quota check failed",
         "gateway timeout: quota check failed",
+        "provider.http: 502: quota exhausted",
+        "503: usage limit reached",
+        "Error code: 502 - quota exhausted",
+        "quota exhausted, upstream returned 502",
+        "upstream returned 503\nusage limit reached",
+        "upstream returned 503\r\nusage limit reached",
     ],
 )
 def test_provider_server_error_with_subscription_wording_is_an_error(message: str) -> None:
     outcome = settle(exit_code=1, text="", service=[message], stderr="")
 
     assert outcome.status == "error"
+    assert outcome.limit_reset_at is None
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "quota exhausted: cannot reach http://127.0.0.1:8443/v1",
+        "quota exhausted: cannot reach http://127.0.0.1:502/v1",
+        "quota exhausted\n    at run (/app/cli/dist/main.js:502:11)",
+        "quota exhausted (request req_502abc)",
+        "usage limit reached: 502 tokens used",
+        "quota exhausted: 1,502 requests this hour",
+        "plan credit code 2056: quota exhausted",
+    ],
+)
+def test_number_that_is_not_a_status_keeps_subscription_wording_a_limit(message: str) -> None:
+    outcome = settle(exit_code=1, text="", service=[message], stderr="")
+
+    assert outcome.status == "limit"
     assert outcome.limit_reset_at is None
 
 
