@@ -328,6 +328,7 @@ def snapshot_json(
             {
                 "id": pool.id,
                 "title": pool.title,
+                "kind": pool.kind,
                 "unit": pool.unit,
                 "known": status.known,
                 "lag": status.lag,

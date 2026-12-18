@@ -12,14 +12,16 @@ from datetime import UTC, datetime
 from pathlib import Path, PureWindowsPath
 
 import pytest
+from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
 from agent_router import cli, cli_common, cli_gateway
+from agent_router.api import create_app
 from agent_router.auth import ensure_tokens
 from agent_router.client import GatewayClient
 from agent_router.clock import format_local
 from agent_router.config import load_config
-from helpers import BASE_URL
+from helpers import BASE_URL, full_config_text, with_local_pool, write_config
 
 
 def test_version_matches_pyproject() -> None:
@@ -746,6 +748,35 @@ def test_status_has_no_hint_once_the_pace_window_has_data(
 
     assert not any("calibrate:" in line for line in lines)
     assert "not calibrated" not in lines[0]
+
+
+@pytest.mark.parametrize(
+    "windows",
+    [[], [_role_window("week", "pace", None)]],
+    ids=["windowless", "uncalibrated window"],
+)
+def test_status_has_no_calibration_hint_for_a_local_pool(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch, config, tokens, windows: list[dict]
+) -> None:
+    lines = _status_lines(runner, monkeypatch, {"kind": "local", "windows": windows})
+
+    assert not any("calibrate:" in line for line in lines)
+    assert "not calibrated" not in lines[0]
+
+
+def test_status_of_a_running_gateway_shows_a_local_pool_without_a_calibration_hint(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch, home: Path, store, clock, tokens
+) -> None:
+    config = write_config(home, with_local_pool(full_config_text()))
+    app = create_app(config, store, clock, tokens, home=home, background=False)
+    with TestClient(app, base_url=BASE_URL) as client:
+        gateway = GatewayClient(BASE_URL, tokens.client, client=client)
+        monkeypatch.setattr(cli_common, "make_client", lambda base_url, token: gateway)
+        result = runner.invoke(cli.app, ["status"])
+
+    assert result.exit_code == 0, result.output
+    header = next(line for line in result.output.splitlines() if line.startswith("ollama"))
+    assert header == "ollama — Local Ollama"
 
 
 def test_status_shows_plan_type_and_next_renewal(

@@ -114,11 +114,14 @@ attempt. The branch, worktree path and base commit are persisted in the job reco
 the API and shown on the job page. Uncommitted harness output remains in the worktree.
 
 A fresh checkout contains only `HEAD`: no caller changes, ignored files, virtual environment or
-initialized submodule contents are copied. For a project managed with uv, the first `uv run`
-creates and populates a fresh `.venv` in the worktree. `agent-router worktree remove JOB_ID`
-removes a finished job's worktree and uncommitted output while keeping its branch;
-`--delete-branch` also removes the branch. Removal unregisters only that worktree, never a
-repository-wide prune.
+initialized submodule contents are copied. A job directory that is untracked or ignored in the
+caller's tree is created empty in the worktree; one that does not exist is refused at intake with
+`cwd_not_allowed`, as for any job, and one that `HEAD` holds as a file refuses the submit with
+`worktree_unavailable`. For a project managed with uv, the first `uv run` creates and populates a
+fresh `.venv` in the worktree. `agent-router worktree remove JOB_ID` removes a finished job's
+worktree and uncommitted output while keeping its branch; `--delete-branch` also removes the
+branch, and succeeds again when the branch is already gone. Removal unregisters only that
+worktree, never a repository-wide prune.
 When retention is enabled, purge removes worktrees of eligible terminal jobs and keeps their
 branches. It attempts worktree removal before deleting the job row; failure preserves that row
 as durable retry metadata, and a later purge or explicit remove retries it. Orphaned staged
@@ -347,11 +350,11 @@ first), pacing score, `quality` (higher first), and route id. The score is
 `lag * 100 / max(1 - expected, 0.02) + weight` — the window's `urgency` in percentage points,
 plus a `weight` nudge. Levers resolve route → backend → pool default. Routes with no usage
 data get score 0 and sort after routes with data at equal priority. A windowless local pool has
-no pace accounting and its choice reason is `local, available`. Thus a subscription with known
-pace outranks it at equal priority, while a lower numeric local `priority` makes the local route
-win. Priority remains dominant in the other direction too: a behind-pace subscription whose
-priority is lower than the local pool's wins. A typical cheap local route therefore serves only
-`cheap` and has a lower numeric priority than its subscription fallbacks.
+no pace accounting and its choice reason is `local, available` with the code `local_pool`. Thus a
+subscription with known pace outranks it at equal priority, while a lower numeric local `priority`
+makes the local route win. Priority remains dominant in the other direction too: a behind-pace
+subscription whose priority is lower than the local pool's wins. A typical cheap local route
+therefore serves only `cheap` and has a lower numeric priority than its subscription fallbacks.
 
 This intentionally concentrates eligible jobs on an under-used pool until it catches up, even
 when a comfortable pool has a higher-quality route. Tier and mode are hard eligibility checks;
@@ -535,7 +538,8 @@ missing from the environment, prints the warning of the spec's own `check` (for 
 `codex`: a missing CLI or a CLI that is not signed in; for `kimi-code`: a missing CLI or one older
 than 2.8.1), and when a pool is in auto mode without a `source` —
 but only when the pool's own `[pools.usage]` sets `mode = "auto"` or the config has a `[usage]`
-table, so configs that never mention usage stay quiet. The dashboard and `doctor` also warn on
+table, so configs that never mention usage stay quiet. A `kind = "local"` pool is never reported
+this way: it has no usage source by design. The dashboard and `doctor` also warn on
 usage-source drift: one warning per missing mapped field — `usage source <source> no longer reports
 <field>; window <window> falls back to the journal; update agent-router or switch the pool to
 mode = "manual" and calibrate` — and, when `format_changed` is set, `usage source <source> response
@@ -543,9 +547,10 @@ format may have changed; update agent-router or switch the pool to mode = "manua
 `doctor` prefixes both with `Warning: pool <id>: `; the dashboard pool card shows the same texts.
 Pools in manual mode do not show these drift warnings.
 
-Each pool also carries `renewal` and `plan_type` beside its windows. Without `[pools.renewal]`,
-`renewal` is null; otherwise it is `{renews_on, days_left, warning}`. The gateway computes the next
-date from the configured anchor and its monthly or yearly period in the gateway's local timezone.
+Each pool also carries its `kind` (`subscription` or `local`), `renewal` and `plan_type` beside
+its windows. Without `[pools.renewal]`, `renewal` is null; otherwise it is
+`{renews_on, days_left, warning}`. The gateway computes the next date from the configured anchor
+and its monthly or yearly period in the gateway's local timezone.
 Cycles always count from the anchor, clamping to the end of a short month rather than drifting;
 the renewal day is day zero. `warning` is true when `days_left <= warn_before_days`. `plan_type`
 is the latest non-empty plan hint reported by a usage source, currently Codex `planType`, or null.
@@ -792,7 +797,9 @@ confirmation on a resumed attempt ends the job with `resume_unavailable`, withou
 a fresh session. A route without one-shot resume support produces the same terminal outcome before
 launch and without an attempt. Usage limits, timeouts and content refusals keep their normal
 outcomes, including `partial` for a writing attempt with changes. A route excluded before launch
-keeps its normal `no_route` or `declined` outcome.
+keeps its normal `no_route` or `declined` outcome. A harness that fails while its result is
+parsed is an executor fault as on any other job: the job ends with `executor_error` and not with
+`resume_unavailable`.
 
 Every adapter prepends a preamble to the prompt: work only in the given directory, no
 `git commit` / `git push` / history rewriting, no long-running background processes, end with a
@@ -936,10 +943,11 @@ or `prefer_routes` with `routing_override`, alongside `bad_route`,
 `bad_tier`, `bad_caller` and the other field codes, and a `review_of` without `kind=review` or
 naming an unknown job with `bad_review_of`. `structured_findings` without `kind=review` is
 rejected with `bad_structured_findings`. An unknown, unfinished or incompatible resume target is
-rejected with `bad_resume_of`. Worktree requests add `bad_isolation`,
-`isolation_requires_write` and `worktree_unavailable`. `GET /advice` rejects the same two parameters with
-`routing_override` and reports other invalid query values — an unknown tier, mode or reviewed
-job — as `bad_request`.
+rejected with `bad_resume_of`; a target whose route is no longer in the config is rejected with
+`bad_route`, like any other unknown route. Worktree requests add `bad_isolation`,
+`isolation_requires_write` and `worktree_unavailable`. `GET /advice` rejects the same two
+parameters with `routing_override` and reports other invalid query values — an unknown tier,
+mode or reviewed job — as `bad_request`.
 
 Not-found answers use two codes: `job_not_found` for a `404` from `POST /jobs/{id}/rating`,
 and `not_found` for a `404` from the other job and pool endpoints and for unknown routes.

@@ -754,6 +754,16 @@ def _wait_many_job_json(job: Job) -> dict[str, Any]:
             if job.request.result_path is not None
             else {}
         ),
+        **(
+            {
+                "isolation": job.request.isolation,
+                "worktree_path": None if job.worktree_path is None else str(job.worktree_path),
+                "worktree_branch": job.worktree_branch,
+                "base_commit": job.base_commit,
+            }
+            if job.request.isolation is not None
+            else {}
+        ),
         "text_truncated": text_truncated,
         "changed_files": None
         if changed_files is None

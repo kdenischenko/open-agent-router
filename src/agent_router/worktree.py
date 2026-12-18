@@ -351,6 +351,16 @@ def _branch_is_unborn(cwd: Path) -> bool:
     return not any(line.endswith(" " + ref) for line in packed.splitlines())
 
 
+def _branch_exists(cwd: Path, branch: str) -> bool:
+    """Whether the branch ref exists; any other git answer raises WorktreeError."""
+    done = _run(cwd, "show-ref", "--verify", "--quiet", f"refs/heads/{branch}")
+    if done.returncode == 0:
+        return True
+    if done.returncode == 1:
+        return False
+    raise _failure(cwd, "show-ref", done)
+
+
 def head(cwd: Path) -> str | None:
     """HEAD hash; None only for "no commits yet", a git failure or directory outside git raises
     WorktreeError."""
@@ -429,8 +439,12 @@ def _registration_dir(path: Path, root: Path) -> Path | None:
 
 def remove_isolated(
     path: Path, root: Path, branch: str | None = None, *, delete_branch: bool = False
-) -> None:
-    """Unregister first, then delete; a staged tree remains retryable after an OS failure."""
+) -> bool:
+    """Unregister first, then delete; a staged tree remains retryable after an OS failure.
+
+    Returns whether the branch was deleted. A branch that is already gone is nothing to do,
+    so a repeated removal succeeds.
+    """
     staging = _staging_path(path)
     path_exists = os.path.exists(_fs_path(path))
     staging_exists = os.path.exists(_fs_path(staging))
@@ -451,8 +465,10 @@ def remove_isolated(
         raise WorktreeError(
             f"worktree files could not be removed; retry ({type(exc).__name__})"
         ) from exc
-    if delete_branch and branch is not None:
+    if delete_branch and branch is not None and _branch_exists(root, branch):
         _git(root, "branch", "-D", branch)
+        return True
+    return False
 
 
 def remove_staged(path: Path) -> None:
@@ -468,7 +484,13 @@ def remove_staged(path: Path) -> None:
 
 
 def create_isolated(cwd: Path, root: Path, directory: Path, job_id: str) -> IsolatedWorktree:
-    """Create a clean job branch at HEAD and its worktree, preserving the relative cwd."""
+    """Create a clean job branch at HEAD and its worktree, preserving the relative cwd.
+
+    The job directory must exist in the caller's tree. The checkout holds only HEAD, so a
+    directory that is not tracked there is created empty in the worktree.
+    """
+    if not cwd.is_dir():
+        raise WorktreeError("job directory does not exist")
     base = head(cwd)
     if base is None:
         raise WorktreeError("worktree isolation requires a repository with a commit")
@@ -495,12 +517,8 @@ def create_isolated(cwd: Path, root: Path, directory: Path, job_id: str) -> Isol
     branch = f"agent-router/{job_id}"
     if os.path.lexists(_fs_path(path)):
         raise WorktreeError(f"worktree directory already exists: {path.name}")
-    ref = f"refs/heads/{branch}"
-    exists = _run(cwd, "show-ref", "--verify", "--quiet", ref)
-    if exists.returncode == 0:
+    if _branch_exists(cwd, branch):
         raise WorktreeError(f"worktree branch already exists: {branch}")
-    if exists.returncode != 1:
-        raise _failure(cwd, "show-ref", exists)
     path_owned = False
     branch_owned = False
     try:
@@ -524,6 +542,14 @@ def create_isolated(cwd: Path, root: Path, directory: Path, job_id: str) -> Isol
             branch,
             timeout=_CHECKOUT_TIMEOUT_S,
         )
+        if not os.path.isdir(_fs_path(execution_cwd)):
+            # untracked, ignored or new in the caller's tree: the checkout has no such directory
+            try:
+                os.makedirs(_fs_path(execution_cwd))
+            except OSError as exc:
+                raise WorktreeError(
+                    f"worktree job directory could not be created ({type(exc).__name__})"
+                ) from exc
     except Exception:
         if path_owned:
             with contextlib.suppress(Exception):

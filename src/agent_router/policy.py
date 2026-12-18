@@ -12,6 +12,7 @@ from agent_router.config import TIERS, Mode, Route, RouteKind, Tier
 from agent_router.pacing import PoolStatus
 
 NO_DATA = "no data, calibrate"
+LOCAL_AVAILABLE = "local, available"
 CALLER_POOL_REASON = "caller pool"
 REVIEW_AUTHOR_REASON = "author of reviewed job"
 REVIEW_FALLBACK_NOTE = "review runs on the author's model: nothing else was eligible"
@@ -23,6 +24,7 @@ class ReasonCode(StrEnum):
     BEHIND_PACE = "behind_pace"
     AHEAD_OF_PACE = "ahead_of_pace"
     USAGE_UNKNOWN = "usage_unknown"
+    LOCAL_POOL = "local_pool"
     EXPLICIT_ROUTE = "explicit_route"
     ROUTE_DISABLED = "route_disabled"
     HARNESS_UNAVAILABLE = "harness_unavailable"
@@ -308,12 +310,11 @@ def _decide(request: RouteRequest, snapshot: Snapshot, routes: Sequence[RouteVie
                 reason += f", weight {weight:+g}".replace("-", "−")
         else:
             score = 0.0
-            reason = (
-                "local, available"
-                if status is not None and status.pool.kind == "local"
-                else NO_DATA
-            )
-            code = ReasonCode.USAGE_UNKNOWN
+            # a local pool has no usage accounting by design, so this is not missing data
+            if status is not None and status.pool.kind == "local":
+                reason, code = LOCAL_AVAILABLE, ReasonCode.LOCAL_POOL
+            else:
+                reason, code = NO_DATA, ReasonCode.USAGE_UNKNOWN
         if priority != 0:
             reason += f", priority {priority}"
         if view.prefer_rank is not None:

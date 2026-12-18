@@ -123,6 +123,36 @@ def full_config_text(*, confirm: bool = True) -> str:
     return text
 
 
+LOCAL_POOL = """\
+[[pools]]
+id = "ollama"
+title = "Local Ollama"
+kind = "local"
+priority = -10
+"""
+
+LOCAL_ROUTE = """\
+[[routes]]
+id = "opencode/ollama"
+pool = "ollama"
+backend = "opencode"
+model = "ollama/qwen3:4b"
+tiers = ["cheap"]
+modes = ["read"]
+quality = 2
+max_parallel = 1
+"""
+
+
+def with_local_pool(text: str, usage: str | None = None) -> str:
+    """Config text with a windowless local pool and its route before the first route.
+
+    ``usage`` is an optional ``[pools.usage]`` body for the local pool.
+    """
+    pool = LOCAL_POOL if usage is None else f"{LOCAL_POOL}\n[pools.usage]\n{usage}\n"
+    return text.replace("[[routes]]", f"{pool}\n{LOCAL_ROUTE}\n[[routes]]", 1)
+
+
 def read_only_route(text: str, route_id: str) -> str:
     """Config text in which the given route serves read jobs only."""
     both = 'modes = ["read", "write"]'
