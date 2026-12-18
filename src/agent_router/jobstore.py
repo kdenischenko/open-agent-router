@@ -30,6 +30,7 @@ from agent_router.jobs import (
 )
 from agent_router.policy import PoolBlock
 from agent_router.projects import job_project
+from agent_router.review_findings import review_findings_from_data, review_findings_to_data
 from agent_router.route_report import AttemptSample, JobSample
 from agent_router.spend import SpendBucket, SpendEntry, SpendTotal
 from agent_router.store import STORAGE_GROUP, SqliteStore, Store, from_us, plugin_call, to_us
@@ -538,6 +539,7 @@ def _job_data(job: Job) -> str:
             "excluded_pools": sorted(request.excluded_pools),
             "preferred_routes": list(request.preferred_routes),
             "review_of": request.review_of,
+            "structured_findings": request.structured_findings,
             "request_id": request.request_id,
             "result_path": request.result_path,
             "overwrite": request.overwrite,
@@ -567,6 +569,7 @@ def _job_data(job: Job) -> str:
         "text": job.text,
         "result_size": job.result_size,
         "result_head": job.result_head,
+        "review_findings": review_findings_to_data(job.review_findings),
         "changed_files": None if job.changed_files is None else list(job.changed_files),
         "violations": list(job.violations),
         "error_code": job.error_code,
@@ -603,6 +606,7 @@ def _job(row: Sequence[Any]) -> Job:
             excluded_pools=frozenset(request.get("excluded_pools", [])),
             preferred_routes=tuple(request.get("preferred_routes", [])),
             review_of=request.get("review_of"),
+            structured_findings=bool(request.get("structured_findings", False)),
             request_id=request.get("request_id"),
             result_path=request.get("result_path"),
             overwrite=request.get("overwrite", False),
@@ -627,6 +631,7 @@ def _job(row: Sequence[Any]) -> Job:
         text=data["text"],
         result_size=data.get("result_size"),
         result_head=data.get("result_head"),
+        review_findings=review_findings_from_data(data.get("review_findings")),
         changed_files=None if changed is None else tuple(changed),
         no_changes=data.get("no_changes"),
         violations=tuple(data["violations"]),

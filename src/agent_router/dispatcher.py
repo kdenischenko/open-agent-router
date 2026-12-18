@@ -71,6 +71,7 @@ from agent_router.policy import (
 )
 from agent_router.progress import AttemptLive
 from agent_router.registry import HarnessSpec, resolve_backend
+from agent_router.review_findings import parse_review_findings
 from agent_router.runner import (
     KILL_WAIT_S,
     QUERY_WAIT_S,
@@ -431,7 +432,8 @@ class Dispatcher(RecoveryMixin):
 
         A request_id makes the submit idempotent: a repeated request returns the existing job
         only when its prompt, directory, mode, tier, kind, route, timeout, excluded pools,
-        preferred routes, review target and result file options all match.
+        preferred routes, review target, result file options and structured-findings option all
+        match.
         """
         existing = self._request_replay(req)
         if existing is not None:
@@ -539,6 +541,7 @@ class Dispatcher(RecoveryMixin):
             and frozenset(stored.excluded_pools) == frozenset(req.excluded_pools)
             and tuple(stored.preferred_routes) == tuple(req.preferred_routes)
             and stored.review_of == req.review_of
+            and stored.structured_findings == req.structured_findings
             and stored.task_profile == req.task_profile
             and stored.result_path == req.result_path
             and stored.overwrite == req.overwrite
@@ -975,7 +978,10 @@ class Dispatcher(RecoveryMixin):
         job.reason = reason_with_note(choice, decision)
         job_dir = self.home / "jobs" / job.id
         prompt_file = job_dir / "prompt.md"
-        text = with_preamble(job.request.prompt, job.request.mode)
+        if job.request.structured_findings:
+            text = with_preamble(job.request.prompt, job.request.mode, structured_findings=True)
+        else:
+            text = with_preamble(job.request.prompt, job.request.mode)
         try:
             job_dir.mkdir(parents=True, exist_ok=True)
             prompt_file.write_text(text, encoding="utf-8", newline="\n")
@@ -1452,6 +1458,8 @@ class Dispatcher(RecoveryMixin):
         job.violations = tuple(violations)
         if result.text:
             job.text = result.text
+        if result.outcome == "ok" and job.request.structured_findings:
+            job.review_findings = parse_review_findings(result.text)
         # An unmeasured tree and a survived process count as a change: on failure a writer
         # ends up as partial.
         changed = (

@@ -4319,6 +4319,78 @@ def reviewed(rig: Rig, route_id: str = "a/main") -> Job:
     return author
 
 
+def test_structured_review_findings_are_persisted_with_the_original_text(make_rig) -> None:
+    rig = make_rig()
+    block = {
+        "findings": [
+            {
+                "severity": "blocker",
+                "category": "correctness",
+                "claim": "empty input is not rejected",
+                "evidence": {"files": [{"path": "src/parser.py", "lines": "8-9"}]},
+            },
+            {
+                "severity": "blocker",
+                "category": "test_gap",
+                "claim": "the empty-input case has no test",
+                "evidence": {"files": [], "commands": []},
+            },
+        ]
+    }
+    review_text = "Review prose\n```agent-router-findings\n" + json.dumps(block) + "\n```"
+    rig.runner.add(Step("ok:" + review_text))
+
+    review = rig.submit(rig.plain(), kind="review", structured_findings=True)
+    rig.tick(2)
+
+    done = rig.job(review)
+    assert done.status == "completed"
+    assert (done.text or "").replace("\r\n", "\n") == review_text
+    assert done.review_findings is not None and len(done.review_findings) == 2
+    assert [item.status for item in done.review_findings] == ["reported", "unverified"]
+    prompt = (rig.home / "jobs" / review.id / "prompt.md").read_text(encoding="utf-8")
+    assert "```agent-router-findings" in prompt
+
+
+def test_review_block_is_not_requested_or_parsed_without_opt_in(make_rig) -> None:
+    rig = make_rig()
+    block = '```agent-router-findings\n{"findings": []}\n```'
+    rig.runner.add(Step("ok:" + block))
+
+    review = rig.submit(rig.plain(), kind="review")
+    rig.tick(2)
+
+    done = rig.job(review)
+    assert done.status == "completed"
+    assert (done.text or "").replace("\r\n", "\n") == block
+    assert done.review_findings is None
+    prompt = (rig.home / "jobs" / review.id / "prompt.md").read_text(encoding="utf-8")
+    assert "agent-router-findings" not in prompt
+
+
+@pytest.mark.parametrize(
+    "review_text",
+    [
+        "prose only",
+        "```agent-router-findings\n{not json}\n```",
+        '```agent-router-findings\n{"findings": [{"severity": "blocker"}]}\n```',
+    ],
+)
+def test_invalid_structured_review_block_leaves_a_successful_text_review(
+    make_rig, review_text
+) -> None:
+    rig = make_rig()
+    rig.runner.add(Step("ok:" + review_text))
+
+    review = rig.submit(rig.plain(), kind="review", structured_findings=True)
+    rig.tick(2)
+
+    done = rig.job(review)
+    assert done.status == "completed"
+    assert (done.text or "").replace("\r\n", "\n") == review_text
+    assert done.review_findings is None
+
+
 @requires_git
 def test_review_stays_off_the_author_model_group_and_pool(make_rig) -> None:
     rig = make_rig(routes=REVIEW_ROUTES)

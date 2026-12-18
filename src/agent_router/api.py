@@ -69,6 +69,7 @@ from agent_router.ledger import window_state
 from agent_router.periods import parse_span
 from agent_router.registry import Counter, load_counter
 from agent_router.renewal import publish_renewal_warnings
+from agent_router.review_findings import review_finding_counts, review_findings_to_data
 from agent_router.service import Gateway, advice_pool_summary, advise, decision_json, worker_loop
 from agent_router.sinks import EventSink, SinkMonitor, attach_sinks
 from agent_router.store import Observation, Store
@@ -461,6 +462,7 @@ class JobBody(BaseModel):
     exclude_pools: list[Annotated[StrictStr, Field(min_length=1)]] | None = None
     prefer_routes: list[Annotated[StrictStr, Field(min_length=1)]] | None = None
     review_of: Annotated[StrictStr, Field(min_length=1)] | None = None
+    structured_findings: StrictBool = False
     request_id: StrictStr | None = None  # format checked later: bad_request_id, not bad_request
     task_profile: dict[str, Any] | None = None
     result_path: StrictStr | None = None
@@ -538,6 +540,7 @@ def submit_job_created(gateway: Gateway, body: JobBody) -> tuple[Job, bool]:
         excluded_pools=frozenset(body.exclude_pools or []),
         preferred_routes=tuple(body.prefer_routes or []),
         review_of=body.review_of,
+        structured_findings=body.structured_findings,
         request_id=body.request_id,
         task_profile=task_profile,
         result_path=body.result_path,
@@ -564,7 +567,7 @@ def job_json(
     tail = None
     if include_text:
         tail = next((a.log_tail for a in reversed(attempts) if a.log_tail), None)
-    return {
+    data = {
         "id": job.id,
         "status": job.status,
         "mode": job.request.mode,
@@ -603,6 +606,7 @@ def job_json(
             for a in attempts
         ],
         "text": job.text if include_text else None,
+        "review_findings": review_findings_to_data(job.review_findings),
         **(
             {
                 "result_path": job.request.result_path,
@@ -626,6 +630,9 @@ def job_json(
         "same_model": job.same_model,
         "task_profile": None if task_profile is None else profile_json(task_profile),
     }
+    if job.review_findings is not None:
+        data.update(review_finding_counts(job.review_findings))
+    return data
 
 
 def stored_job_json(
