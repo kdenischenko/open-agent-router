@@ -15,7 +15,7 @@ The server exposes exactly these 10 tools:
 
 | Tool | Purpose |
 |---|---|
-| `submit_job` | Submit a job: prompt, working directory, mode, tier, kind, structured review findings, shadow task profile, caller, route, excluded pools, timeout, the reviewed job and an idempotency key |
+| `submit_job` | Submit a job: prompt, working directory, mode, tier, kind, structured review findings, shadow task profile, caller, route, excluded pools, timeout, the reviewed or resumed job and an idempotency key |
 | `wait_job` | Wait for a job for 50 seconds by default, capped at 100 seconds, and return a compact result; `verbose=true` returns the full job record |
 | `wait_many` | Wait until any of up to 50 jobs finishes or awaits approval, returning changed compact job records; `known` omits states already seen |
 | `job_result` | Get a compact job result by `job_id` or `request_id` without waiting or submitting work. `verbose=true` returns the full job record |
@@ -100,9 +100,9 @@ characters. Size and preview are null until publication succeeds. For file resul
 the answer, or `include_text=false` to suppress the answer for any job.
 
 The base compact response from `wait_job` and `job_result` includes `id`, `status`, `route`,
-`text`, `changed_files`, `changed_files_total` and `error`; write jobs also include
-`no_changes`; structured reviews add the fields described below. The `changed_files` list
-contains at most the first 20 entries, and `changed_files_total` gives the full count. Both
+`text`, `changed_files`, `changed_files_total`, `error`, `resume_of` and `resumed`; write jobs
+also include `no_changes`; structured reviews add the fields described below. The `changed_files`
+list contains at most the first 20 entries, and `changed_files_total` gives the full count. Both
 fields are `null` when the job has no changed-file list. For a job whose status is `failed`, the
 compact result also includes the last 20 lines of `log_tail` when text is enabled. A compact
 review result also includes `same_model: true` when the review and reviewed job provably ran
@@ -222,14 +222,28 @@ block rather than dropping only that finding.
   marks those routes `author of reviewed job`. When nothing else is eligible, the review runs
   on the author's model and the decision note says so. The job id must be known; a pinned
   route is not overridden.
+- `resume_of` is the id of a completed job whose final harness session the new job continues.
+  The caller and working directory must be identical, and the new job is pinned to the original
+  route; omit `route` to inherit it or pass exactly that route. An unknown or unfinished job, a
+  missing session id, or a caller, directory or route mismatch is rejected with `bad_resume_of`.
+  Codex and Kimi Code declare one-shot resume support. Claude Code does not until its native
+  `--resume` path is verified live. Cline does not because its CLI rejects `--id` in `--json` mode,
+  OpenCode does not because its `--session` option may create a missing session, and ZCode does not
+  because it has no confirmed one-shot resume option. A follow-up on one of these routes ends
+  `failed` with `resume_unavailable` before launch and without an attempt.
+  A successful result has `resumed=true`, keeps `resume_of` as its lineage, and stores the session
+  id on its attempt. If the harness cannot resume that session, the job ends `failed` with
+  `resume_unavailable`, or `partial` with the same error for a writing attempt with changes; the
+  gateway does not try another route or start a fresh session instead.
+  Session retention belongs to the harness, so an expired or deleted session follows this path.
 - `request_id` is the idempotency key of the submit; `submit_job` generates one when it is
   omitted. When the submit's answer is lost because the gateway is unreachable, the tool
   retries up to twice with the same `request_id`, and the gateway returns the existing job
   instead of starting a second one; a rejection is never retried. When you repeat such a
   submit yourself, pass the same `request_id` again. A repeated id whose request identity —
   prompt, directory, mode, tier, kind, structured-findings option, route, timeout, pool
-  exclusions, route preferences or review target — does not match the stored job is rejected
-  with `request_id_conflict`.
+  exclusions, route preferences, review target or resume target — does not match the stored job
+  is rejected with `request_id_conflict`.
 - Write the job with full context: the directory it may work in, the expected result
   and the constraints. Do not submit a second write job in the same directory until
   the first one has finished.

@@ -66,6 +66,7 @@ class JobRequest:
     preferred_routes: tuple[str, ...] = ()  # routes tried first, in order; others may still run
     review_of: str | None = None  # id of the job this review job looks at; requires kind=review
     structured_findings: bool = False  # request and parse the final findings block in a review
+    resume_of: str | None = None  # id of the job whose final harness session this job continues
     # idempotency key of the caller: a repeated submit with the same key gets the existing job
     request_id: str | None = None
     task_profile: TaskProfile | None = None
@@ -109,6 +110,7 @@ class Job:
     result_size: int | None = None
     result_head: str | None = None
     worktree_project: str | None = None
+    resume_session_id: str | None = None  # native session resolved from resume_of at intake
 
 
 @dataclass(frozen=True)
@@ -188,6 +190,7 @@ class Attempt:
     patch_unavailable: str | None = None  # capture_failed or patch_too_large
     observed_model: str | None = None
     model_evidence: Literal["reported", "argument", "unknown"] = "unknown"
+    session_id: str | None = None  # native harness session reported by this attempt
 
 
 Outcome = Literal["ok", "limit", "error", "timeout", "cancelled", "gateway_restarted"]
@@ -216,6 +219,8 @@ class AttemptResult:
     model_unavailable: bool = False  # the harness reported the route's model as unavailable
     content_rejected: bool = False  # the provider refused the request on content grounds
     timeout_kind: Literal["hard", "idle"] | None = None
+    resumed: bool = False  # the harness confirmed the requested native session
+    resume_failed: bool = False  # the requested native session could not be resumed
 
 
 class RequestRejected(Exception):

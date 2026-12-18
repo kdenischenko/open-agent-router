@@ -597,10 +597,11 @@ The CLI shows it with `agent-router logs` (`--follow` polls and prints only new
 lines, holding back a line until it is complete), the MCP server as `job_progress` and a summary inside a still-running `wait_job`, and the job page of the
 dashboard renders it inside the block its refresh fragment already replaces.
 
-A harness that stays silent while it works would otherwise be stopped as idle. An adapter may
-declare `quiet_while_working` (False when absent): the runner then samples two more signs of life
-every 30 s and treats a positive sample as activity. The CPU time of the attempt's process tree
-grew by at least 1% of one core over the time between samples (on Windows from the job object's accounting information,
+A harness that stays silent while it works would otherwise be stopped as idle. An adapter declares
+`supports_work_state` and may set `quiet_while_working`: when both are true, the runner samples two
+more signs of life every 30 s and treats a positive sample as activity. The CPU time of the
+attempt's process tree grew by at least 1% of one core over the time between samples (on Windows
+from the job object's accounting information,
 which includes the processes that already exited; on Linux from `/proc/<pid>/stat` of the process
 group), or a file under the working directory changed (the newest mtime of the tree, skipping
 `.git`, `.venv`, `node_modules`, `__pycache__` and the attempt's own log directory; the walk
@@ -619,9 +620,9 @@ Adapters (`adapters/`) build argv/stdin and parse output:
 
 - **kimi** — `kimi -p <text> -m <model> --output-format stream-json`; prompt in argv (or a prompt
   file); read mode is enforced by the preamble only; NDJSON events, last assistant message is
-  the answer; input and output tokens are summed from `usage.record` events in every agent's
-  `wire.jsonl` under the session directory in `~/.kimi-code`, including subagents; spend source
-  `journal`; `quiet_while_working`, so a silent answer is not idle.
+  the answer; input and output tokens are summed from `usage.record` events appended by the current
+  invocation to every agent's `wire.jsonl` under the session directory in `~/.kimi-code`, including
+  subagents; spend source `journal`; `quiet_while_working`, so a silent answer is not idle.
 - **claude** — `claude -p --output-format stream-json --verbose --model <m> --permission-mode
   <mode> --setting-sources project --strict-mcp-config`, prompt via stdin; read maps to
   `plan`, write to `bypassPermissions`. The isolation flags keep the user's settings, hooks,
@@ -657,6 +658,24 @@ Adapters (`adapters/`) build argv/stdin and parse output:
   `--version`, because `ZCode.exe --version` would open the desktop app, and `login_env` with
   `login_hint` let `doctor` and `init` name a missing sign-in.
 
+Each adapter declares `supports_resume`, `supports_model_report` and `supports_work_state`. The
+latter two gate `check_model` and `quiet_while_working` respectively. Codex uses
+`codex exec ... resume <session-id> -`, and Kimi Code passes `--session <session-id>`. Claude Code
+has a `--resume <session-id>` command path but declares no support until one-shot resume is verified
+live. Cline declares no support because its CLI rejects `--id` in `--json` mode. OpenCode declares
+no support because its `--session` option may create a missing session, which would hide a failed
+resume; ZCode has no confirmed one-shot resume option. Every parsed session id is stored on its
+attempt. A request with `resume_of` takes the final successful attempt's session and route,
+requires the same caller and working directory, and is pinned to that route. Follow-ups that share a route and native
+session id run one at a time in every mode because each invocation persists conversation state. The
+dispatcher marks the result `resumed` only when the harness reports the requested session id. A
+build refusal, harness error or missing session
+confirmation on a resumed attempt ends the job with `resume_unavailable`, without route fallback or
+a fresh session. A route without one-shot resume support produces the same terminal outcome before
+launch and without an attempt. Usage limits, timeouts and content refusals keep their normal
+outcomes, including `partial` for a writing attempt with changes. A route excluded before launch
+keeps its normal `no_route` or `declined` outcome.
+
 Every adapter prepends a preamble to the prompt: work only in the given directory, no
 `git commit` / `git push` / history rewriting, no long-running background processes, end with a
 concise report; read mode adds "do not create, modify, or delete any files". Each adapter module
@@ -669,14 +688,15 @@ One SQLite database (`agent-router.sqlite` in the gateway home; WAL, schema vers
 `user_version`, pluggable through the `agent_router.storage` entry point). Tables: `observations`,
 `counter_samples`, `jobs` (JSON blob per job, including the request with its prompt; `prompt_sha256`
 and `prompt_chars` let exports omit the text), `attempts` (one row per attempt with result, git
-snapshots, log tail, spend source, decision snapshot, observed model, model evidence and
-`patch_unavailable`), `pool_blocks`, `spend`, `ratings` (note kept as hash + length only),
-`classifier_votes`, `task_profiles` (shadow work, skills, scope, source, taxonomy and
-extractor versions, brief status/hash, extractor error and latency), and `settings` (atomic
-flags, panel epoch, export salt). Schema version 13 added `task_profiles` and
+snapshots, log tail, spend source, decision snapshot, observed model, model evidence,
+`patch_unavailable` and harness `session_id`), `pool_blocks`, `spend`, `ratings` (note kept as
+hash + length only), `classifier_votes`, `task_profiles` (shadow work, skills, scope, source,
+taxonomy and extractor versions, brief status/hash, extractor error and latency), and `settings`
+(atomic flags, panel epoch, export salt). Schema version 13 added `task_profiles` and
 `optimizer_decisions`; version 14 adds `attempts.containment`; version 15 adds
 `attempts.patch_unavailable` for revert capture failures; version 16 adds the attempt's
-observed model and model evidence. Purge removes both tables' rows with their jobs.
+observed model and model evidence. Version 17 adds the attempt's harness `session_id`. Purge
+removes both tables' rows with their jobs.
 The `jobs` table also carries the idempotency key of a submit in the columns `request_caller` and
 `request_id`, with a UNIQUE index on the pair: a second job with the same key cannot be inserted,
 and a NULL `request_id` never collides because SQLite treats NULLs as distinct. The key lives as
@@ -795,7 +815,8 @@ with a job credential rejects a nested submission with `nested_job`; it rejects 
 or `prefer_routes` with `routing_override`, alongside `bad_route`,
 `bad_tier`, `bad_caller` and the other field codes, and a `review_of` without `kind=review` or
 naming an unknown job with `bad_review_of`. `structured_findings` without `kind=review` is
-rejected with `bad_structured_findings`. `GET /advice` rejects the same two parameters with
+rejected with `bad_structured_findings`. An unknown, unfinished or incompatible resume target is
+rejected with `bad_resume_of`. `GET /advice` rejects the same two parameters with
 `routing_override` and reports other invalid query values — an unknown tier, mode or reviewed
 job — as `bad_request`.
 
@@ -806,9 +827,9 @@ and `not_found` for a `404` from the other job and pool endpoints and for unknow
 value is rejected `422 bad_request_id`. The pair (caller or empty string, `request_id`) is the
 idempotency key of the submit, enforced by the UNIQUE index on the `jobs` table — the constraint
 is the source of truth, so two concurrent submits with one key still create one job. The identity
-of a submit is its prompt hash, normalized working directory, mode, tier, kind, route, `timeout_s`,
-`structured_findings`, `task_profile`, `review_of`, the set of `excluded_pools` (unordered, so a
-permutation replays) and the tuple of
+of a submit is its prompt hash, normalized working directory, mode, tier, kind, route (a resume job
+stores its inherited route), `resume_of`, `timeout_s`, `structured_findings`, `task_profile`,
+`review_of`, the set of `excluded_pools` (unordered, so a permutation replays) and the tuple of
 `preferred_routes` (ordered, so a permutation is a different request). A repeated submit with a
 known key and the same identity returns the existing job with `200` (same `{"job_id", "status"}`
 body, no new job, no announce, no classifier submit), while a new job answers `201`. A key reused

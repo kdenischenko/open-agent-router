@@ -109,6 +109,9 @@ class RunOutcome:
 class Adapter(Protocol):
     name: str
     reports_progress: bool  # whether stdout/stderr show progress while the job runs
+    supports_resume: bool  # whether the harness accepts native session resume in one-shot mode
+    supports_model_report: bool  # whether output can show that the harness used another model
+    supports_work_state: bool  # whether CPU and file changes show work while output is quiet
 
     def build(
         self,
@@ -119,6 +122,7 @@ class Adapter(Protocol):
         prompt_file: Path,
         *,
         sandbox_write_roots: tuple[Path, ...] = (),
+        resume_session: str | None = None,
     ) -> Invocation: ...
 
     def parse(self, stdout: str, stderr: str, exit_code: int | None) -> RunOutcome: ...

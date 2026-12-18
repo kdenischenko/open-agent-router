@@ -4726,6 +4726,8 @@ def test_model_unavailable_before_timeout_excludes_route_until_cooldown(make_rig
 class CheckingAdapter(ScriptAdapter):
     """`ok:other-model` is a run that used a model other than the one the route asked for."""
 
+    supports_model_report = True
+
     def check_model(self, parsed: RunOutcome, model: str, stdout: str) -> RunOutcome:
         if parsed.status != "ok" or "other-model" not in stdout:
             return parsed
@@ -4736,6 +4738,31 @@ class CheckingAdapter(ScriptAdapter):
             error="ran another model instead of the route's",
             model_unavailable=True,
         )
+
+
+@requires_git
+def test_adapter_without_model_report_support_skips_the_model_check(make_rig) -> None:
+    rig = make_rig()
+    adapter = CheckingAdapter()
+    adapter.supports_model_report = False
+    rig.dispatcher.harnesses["fake"] = HarnessSpec("fake", adapter, ("fake",), "journal")
+    rig.runner.add(Step("ok:other-model"))
+    job = rig.submit(rig.plain(), route="a/main")
+    rig.tick(2)
+
+    assert rig.job(job).status == "completed"
+
+
+@requires_git
+def test_adapter_without_work_state_support_ignores_the_quiet_flag(make_rig) -> None:
+    rig = make_rig()
+    adapter = ScriptAdapter()
+    adapter.quiet_while_working = True
+    rig.dispatcher.harnesses["fake"] = HarnessSpec("fake", adapter, ("fake",), "journal")
+    rig.submit(rig.plain())
+    rig.tick()
+
+    assert rig.runner.calls[0].quiet_while_working is False
 
 
 @requires_git
@@ -4971,7 +4998,7 @@ def test_content_rejection_after_changes_is_not_retried(make_rig) -> None:
     rig.tick(3)
 
     done = rig.job(job)
-    assert done.status == "partial"
+    assert (done.status, done.error_code) == ("partial", "executor_error")
     assert len(rig.attempts(job)) == 1
 
 

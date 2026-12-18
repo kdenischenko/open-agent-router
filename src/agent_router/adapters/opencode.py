@@ -40,6 +40,9 @@ class OpenCodeAdapter:
 
     name = "opencode"
     reports_progress = True
+    supports_resume = False
+    supports_model_report = False
+    supports_work_state = False
 
     def build(
         self,
@@ -50,7 +53,10 @@ class OpenCodeAdapter:
         prompt_file: Path,
         *,
         sandbox_write_roots: tuple[Path, ...] = (),
+        resume_session: str | None = None,
     ) -> Invocation:
+        if resume_session is not None:
+            raise ValueError("opencode may create a missing session instead of resuming it")
         argv = [
             executable(exe),
             "run",

@@ -139,6 +139,9 @@ def test_submit_job_parameters_say_what_to_pass() -> None:
             assert "pin route" in description
     assert "review" in submit["review_of"]["description"]
     assert "review" in tools["advice"].input_schema["properties"]["review_of"]["description"]
+    assert "same caller" in submit["resume_of"]["description"]
+    assert "same working directory" in submit["resume_of"]["description"]
+    assert "same route" in submit["resume_of"]["description"]
 
 
 @requires_git
@@ -268,6 +271,17 @@ def test_submit_job_omits_exclude_pools_when_not_given() -> None:
     _call(gateway, "submit_job", {"prompt": "p", "cwd": "C:/work/repo"})
 
     assert "exclude_pools" not in gateway.calls[0][2]
+
+
+def test_submit_job_sends_resume_of() -> None:
+    gateway = FakeGateway()
+
+    _call(gateway, "submit_job", {"prompt": "p", "cwd": "C:/work/repo", "resume_of": "j_1"})
+
+    method, path, body = gateway.calls[0]
+    assert (method, path) == ("POST", "/api/v1/jobs")
+    assert body["resume_of"] == "j_1"
+    assert "kind" not in body
 
 
 def test_submit_job_sends_review_of_as_a_review() -> None:
@@ -730,6 +744,8 @@ def test_job_tools_return_compact_results_by_default(name: str) -> None:
         "changed_files_total": 1,
         "no_changes": False,
         "error": None,
+        "resume_of": None,
+        "resumed": False,
     }
 
 
