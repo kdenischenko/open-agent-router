@@ -114,11 +114,14 @@ attempt. The branch, worktree path and base commit are persisted in the job reco
 the API and shown on the job page. Uncommitted harness output remains in the worktree.
 
 A fresh checkout contains only `HEAD`: no caller changes, ignored files, virtual environment or
-initialized submodule contents are copied. For a project managed with uv, the first `uv run`
-creates and populates a fresh `.venv` in the worktree. `agent-router worktree remove JOB_ID`
-removes a finished job's worktree and uncommitted output while keeping its branch;
-`--delete-branch` also removes the branch. Removal unregisters only that worktree, never a
-repository-wide prune.
+initialized submodule contents are copied. A job directory that is untracked or ignored in the
+caller's tree is created empty in the worktree; one that does not exist is refused at intake with
+`cwd_not_allowed`, as for any job, and one that `HEAD` holds as a file refuses the submit with
+`worktree_unavailable`. For a project managed with uv, the first `uv run` creates and populates a
+fresh `.venv` in the worktree. `agent-router worktree remove JOB_ID` removes a finished job's
+worktree and uncommitted output while keeping its branch; `--delete-branch` also removes the
+branch, and succeeds again when the branch is already gone. Removal unregisters only that
+worktree, never a repository-wide prune.
 When retention is enabled, purge removes worktrees of eligible terminal jobs and keeps their
 branches. It attempts worktree removal before deleting the job row; failure preserves that row
 as durable retry metadata, and a later purge or explicit remove retries it. Orphaned staged
@@ -937,9 +940,9 @@ naming an unknown job with `bad_review_of`. `structured_findings` without `kind=
 rejected with `bad_structured_findings`. An unknown, unfinished or incompatible resume target is
 rejected with `bad_resume_of`; a target whose route is no longer in the config is rejected with
 `bad_route`, like any other unknown route. Worktree requests add `bad_isolation`,
-`isolation_requires_write` and `worktree_unavailable`. `GET /advice` rejects the same two parameters with
-`routing_override` and reports other invalid query values — an unknown tier, mode or reviewed
-job — as `bad_request`.
+`isolation_requires_write` and `worktree_unavailable`. `GET /advice` rejects the same two
+parameters with `routing_override` and reports other invalid query values — an unknown tier,
+mode or reviewed job — as `bad_request`.
 
 Not-found answers use two codes: `job_not_found` for a `404` from `POST /jobs/{id}/rating`,
 and `not_found` for a `404` from the other job and pool endpoints and for unknown routes.
