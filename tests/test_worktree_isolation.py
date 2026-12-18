@@ -251,10 +251,18 @@ def test_two_isolated_writers_run_in_parallel_without_touching_caller(
 
     done_first, done_second = rig.job(first), rig.job(second)
     assert done_first.status == done_second.status == "completed"
-    assert done_first.changed_files == ("first.txt",)
-    assert done_second.changed_files == ("second.txt",)
+    assert done_first.changed_files is not None and done_second.changed_files is not None
+    # either harness may ask the fake runner first and take the first step, so a job is paired
+    # with the one file its own worktree received rather than with a fixed step
+    assert sorted(done_first.changed_files + done_second.changed_files) == [
+        "first.txt",
+        "second.txt",
+    ]
+    assert done_first.worktree_path != done_second.worktree_path
     assert done_first.violations == done_second.violations == ()
-    for done, name in ((done_first, "first.txt"), (done_second, "second.txt")):
+    for done in (done_first, done_second):
+        assert len(done.changed_files) == 1
+        name = done.changed_files[0]
         assert done.request.cwd == repo
         assert done.repo_root == repo
         assert done.worktree_path is not None and done.worktree_path.is_dir()
