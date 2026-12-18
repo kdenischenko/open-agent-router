@@ -80,7 +80,7 @@ limits.
 The `open-agent-router` package installs the `agent-router` command. `init` creates the
 gateway home directory with `config.toml` and two tokens, adds `<directory>` to
 `tasks.allowed_roots` (repeat `init --allowed-root` to allow more directories, also on an
-existing config, then restart a running `serve`) and prints the next steps. Routes are enabled
+existing config, then run `restart --drain` on a running gateway) and prints the next steps. Routes are enabled
 for the harnesses `init` finds, including `claude-cli/sonnet`, except Cline, Codex and ZCode: set
 `enabled = true` on `cline/glm-5.3`, a `codex/...` or a `zcode/...` route in `config.toml` to use them. Jobs run before you
 calibrate the pools; record your real usage later with `agent-router calibrate`. Ready-made configs for typical setups are
@@ -296,6 +296,7 @@ option.
 |---|---|
 | `init` | Create the gateway home, `config.toml`, tokens; `--allowed-root DIR` allows job dirs |
 | `serve` | Run the gateway on `127.0.0.1` (`--port` overrides `server.port`); with `server.auto_update = true` it first installs the latest PyPI release and starts again on it |
+| `restart --drain [--timeout SPAN]` | Pause new attempts, wait for running jobs, then start a replacement without cancelling work; on timeout resume the same gateway (admin token) |
 | `self-update` | Install the latest PyPI release over a `uv tool install` of the gateway |
 | `mcp` | Run an MCP server over stdio for orchestrator agents |
 | `status` | Show pool usage, expected pace, lag, forecast at reset, period length and window resets in local time |

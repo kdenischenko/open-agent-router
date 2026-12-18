@@ -185,5 +185,11 @@ class GatewayClient:
             extra["timeout"] = (self.timeout, read)
         return self._request("GET", path, params=query, **extra)
 
-    def post(self, path: str, body: dict | None = None) -> dict:
-        return self._request("POST", path, json={} if body is None else body)
+    def post(
+        self,
+        path: str,
+        body: dict | None = None,
+        *,
+        timeout: tuple[float, float | None] | None = None,
+    ) -> dict:
+        return self._request("POST", path, json={} if body is None else body, timeout=timeout)
