@@ -688,6 +688,7 @@ _TASKS_KEYS = frozenset(
     {
         "allowed_roots",
         "denied_roots",
+        "worktree_dir",
         "max_parallel",
         "max_queued",
         "max_attempts",
@@ -711,6 +712,13 @@ def _parse_tasks(value: Any, errors: list[str]) -> TaskSettings:
         "allowed_roots": _paths(raw.get("allowed_roots", []), "tasks.allowed_roots", errors),
         "denied_roots": _paths(raw.get("denied_roots", []), "tasks.denied_roots", errors),
     }
+    raw_worktree_dir = _optional_text(raw.get("worktree_dir"), "tasks.worktree_dir", errors)
+    if raw_worktree_dir is not None:
+        worktree_dir = Path(raw_worktree_dir).expanduser()
+        if not worktree_dir.is_absolute():
+            errors.append("tasks.worktree_dir: must be an absolute path")
+        else:
+            values["worktree_dir"] = worktree_dir
     for name in (
         "max_parallel",
         "max_queued",

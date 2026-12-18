@@ -106,6 +106,27 @@ route, elapsed time, the last sign of life and the end of the attempt log — an
 keeps printing new lines until the job ends. The data comes from
 `GET /api/v1/jobs/{id}/progress`.
 
+### Isolate a write job in a worktree
+
+```bash
+agent-router run --mode write --worktree --cwd <repository> "Implement the feature"
+```
+
+The gateway creates `agent-router/<job-id>` from the caller's `HEAD` and runs in a separate
+worktree under the gateway home, or under the absolute `tasks.worktree_dir` when configured.
+The API field and MCP `submit_job` parameter are both `isolation="worktree"`. Isolated writes
+to one repository can run in parallel while the caller's tree and `HEAD` stay unchanged. The
+job result and dashboard page show the branch, worktree path and base commit.
+
+A worktree is a fresh checkout: it has no caller changes, ignored files, `.venv` or other
+virtual environment, or initialized submodule contents. Output stays uncommitted there.
+`agent-router worktree remove JOB_ID` discards that output and removes the worktree but keeps
+the branch; `--delete-branch` also deletes the branch. When retention is enabled, `purge`
+does the same for old terminal jobs and keeps their branches. See
+[docs/INSTALL.md](https://github.com/kdenischenko/open-agent-router/blob/main/docs/INSTALL.md#4-configure-configtoml) for configuration, cleanup retries,
+Windows path limits and the `bad_isolation`, `isolation_requires_write` and
+`worktree_unavailable` errors.
+
 ### Undo a write job
 
 Every completed or partial write job saves a binary-safe patch for each attempt, including
@@ -124,8 +145,9 @@ The dry run prints the intended paths without changing file bytes. The real comm
 attempts newest-first and runs Git's reverse-apply check before writing. It refuses if a changed
 file was subsequently edited, deleted or renamed, or if `HEAD` moved after the attempt. An attempt
 that itself moved `HEAD` cannot be reverted: the command never resets `HEAD`, checks out commits
-or updates your index. The command reads the SQLite store directly and is unavailable for plugin
-storage backends.
+or updates your index. An isolated job is reverted inside its worktree; the caller's tree stays
+unchanged. The command reads the SQLite store directly and is unavailable for plugin storage
+backends.
 
 Patches contain the full before-and-after file content, which can include secrets and other
 sensitive data, under the gateway home's `jobs` directory. The existing `agent-router purge`
@@ -278,7 +300,8 @@ with a login link instead.
   new job's page; a route with `confirm = true` still waits for approval before the job runs.
 - **Job page** — refreshes itself while the job runs; shows attempt, token, cost and duration
   totals, a per-attempt timeline, the error, and the prompt, final text and per-attempt output
-  in expandable blocks with copy buttons; lets you rate a finished job. An unknown job id returns
+  in expandable blocks with copy buttons; lets you rate a finished job. An isolated write also
+  shows its worktree path, branch and base commit. An unknown job id returns
   a 404 page with a **Back to jobs** link.
 - **Calibrate** — record what your subscription page shows. Errors are shown per field and,
   with scripts on, the form previews the pace and the local reset time; after saving, the
@@ -344,13 +367,14 @@ option.
 | `serve` | Run the gateway on `127.0.0.1` (`--port` overrides `server.port`); with `server.auto_update = true` it first installs the latest PyPI release and starts again on it |
 | `restart --drain [--timeout SPAN]` | Pause new attempts, wait for running jobs, then start a replacement without cancelling work; on timeout resume the same gateway (admin token) |
 | `self-update` | Install the latest PyPI release over a `uv tool install` of the gateway |
+| `autostart install\|status\|remove` | Manage the per-user Windows Task Scheduler task that starts `serve` at sign-in; `status` reports `installed`, `absent` or `stale` |
 | `mcp` | Run an MCP server over stdio for orchestrator agents |
 | `status` | Show pool usage, expected pace, lag, forecast at reset, period length and window resets in local time; configured plan renewals and Codex plan-type hints |
 | `advice` | Show matching routes for a tier (and `--mode read` or `write`) and why the others are excluded: the gateway's own choice, the one an automatic job gets; `--review-of JOB_ID` shows the choice for a review of that job |
 | `calibrate POOL WINDOW PERCENT` | Record the usage your subscription shows; `--resets-at` or `--resets-in 10d` sets the reset of a fixed window, a rolling window takes none (admin token) |
 | `usage refresh [POOL]` | Read the usage sources now and record what they report; without a pool every pool with a source outside `manual` mode is read, and a pool read within the last 60 s is skipped; shows elapsed progress and waits up to 65 s per eligible pool, exiting `4` after a responsive follow-up if the read may still be running (admin token) |
 | `unblock POOL` | Remove a pool block set after a limit hit (admin token) |
-| `run [TEXT]` | Submit a job and wait up to 100 s; `--no-wait` prints the job id, `-` reads the prompt from stdin; without `--route` the gateway alone picks the route, `--route ROUTE` pins it (excluding pools or preferring routes is rejected with `routing_override`: pin a route instead), `--kind KIND` marks the job as `code`, `review`, `research` or `other`, `--structured-findings` opts a review into typed findings and evidence counts, `--work`, repeated `--skill` and `--scope` declare a shadow task profile without changing routing, `--review-of JOB` submits a review kept off the model and pool that wrote the code, `--request-id ID` makes a repeated submit return the existing job |
+| `run [TEXT]` | Submit a job and wait up to 100 s; `--no-wait` prints the job id, `-` reads the prompt from stdin; `--mode write --worktree` runs in a new branch and isolated git worktree; without `--route` the gateway alone picks the route, `--route ROUTE` pins it (excluding pools or preferring routes is rejected with `routing_override`: pin a route instead), `--kind KIND` marks the job as `code`, `review`, `research` or `other`, `--structured-findings` opts a review into typed findings and evidence counts, `--work`, repeated `--skill` and `--scope` declare a shadow task profile without changing routing, `--review-of JOB` submits a review kept off the model and pool that wrote the code, `--request-id ID` makes a repeated submit return the existing job |
 | `wait JOB_ID` | Wait for a job and print its result; retries for up to 10 s while the gateway restarts |
 | `logs JOB_ID` | Print the live output of the running attempt (route, elapsed time, last sign of life, tail of the attempt log); `--follow` keeps printing new lines until the job ends |
 | `result [JOB_ID]` | Print the status and result of a job without waiting. Use `--request-id ID` to look up an existing job by its submit key. `--verbose` includes all shadow profiles |
@@ -358,10 +382,11 @@ option.
 | `jobs` | List jobs with status, route, tier and creation time, optionally by `--status` |
 | `cancel JOB_ID` | Cancel a queued or running job |
 | `revert JOB_ID` | Reverse a completed or partial write job after checking its saved after-state; `--dry-run` only prints intended paths; patches are capped at 20 MiB per attempt and later edits or `HEAD` movement are refused; requires SQLite storage |
+| `worktree remove JOB_ID` | Remove a finished isolated job's worktree and uncommitted output while keeping its branch; `--delete-branch` also deletes the branch |
 | `approve JOB_ID` / `deny JOB_ID` | Approve or deny a job that awaits confirmation (admin token) |
 | `doctor` | Check config, store, harnesses and gateway; prints runtime health from recorded data (a classifier whose votes fail) with the time it began failing and a hint; warns when a route's `counter` spend is invisible: the pool counter cannot see its harness, or the pool has no counter; `--live` runs one read job per harness on routes without `confirm` |
 | `export --since DATE` | Export jobs, attempts, ratings, classifier votes and usage as JSON Lines or CSV; texts are replaced by hash and length, CSV cells that a spreadsheet would read as a formula get a leading `'` |
-| `purge` | Delete terminal jobs and old usage history under `storage.retention_days`, with job prompts, results, attempt logs and revert patches; spend records are kept; `--dry-run` only reports the counts |
+| `purge` | Delete terminal jobs and old usage history under `storage.retention_days`, with job prompts, results, attempt logs, revert patches and isolated worktrees (including uncommitted output); isolated job branches and spend records are kept; `--dry-run` only reports the counts |
 | `backup [PATH]` | Copy the gateway database consistently while it is being written; without a path writes `<home>/backups/agent-router-<UTC timestamp>.sqlite`, `--keep N` keeps the newest N timestamp-named backups in the target directory |
 | `classifier report` | Show classifier votes, errors and accuracy against ratings; `--json` adds the tier matrix and latency |
 | `classifier eval --models ID,...` | Replay past prompts through offline classifier models |

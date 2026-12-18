@@ -73,6 +73,7 @@ class JobRequest:
     task_profile: TaskProfile | None = None
     result_path: str | None = None
     overwrite: bool = False
+    isolation: Literal["worktree"] | None = None
 
 
 @dataclass
@@ -114,6 +115,10 @@ class Job:
     inferred_model_group: str | None = None
     inferred_pool: str | None = None
     resume_session_id: str | None = None  # native session resolved from resume_of at intake
+    worktree_path: Path | None = None
+    worktree_cwd: Path | None = None
+    worktree_branch: str | None = None
+    base_commit: str | None = None
 
 
 @dataclass(frozen=True)
@@ -431,6 +436,12 @@ def validate_request_directory(req: JobRequest, config: Config) -> CheckedDirect
         )
     if req.mode not in MODES:
         raise RequestRejected("bad_mode", f"unknown mode: {req.mode}")
+    if req.isolation not in (None, "worktree"):
+        raise RequestRejected("bad_isolation", f"unknown isolation: {req.isolation}")
+    if req.isolation == "worktree" and req.mode != "write":
+        raise RequestRejected(
+            "isolation_requires_write", "worktree isolation is available only for write jobs"
+        )
     if req.tier is not None and req.tier not in TIERS:
         raise RequestRejected("bad_tier", f"unknown tier: {req.tier}")
     if req.kind is not None and req.kind not in KINDS:

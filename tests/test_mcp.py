@@ -231,6 +231,18 @@ def test_submit_job_sends_file_options() -> None:
     assert body["overwrite"] is True
 
 
+def test_submit_job_sends_worktree_isolation() -> None:
+    gateway = FakeGateway()
+
+    _call(
+        gateway,
+        "submit_job",
+        {"prompt": "p", "cwd": "C:/work/repo", "mode": "write", "isolation": "worktree"},
+    )
+
+    assert gateway.calls[0][2]["isolation"] == "worktree"
+
+
 def test_submit_job_sends_task_profile() -> None:
     gateway = FakeGateway()
     profile = {"work": "review", "skills": ["code-review"], "scope": "multi_module"}
