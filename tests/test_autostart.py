@@ -456,6 +456,20 @@ def test_parse_task_rejects_doctype_and_entity_declarations(declaration: bytes) 
         autostart._parse_task(declaration + b"<Task />")
 
 
+def test_parse_task_rejects_entity_expansion() -> None:
+    document = (
+        b'<!DOCTYPE Task [<!ENTITY word "agent-router">'
+        b'<!ENTITY line "&word; &word; &word; &word;">]>'
+        b"<Task>&line; &line; &line; &line;</Task>"
+    )
+
+    with pytest.raises(autostart.AutostartError, match="invalid task definition") as caught:
+        autostart._parse_task(document)
+
+    # A parse error would mean the document reached the parser.
+    assert isinstance(caught.value.__cause__, ValueError)
+
+
 def test_parse_task_decodes_utf16_task_documents(tmp_path: Path) -> None:
     home = tmp_path / "gateway-Ω"
     document = _exported_task(home)
