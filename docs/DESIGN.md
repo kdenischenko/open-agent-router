@@ -190,9 +190,14 @@ provider-error heuristics. Typed subscription exhaustion — OpenCode's quota er
 credit codes, or Claude's rejected rate-limit window — is a `limit` even when a 429 or 5xx status
 accompanies it. Without a typed exhaustion signal, a structured server error reported by an
 adapter (Claude's 5xx `api_error_status`, `api_error` or `overloaded_error`, and Codex's
-`server_error`), an HTTP 5xx status, or a service message naming an internal server error, bad
-gateway, unavailable service, or gateway timeout is an ordinary `error`, even when it also contains
-subscription wording. Otherwise explicit subscription wording
+`server_error`), a 5xx status in the text, or a service message naming an internal server error,
+bad gateway, `service unavailable` or `unavailable service`, or gateway timeout is an ordinary
+`error`, even when it also contains subscription wording. A 5xx status in the text is `HTTP 503`,
+a bare number set off by punctuation, a line break or the end of the text
+(`provider.http: 502: quota exhausted`), or a bare number followed by one of the reasons above
+(`503 Service Unavailable`). A number glued to what comes before it (`127.0.0.1:502`,
+`main.js:502:11`, `req_502abc`) or followed by other words (`502 tokens`) is not a status.
+Otherwise explicit subscription wording
 (`usage limit`, `quota`, `limit reached`, or `hit your limit`), or provider throttling with a
 reported reset time, is a `limit` and blocks the pool. A provider rate limit without one of those
 signals — HTTP 429, a typed `rate_limit` error, or `rate limit` / `too many requests` — is an
