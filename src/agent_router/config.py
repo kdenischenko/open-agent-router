@@ -201,6 +201,7 @@ _POOL_KEYS = frozenset(
     {
         "id",
         "title",
+        "kind",
         "unit",
         "windows",
         "reserve",
@@ -335,13 +336,26 @@ def _parse_pools(value: Any, directory: Path, errors: list[str]) -> tuple[Pool, 
             errors.append(f"{label}.id: duplicate id: {pool_id!r}")
         seen.add(pool_id)
         title = _text(raw.get("title"), f"{label}.title", errors)
-        unit = _choice(raw.get("unit"), ("percent", "usd"), f"{label}.unit", errors, "percent")
+        kind = _choice(
+            raw.get("kind", "subscription"),
+            ("subscription", "local"),
+            f"{label}.kind",
+            errors,
+            "subscription",
+        )
+        unit = _choice(
+            raw.get("unit", "percent" if kind == "local" else None),
+            ("percent", "usd"),
+            f"{label}.unit",
+            errors,
+            "percent",
+        )
         windows = _parse_windows(raw.get("windows"), unit, label, errors)
         usage = _parse_pool_usage(
             raw.get("usage"), label, {window.id for window in windows}, errors
         )
         renewal = _parse_pool_renewal(raw.get("renewal"), label, errors)
-        if not any(window.role == "pace" for window in windows):
+        if kind == "subscription" and not any(window.role == "pace" for window in windows):
             errors.append(f"{label}: the pool must have at least one pace window")
         reserve = _number(raw.get("reserve", 0.0), f"{label}.reserve", errors, 0.0)
         if not 0 <= reserve <= 1:
@@ -418,6 +432,7 @@ def _parse_pools(value: Any, directory: Path, errors: list[str]) -> tuple[Pool, 
                 usage=usage,
                 renewal=renewal,
                 max_parallel=_parse_max_parallel(raw, label, errors),
+                kind=kind,
             )
         )
     return tuple(pools)
@@ -439,8 +454,8 @@ _ROUTE_KEYS = frozenset(
         "weight",
         "spend",
         "timeout_s",
-        "sandbox_write_roots",
         "max_parallel",
+        "sandbox_write_roots",
         "confirm",
         "enabled",
     }

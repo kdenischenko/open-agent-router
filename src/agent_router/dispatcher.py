@@ -218,6 +218,8 @@ class Dispatcher(RecoveryMixin):
         self._exes: dict[str, ResolvedExecutable] = {}
         # route id → end of its model-unavailable exclusion; not persisted across restarts
         self._model_unavailable: dict[str, datetime] = {}
+        # route id → end of its local-timeout exclusion; not persisted across restarts
+        self._local_timeouts: dict[str, datetime] = {}
         self._cache = SnapshotCache(bus, clock, config.snapshot_ttl_s, self._build_snapshot)
 
     # --- snapshot and routes ---------------------------------------------------------
@@ -280,7 +282,7 @@ class Dispatcher(RecoveryMixin):
         return self._views
 
     def _mark_error_streak(self, view: RouteView, now: datetime) -> RouteView:
-        """A route is unavailable while its model-unavailable or error-streak cooldown lasts."""
+        """A route is unavailable while a model, local-timeout or error-streak cooldown lasts."""
         if not view.available:
             return view
         excluded_until = self._model_unavailable.get(view.route.id)
@@ -293,6 +295,10 @@ class Dispatcher(RecoveryMixin):
                 unavailable_reason=reason,
                 unavailable_code=ReasonCode.MODEL_UNAVAILABLE_COOLDOWN,
             )
+        excluded_until = self._local_timeouts.get(view.route.id)
+        if excluded_until is not None and excluded_until > now:
+            reason = f"local route timed out, retry after {format_local(excluded_until, self.tz)}"
+            return replace(view, available=False, unavailable_reason=reason)
         count, last = self.jobs.route_errors_in_row(view.route.id)
         if last is None or count < ROUTE_ERROR_STREAK:
             return view
@@ -308,14 +314,14 @@ class Dispatcher(RecoveryMixin):
         )
 
     def views(self) -> list[RouteView]:
-        """Routes with executable availability and error-streak/model health; the cached list is
-        recomputed at most once every 60 s, then marked on every call."""
+        """Routes with executable availability and route health; the cached list is recomputed at
+        most once every 60 s, then marked on every call."""
         with self._views_lock:
             now = self.clock.now()
             return [self._mark_error_streak(view, now) for view in self._refresh_views()]
 
     def _unmarked_views(self) -> list[RouteView]:
-        """The cached routes without the error-streak marking: for a caller-pinned route."""
+        """The cached routes without route-health marking: for a caller-pinned route."""
         with self._views_lock:
             return list(self._refresh_views())
 
@@ -1485,6 +1491,13 @@ class Dispatcher(RecoveryMixin):
         )
         if result.outcome == "limit":
             self._block(pool, result.limit_reset_at, job.id)
+        if (
+            result.outcome == "timeout"
+            and job.route is not None
+            and any(item.id == pool and item.kind == "local" for item in self.config.pools)
+        ):
+            cooldown = timedelta(seconds=self.config.tasks.model_unavailable_cooldown_s)
+            self._local_timeouts[job.route] = self.clock.now() + cooldown
         if (
             result.outcome in {"error", "timeout"}
             and result.model_unavailable
