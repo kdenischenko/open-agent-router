@@ -46,6 +46,22 @@ _RULES = (
     "- When finished, reply with a concise final report of what you did or found.",
 )
 _READ_RULE = "- This is a read-only task: do not create, modify, or delete any files."
+_STRUCTURED_FINDINGS_RULES = (
+    "- End this review with exactly one `agent-router-findings` JSON fence and no prose after it.",
+    '- The fence contains {"findings": [...]}; each finding has severity (blocker, warning or '
+    "nit), category, claim and evidence.",
+    "- Evidence has files and commands arrays. Each file has a repository-relative path and an "
+    'optional lines range such as "10-42"; paths outside the reviewed diff are allowed.',
+    "- Each command has command and self_reported: true. Commands are claimed by you and are "
+    "not run or verified by the gateway.",
+    "- Use empty evidence arrays when there is no evidence. A blocker without evidence is "
+    "reported as unverified.",
+    "```agent-router-findings",
+    '{"findings": [{"severity": "blocker", "category": "correctness", "claim": "concrete '
+    'claim", "evidence": {"files": [{"path": "src/example.py", "lines": "10-42"}], '
+    '"commands": [{"command": "pytest tests/test_example.py", "self_reported": true}]}}]}',
+    "```",
+)
 
 _LIMIT_SIGNS = re.compile(
     r"rate[ _-]?limit|usage[ _-]?limit|quota|limit reached|hit your limit|"
@@ -106,6 +122,9 @@ class RunOutcome:
 class Adapter(Protocol):
     name: str
     reports_progress: bool  # whether stdout/stderr show progress while the job runs
+    supports_resume: bool  # whether the harness accepts native session resume in one-shot mode
+    supports_model_report: bool  # whether output can show that the harness used another model
+    supports_work_state: bool  # whether CPU and file changes show work while output is quiet
 
     def build(
         self,
@@ -116,6 +135,7 @@ class Adapter(Protocol):
         prompt_file: Path,
         *,
         sandbox_write_roots: tuple[Path, ...] = (),
+        resume_session: str | None = None,
     ) -> Invocation: ...
 
     def parse(self, stdout: str, stderr: str, exit_code: int | None) -> RunOutcome: ...
@@ -143,12 +163,14 @@ class Adapter(Protocol):
     # of which a job needs one set, and `login_hint: str` says what to do when one is missing
 
 
-def with_preamble(prompt: str, mode: Mode) -> str:
-    """Prompt prefixed with executor rules; read mode adds a ban on changing files."""
+def with_preamble(prompt: str, mode: Mode, *, structured_findings: bool = False) -> str:
+    """Prompt prefixed with executor rules and any opt-in response format."""
     lines = ["[agent-router] You are executing a delegated task for an orchestrator.", "Rules:"]
     lines.extend(_RULES)
     if mode == "read":
         lines.append(_READ_RULE)
+    if structured_findings:
+        lines.extend(_STRUCTURED_FINDINGS_RULES)
     lines.append("---")
     return "\n".join(lines) + "\n" + prompt
 
@@ -255,11 +277,12 @@ def settle(
 ) -> RunOutcome:
     """Shared outcome resolution order.
 
-    Zero exit code with non-empty text is ok unless a typed refusal was reported. Otherwise limit,
-    if limit signs appear in the service messages (`service`, stderr) or the harness itself
-    reported the error as a limit (`limit_hint`); otherwise error. The model response text is not
-    checked for limit signs. Error outcomes carry a refusal only when the adapter supplies a typed
-    class (`refusal_hint`, or a legacy typed hint); service-message text alone is never classified.
+    Zero exit code with non-empty text is ok unless a typed refusal was reported. A typed refusal
+    is an error before limit heuristics. Without one, the outcome is limit if limit signs appear in
+    the service messages (`service`, stderr) or the harness itself reported the error as a limit
+    (`limit_hint`); otherwise error. The model response text is not checked for limit signs. Error
+    outcomes carry a refusal only when the adapter supplies a typed class (`refusal_hint`, or a
+    legacy typed hint); service-message text alone is never classified.
     """
     common = {
         "tokens_in": tokens_in,
@@ -285,7 +308,7 @@ def settle(
         )
         if not message:
             message = "process did not exit" if exit_code is None else _format_exit_code(exit_code)
-    if limit_hint or looks_like_limit(notes):
+    if refusal is None and (limit_hint or looks_like_limit(notes)):
         return RunOutcome(
             "limit",
             text=text,

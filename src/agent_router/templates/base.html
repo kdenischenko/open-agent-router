@@ -34,6 +34,21 @@
     </nav>
     {% endif %}
   </header>
+  {% if drain and drain.status == 'draining' %}
+  <section class="flash flash--warn" role="status" aria-label="Gateway draining">
+    <strong>draining</strong> — new attempts are paused
+    {% if drain.running_jobs %}
+    <span>waiting for running jobs:</span>
+    <ul>
+      {% for job_id in drain.running_jobs %}
+      <li><a href="/jobs/{{ job_id }}"><code>{{ job_id }}</code></a></li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <span>no running jobs; the replacement will start next</span>
+    {% endif %}
+  </section>
+  {% endif %}
   {% if health and health.problems %}
   <details class="flash flash--{{ 'danger' if health.status == 'fail' else 'warn' }} health-banner"{% if health.status == 'fail' %} role="alert"{% endif %} open>
     <summary><code>{{ health.problems[0].id }}</code> {{ health.problems[0].reason }}{% if health.problems|length > 1 %} (+{{ health.problems|length - 1 }} more){% endif %}</summary>

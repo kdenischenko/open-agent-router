@@ -140,6 +140,9 @@ def _run_selection(stdout: str) -> Selection | None:
 class ZCodeAdapter:
     name = "zcode"
     reports_progress = True
+    supports_resume = False
+    supports_model_report = True
+    supports_work_state = True
     # while a tool runs nothing reaches the output, so CPU time and changed files count as activity
     quiet_while_working = True
     # each group needs one of its variables in the gateway's environment for a signed-in run
@@ -173,7 +176,10 @@ class ZCodeAdapter:
         prompt_file: Path,
         *,
         sandbox_write_roots: tuple[Path, ...] = (),
+        resume_session: str | None = None,
     ) -> Invocation:
+        if resume_session is not None:
+            raise ValueError("zcode has no confirmed one-shot resume option")
         root = Path(executable(exe))
         selection = parse_model(model)
         digest = hashlib.sha256(model.encode("utf-8")).hexdigest()[:12]

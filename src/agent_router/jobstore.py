@@ -30,6 +30,7 @@ from agent_router.jobs import (
 )
 from agent_router.policy import PoolBlock
 from agent_router.projects import job_project
+from agent_router.review_findings import review_findings_from_data, review_findings_to_data
 from agent_router.route_report import AttemptSample, JobSample
 from agent_router.spend import SpendBucket, SpendEntry, SpendTotal
 from agent_router.store import STORAGE_GROUP, SqliteStore, Store, from_us, plugin_call, to_us
@@ -84,6 +85,10 @@ class JobStore(Protocol):
         ...
 
     def update(self, job: Job) -> None: ...
+
+    def finished_write_jobs(self) -> builtins.list[Job]:
+        """Finished write jobs with a route and at least one recorded changed file."""
+        ...
 
     def list(self, status: Status | None = None, limit: int = 50) -> builtins.list[Job]:
         """Jobs, newest first."""
@@ -444,16 +449,20 @@ def migrate_jobs_schema(store: Store) -> None:
     store.migrate(14, ["ALTER TABLE attempts ADD COLUMN containment TEXT"])
     store.migrate(15, ["ALTER TABLE attempts ADD COLUMN patch_unavailable TEXT"])
     store.migrate(16, _SCHEMA_V16)
-    store.migrate(17, _SCHEMA_V17)
+    store.migrate(17, ["ALTER TABLE attempts ADD COLUMN session_id TEXT"])
+    store.migrate(18, _SCHEMA_V17)
     # a new migration also raises store.LATEST_SCHEMA
 
 
-_ATTEMPT_COLUMNS = (
+_ATTEMPT_COLUMNS_BASE = (
     "job_id, n, route, pool, started_at, finished_at, outcome, duration_s, tokens_in,"
     " tokens_out, cost_usd, head_before, tree_before, log_tail, pid, exe_name, proc_started,"
     " result, spend_source, decision, cost_estimated, patch_unavailable"
 )
-_STORED_ATTEMPT_COLUMNS = _ATTEMPT_COLUMNS + ", containment, observed_model, model_evidence"
+_ATTEMPT_COLUMNS = _ATTEMPT_COLUMNS_BASE
+_STORED_ATTEMPT_COLUMNS = (
+    _ATTEMPT_COLUMNS + ", containment, observed_model, model_evidence, session_id"
+)
 
 _SPEND_COLUMNS = (
     "pool, at, source, route, tokens_in, tokens_out, cost_usd, estimated, prices_version,"
@@ -486,6 +495,8 @@ def _result_data(result: AttemptResult | None) -> str | None:
             "content_rejected": result.content_rejected,
             "refusal": result.refusal,
             "timeout_kind": result.timeout_kind,
+            "resumed": result.resumed,
+            "resume_failed": result.resume_failed,
         },
         ensure_ascii=False,
     )
@@ -537,6 +548,8 @@ def _attempt_result(raw: str | None) -> AttemptResult | None:
             content_rejected=rejected,
             refusal=refusal,
             timeout_kind=timeout_kind if outcome == "timeout" else None,
+            resumed=data.get("resumed", False) is True,
+            resume_failed=data.get("resume_failed", False) is True,
         )
     except (json.JSONDecodeError, KeyError, TypeError, ValueError, OverflowError):
         return None
@@ -573,6 +586,8 @@ def _job_data(job: Job) -> str:
             "excluded_pools": sorted(request.excluded_pools),
             "preferred_routes": list(request.preferred_routes),
             "review_of": request.review_of,
+            "structured_findings": request.structured_findings,
+            "resume_of": request.resume_of,
             "request_id": request.request_id,
             "result_path": request.result_path,
             "overwrite": request.overwrite,
@@ -590,6 +605,7 @@ def _job_data(job: Job) -> str:
         "tier_source": job.tier_source,
         "repo_root": None if job.repo_root is None else str(job.repo_root),
         "worktree_project": job.worktree_project,
+        "resume_session_id": job.resume_session_id,
         "route": job.route,
         "reason": job.reason,
         "approval_route": job.approval_route,
@@ -602,6 +618,7 @@ def _job_data(job: Job) -> str:
         "text": job.text,
         "result_size": job.result_size,
         "result_head": job.result_head,
+        "review_findings": review_findings_to_data(job.review_findings),
         "changed_files": None if job.changed_files is None else list(job.changed_files),
         "violations": list(job.violations),
         "error_code": job.error_code,
@@ -613,6 +630,8 @@ def _job_data(job: Job) -> str:
         "prompt_sha256": job.prompt_sha256,
         "prompt_chars": job.prompt_chars,
         "tier_pending": job.tier_pending,
+        "inferred_model_group": job.inferred_model_group,
+        "inferred_pool": job.inferred_pool,
     }
     if request.mode == "write":
         data["no_changes"] = job.no_changes
@@ -638,6 +657,8 @@ def _job(row: Sequence[Any]) -> Job:
             excluded_pools=frozenset(request.get("excluded_pools", [])),
             preferred_routes=tuple(request.get("preferred_routes", [])),
             review_of=request.get("review_of"),
+            structured_findings=bool(request.get("structured_findings", False)),
+            resume_of=request.get("resume_of"),
             request_id=request.get("request_id"),
             result_path=request.get("result_path"),
             overwrite=request.get("overwrite", False),
@@ -650,6 +671,7 @@ def _job(row: Sequence[Any]) -> Job:
         tier_source=data["tier_source"],
         repo_root=None if data["repo_root"] is None else Path(data["repo_root"]),
         worktree_project=data.get("worktree_project"),
+        resume_session_id=data.get("resume_session_id"),
         route=data["route"],
         reason=data["reason"],
         approval_route=data["approval_route"],
@@ -662,6 +684,7 @@ def _job(row: Sequence[Any]) -> Job:
         text=data["text"],
         result_size=data.get("result_size"),
         result_head=data.get("result_head"),
+        review_findings=review_findings_from_data(data.get("review_findings")),
         changed_files=None if changed is None else tuple(changed),
         no_changes=data.get("no_changes"),
         violations=tuple(data["violations"]),
@@ -676,6 +699,8 @@ def _job(row: Sequence[Any]) -> Job:
         prompt_sha256=data.get("prompt_sha256"),
         prompt_chars=data.get("prompt_chars"),
         tier_pending=bool(data.get("tier_pending", False)),
+        inferred_model_group=data.get("inferred_model_group"),
+        inferred_pool=data.get("inferred_pool"),
     )
 
 
@@ -709,6 +734,7 @@ def _attempt_values(a: Attempt) -> tuple[Any, ...]:
         a.containment,
         a.observed_model,
         a.model_evidence,
+        a.session_id,
     )
 
 
@@ -745,6 +771,7 @@ def _attempt(row: Sequence[Any]) -> Attempt:
         containment=row[22] if len(row) > 22 else None,
         observed_model=row[23] if len(row) > 23 else None,
         model_evidence=row[24] if len(row) > 24 else "unknown",
+        session_id=row[25] if len(row) > 25 else None,
     )
 
 
@@ -1015,6 +1042,16 @@ class SqliteJobStore:
             if done.rowcount != 1:
                 raise KeyError(job.id)
 
+    def finished_write_jobs(self) -> builtins.list[Job]:
+        rows = self._store.connection().execute(
+            f"SELECT {self._JOB_COLUMNS} FROM jobs WHERE finished_at IS NOT NULL"
+            " AND json_extract(data, '$.request.mode') = 'write'"
+            " AND json_extract(data, '$.route') IS NOT NULL"
+            " AND json_array_length(json_extract(data, '$.changed_files')) > 0"
+            " ORDER BY created_at DESC, seq DESC"
+        )
+        return [_job(row) for row in rows.fetchall()]
+
     def list(self, status: Status | None = None, limit: int = 50) -> builtins.list[Job]:
         conn = self._store.connection()
         if status is None:
@@ -1256,7 +1293,7 @@ class SqliteJobStore:
     # --- attempts --------------------------------------------------------------
 
     def add_attempt(self, a: Attempt) -> None:
-        marks = ", ".join("?" * 25)
+        marks = ", ".join("?" * 26)
         with self._store.transaction() as conn:
             conn.execute(
                 f"INSERT INTO attempts ({_STORED_ATTEMPT_COLUMNS}) VALUES ({marks})",
@@ -1265,7 +1302,7 @@ class SqliteJobStore:
 
     def start_attempt(self, job: Job, a: Attempt) -> None:
         """The attempt row and the job row are one transaction."""
-        marks = ", ".join("?" * 25)
+        marks = ", ".join("?" * 26)
         with self._store.transaction() as conn:
             done = conn.execute(
                 "UPDATE jobs SET status = ?, finished_at = ?, data = ? WHERE id = ?",
@@ -1297,7 +1334,7 @@ class SqliteJobStore:
                 " head_before = ?, tree_before = ?, log_tail = ?, pid = ?, exe_name = ?,"
                 " proc_started = ?, result = ?, spend_source = ?, decision = ?,"
                 " cost_estimated = ?, patch_unavailable = ?, containment = ?,"
-                " observed_model = ?, model_evidence = ?"
+                " observed_model = ?, model_evidence = ?, session_id = ?"
                 " WHERE job_id = ? AND n = ?",
                 (*values[2:], a.job_id, a.n),
             )
@@ -1410,7 +1447,8 @@ class SqliteJobStore:
             " (SELECT r.value FROM ratings r WHERE r.job_id = j.id"
             "  ORDER BY r.id DESC LIMIT 1),"
             " CASE WHEN json_extract(j.data, '$.error_code') IN"
-            "   ('executor_error', 'timeout', 'limit', 'no_route', 'gateway_restarted')"
+            "   ('executor_error', 'timeout', 'limit', 'no_route', 'gateway_restarted',"
+            " 'resume_unavailable')"
             "  OR EXISTS (SELECT 1 FROM attempts a WHERE a.job_id = j.id"
             "   AND a.outcome IN ('error', 'timeout', 'limit', 'gateway_restarted'))"
             "  THEN 1 ELSE 0 END"
@@ -1647,7 +1685,8 @@ class SqliteJobStore:
                 " SELECT ?, ?, ?, ?"
                 " WHERE NOT EXISTS ("
                 " SELECT 1 FROM attempts"
-                " WHERE route = ? AND outcome = 'ok' AND finished_at > ?"
+                " WHERE route = ? AND observed_model = ?"
+                " AND outcome = 'ok' AND finished_at > ?"
                 " )"
                 " ON CONFLICT (route, model) DO UPDATE SET"
                 " marked_at = excluded.marked_at, until = excluded.until"
@@ -1658,6 +1697,7 @@ class SqliteJobStore:
                     to_us(marked_at),
                     to_us(until),
                     route,
+                    model,
                     to_us(marked_at),
                 ),
             )

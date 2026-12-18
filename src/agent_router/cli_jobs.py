@@ -174,6 +174,11 @@ def run(
     kind: str | None = typer.Option(
         None, "--kind", help="Job kind: code, review, research or other"
     ),
+    structured_findings: bool = typer.Option(
+        False,
+        "--structured-findings",
+        help="For --kind review, request and return typed findings with evidence counts",
+    ),
     caller: str | None = typer.Option(
         None, "--caller", help="Name of the calling agent, e.g. claude-code"
     ),
@@ -200,6 +205,11 @@ def run(
         "--review-of",
         help="Id of the job this job reviews: submits a review that stays off the model "
         "and pool that wrote the code",
+    ),
+    resume_of: str | None = typer.Option(
+        None,
+        "--resume-of",
+        help="Id of the completed job whose harness session this job resumes on the same route",
     ),
     timeout: int | None = typer.Option(
         None,
@@ -257,6 +267,7 @@ def run(
         ("timeout_s", timeout),
         ("review_of", review_of),
         ("result_path", out),
+        ("resume_of", resume_of),
     ):
         if value is not None:
             body[name] = value
@@ -264,6 +275,8 @@ def run(
         body["overwrite"] = True
     if review_of is not None:
         body["kind"] = "review"
+    if structured_findings:
+        body["structured_findings"] = True
     if work is not None or skill or scope is not None:
         if work is None:
             typer.echo("--work is required when --skill or --scope is set", err=True)

@@ -356,6 +356,19 @@ def test_advice_sends_review_of(
     assert gateway.params["review_of"] == "j_1"
 
 
+def test_advice_sends_review_kind_and_cwd_for_author_inference(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch, config, tokens
+) -> None:
+    gateway = AdviceGateway()
+    monkeypatch.setattr(cli_common, "make_client", lambda base_url, token: gateway)
+
+    result = runner.invoke(cli.app, ["advice", "--kind", "review", "--cwd", "C:/work/repo"])
+
+    assert result.exit_code == 0
+    assert gateway.params["kind"] == "review"
+    assert gateway.params["cwd"] == "C:/work/repo"
+
+
 def test_advice_omits_review_of_without_the_option(
     runner: CliRunner, monkeypatch: pytest.MonkeyPatch, config, tokens
 ) -> None:
@@ -733,6 +746,22 @@ def test_status_has_no_hint_once_the_pace_window_has_data(
 
     assert not any("calibrate:" in line for line in lines)
     assert "not calibrated" not in lines[0]
+
+
+def test_status_shows_plan_type_and_next_renewal(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch, config, tokens
+) -> None:
+    windows = [_role_window("week", "pace", "manual")]
+    renewal = {"renews_on": "2026-11-20", "days_left": 7, "warning": True}
+
+    lines = _status_lines(
+        runner,
+        monkeypatch,
+        {"windows": windows, "renewal": renewal, "plan_type": "plus"},
+    )
+
+    assert lines[0] == "claude-pro — Claude Pro (plan: plus)"
+    assert "  renewal: 2026-11-20; 7 days left; warning" in lines
 
 
 def test_status_shows_an_exhausted_window_and_the_pool_exclusion(

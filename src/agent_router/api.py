@@ -8,15 +8,17 @@ import functools
 import hashlib
 import json
 import logging
+import os
 import sqlite3
 import threading
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import Annotated, Any
 
 from anyio import CapacityLimiter, to_thread
-from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -51,6 +53,7 @@ from agent_router.collectors.claude_statusline import (
 from agent_router.config import TIERS, Config
 from agent_router.events import EventBus
 from agent_router.jobs import (
+    KINDS,
     MODES,
     RATING_VALUES,
     STATUSES,
@@ -62,11 +65,21 @@ from agent_router.jobs import (
     RequestRejected,
     WrongState,
     routing_override,
+    validate_request_directory,
 )
 from agent_router.ledger import window_state
 from agent_router.periods import parse_span
 from agent_router.registry import Counter, load_counter
-from agent_router.service import Gateway, advice_pool_summary, advise, decision_json, worker_loop
+from agent_router.renewal import publish_renewal_warnings
+from agent_router.review_findings import review_finding_counts, review_findings_to_data
+from agent_router.service import (
+    Gateway,
+    advice_pool_summary,
+    advise,
+    decision_json,
+    inferred_review_targets,
+    worker_loop,
+)
 from agent_router.sinks import EventSink, SinkMonitor, attach_sinks
 from agent_router.store import Observation, Store
 from agent_router.task_profile import (
@@ -348,6 +361,15 @@ class UsageRefreshBody(BaseModel):
     pool: StrictStr | None = None
 
 
+class RestartBody(BaseModel):
+    """POST /api/v1/restart body: drain attempts, with an optional wait bound."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    drain: bool
+    timeout_s: StrictFloat | StrictInt | None = Field(default=None, ge=0)
+
+
 def calibrate(gateway: Gateway, body: ObservationBody) -> dict[str, Any]:
     """Manual calibration: observation with source manual, always accepted."""
     pool = gateway.pool(body.pool)
@@ -449,6 +471,8 @@ class JobBody(BaseModel):
     exclude_pools: list[Annotated[StrictStr, Field(min_length=1)]] | None = None
     prefer_routes: list[Annotated[StrictStr, Field(min_length=1)]] | None = None
     review_of: Annotated[StrictStr, Field(min_length=1)] | None = None
+    structured_findings: StrictBool = False
+    resume_of: Annotated[StrictStr, Field(min_length=1)] | None = None
     request_id: StrictStr | None = None  # format checked later: bad_request_id, not bad_request
     task_profile: dict[str, Any] | None = None
     result_path: StrictStr | None = None
@@ -526,6 +550,8 @@ def submit_job_created(gateway: Gateway, body: JobBody) -> tuple[Job, bool]:
         excluded_pools=frozenset(body.exclude_pools or []),
         preferred_routes=tuple(body.prefer_routes or []),
         review_of=body.review_of,
+        structured_findings=body.structured_findings,
+        resume_of=body.resume_of,
         request_id=body.request_id,
         task_profile=task_profile,
         result_path=body.result_path,
@@ -552,7 +578,7 @@ def job_json(
     tail = None
     if include_text:
         tail = next((a.log_tail for a in reversed(attempts) if a.log_tail), None)
-    return {
+    data = {
         "id": job.id,
         "status": job.status,
         "mode": job.request.mode,
@@ -564,6 +590,10 @@ def job_json(
         "prompt_chars": job.prompt_chars,
         "kind": job.request.kind,
         "caller": job.request.caller,
+        "resume_of": job.request.resume_of,
+        "resumed": any(
+            attempt.result is not None and attempt.result.resumed for attempt in attempts
+        ),
         "route": job.route,
         "reason": job.reason,
         "approval": None
@@ -587,10 +617,13 @@ def job_json(
                 else None,
                 "observed_model": a.observed_model,
                 "model_evidence": a.model_evidence,
+                "session_id": a.session_id,
+                "resumed": a.result is not None and a.result.resumed,
             }
             for a in attempts
         ],
         "text": job.text if include_text else None,
+        "review_findings": review_findings_to_data(job.review_findings),
         **(
             {
                 "result_path": job.request.result_path,
@@ -614,6 +647,9 @@ def job_json(
         "same_model": job.same_model,
         "task_profile": None if task_profile is None else profile_json(task_profile),
     }
+    if job.review_findings is not None:
+        data.update(review_finding_counts(job.review_findings))
+    return data
 
 
 def stored_job_json(
@@ -775,7 +811,11 @@ def collect_health(gateway: Gateway) -> list[health.HealthCheck]:
     )
 
 
-def api_router(gateway: Gateway) -> APIRouter:
+def api_router(
+    gateway: Gateway,
+    restart_command: Sequence[str],
+    exit_after_drain: Callable[[], None] | None,
+) -> APIRouter:
     router = APIRouter(prefix="/api/v1")
     client = Depends(require(gateway, "client"))
     admin = Depends(require(gateway, "admin"))
@@ -818,12 +858,16 @@ def api_router(gateway: Gateway) -> APIRouter:
         exclude_pools: Annotated[list[Annotated[str, Field(min_length=1)]] | None, Query()] = None,
         prefer_routes: Annotated[list[Annotated[str, Field(min_length=1)]] | None, Query()] = None,
         review_of: str | None = None,
+        kind: str | None = None,
+        cwd: str | None = None,
         role: Identity = client,
     ) -> dict[str, Any]:
         if tier not in TIERS:
             raise ApiError(422, "bad_request", f"unknown tier: {tier}")
         if mode is not None and mode not in MODES:
             raise ApiError(422, "bad_request", f"unknown mode: {mode}")
+        if kind is not None and kind not in KINDS:
+            raise ApiError(422, "bad_request", f"unknown job kind: {kind}")
         # advice shows the gateway's own choice, the same one an automatic job would get
         override = routing_override(exclude_pools or (), prefer_routes or (), None)
         if override is not None:
@@ -834,6 +878,18 @@ def api_router(gateway: Gateway) -> APIRouter:
             if reviewed is None:
                 raise ApiError(422, "bad_request", f"unknown job: {review_of}")
             reviewed_route = reviewed.route
+        inferred_model_group, inferred_pool = None, None
+        if kind == "review" and review_of is None and cwd is not None:
+            try:
+                checked = validate_request_directory(
+                    JobRequest("advice", Path(cwd), kind=kind), gateway.config
+                )
+            except RequestRejected as exc:
+                raise ApiError(422, "bad_request", exc.message) from exc
+            if gateway.jobs is not None:
+                inferred_model_group, inferred_pool = inferred_review_targets(
+                    gateway.config, gateway.jobs, checked.repo_root
+                )
         snapshot = gateway.snapshot()
         decision = advise(
             gateway.config,
@@ -843,11 +899,13 @@ def api_router(gateway: Gateway) -> APIRouter:
             mode,  # type: ignore[arg-type]
             gateway.views(),
             reviewed_route,
+            inferred_model_group,
+            inferred_pool,
         )
         return {
             "pool_summary": advice_pool_summary(snapshot),
             **decision_json(tier, decision, mode),  # type: ignore[arg-type]
-        }
+        } | gateway.drain_state()
 
     @router.get("/health")
     def get_health(role: Identity = client) -> dict[str, Any]:
@@ -1112,6 +1170,43 @@ def api_router(gateway: Gateway) -> APIRouter:
             "blocked_until": None if blocked_by is None else _iso(status.blocked_until),
         }
 
+    @router.post("/restart")
+    async def post_restart(
+        body: RestartBody, background_tasks: BackgroundTasks, request: Request, role: Role = admin
+    ) -> dict[str, Any]:
+        if not body.drain:
+            raise ApiError(422, "bad_request", "drain must be true")
+        dispatcher = tasks()
+        if not await run_in_threadpool(dispatcher.begin_drain):
+            raise ApiError(409, "restart_in_progress", "a gateway restart is already draining")
+        if exit_after_drain is None:
+            await run_in_threadpool(dispatcher.cancel_drain)
+            raise ApiError(503, "restart_unavailable", "gateway restart requires an exit callback")
+        deadline = None if body.timeout_s is None else time.monotonic() + body.timeout_s
+        while True:
+            wait_s = 0.1
+            if deadline is not None:
+                wait_s = min(wait_s, max(0.0, deadline - time.monotonic()))
+            drained = await run_in_threadpool(dispatcher.wait_for_drain, wait_s)
+            if await request.is_disconnected():
+                drained = False
+                break
+            if drained:
+                break
+            if deadline is not None and time.monotonic() >= deadline:
+                break
+        if drained:
+            background_tasks.add_task(exit_after_drain)
+        else:
+            await run_in_threadpool(dispatcher.cancel_drain)
+        return {
+            "status": "drained" if drained else "ok",
+            "running_jobs": dispatcher.drain_state()["running_jobs"],
+            "pid": os.getpid(),
+            "home": str(gateway.home),
+            "command": list(restart_command),
+        }
+
     return router
 
 
@@ -1126,6 +1221,8 @@ def create_app(
     bus: EventBus | None = None,
     dispatcher: Any = None,
     background: bool = True,
+    restart_command: Sequence[str] | None = None,
+    exit_after_drain: Callable[[], None] | None = None,
 ) -> FastAPI:
     if bus is None:
         bus = dispatcher.bus if dispatcher is not None else EventBus(clock)
@@ -1167,6 +1264,13 @@ def create_app(
             if stop.wait(tick):
                 return
 
+    def renewal_loop(stop: threading.Event) -> None:
+        while True:
+            with contextlib.suppress(Exception):
+                publish_renewal_warnings(config, bus, gateway.settings, clock.now(), tz)
+            if stop.wait(3600):
+                return
+
     def health_loop(stop: threading.Event) -> None:
         tracker = health.HealthTracker(_load_published(gateway))
         while True:
@@ -1198,6 +1302,8 @@ def create_app(
                 sinks.extend(attach_sinks(bus, config, gateway.home, sink_monitor))
                 threads.start("counter-sampler", loop)
                 threads.start("health-monitor", health_loop)
+                if any(pool.renewal is not None for pool in config.pools):
+                    threads.start("renewal-monitor", renewal_loop)
                 if usage_reader.has_sources:
                     threads.start("usage-reader", usage_loop)
                 if dispatcher is not None:
@@ -1273,9 +1379,19 @@ def create_app(
             except Exception:  # liveness must answer even when the store does not
                 checks = None
         failing = None if checks is None else sum(1 for c in checks if c.status == "fail")
-        return {"status": "ok", "version": __version__, "checks_failing": failing}
+        drain = gateway.drain_state()
+        result: dict[str, Any] = {
+            "status": drain["status"],
+            "version": __version__,
+            "checks_failing": failing,
+        }
+        if drain["status"] == "draining":
+            result["running_jobs"] = drain["running_jobs"]
+        return result
 
-    app.include_router(api_router(gateway))
+    app.include_router(
+        api_router(gateway, restart_command or ("agent-router", "serve"), exit_after_drain)
+    )
     # Local import breaks the cycle: web uses the model and calibration function from api.
     from agent_router.web import web_router
 

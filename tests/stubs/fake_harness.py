@@ -1,7 +1,7 @@
 """Fake harness for tests of the runner and dispatcher.
 
 Usage: python fake_harness.py --scenario <name> [scenario args]. Scenarios:
-echo-file <path>, exit <code>, sleep <s>, quiet-sleep <s>, quiet-busy <s>,
+echo-file <path>, exit <code>, session <id>, sleep <s>, quiet-sleep <s>, quiet-busy <s>,
 path-then-sleep <s>,
 tick <count> <interval_s> [stdout|stderr],
 retry <count> <interval_s>, child-sleep <s> <pid-file>, detached-child <s> <pid-file>,
@@ -39,6 +39,9 @@ def main(argv: list[str]) -> int:
     if name == "exit":
         out("exiting\n")
         return int(args[0])
+    if name == "session":
+        out("session " + " ".join(args) + "\n")
+        return 0
     if name == "sleep":
         out("sleeping\n")
         time.sleep(float(args[0]))

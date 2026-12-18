@@ -672,6 +672,23 @@ def test_run_sends_review_of_as_a_review_job(runner: CliRunner, gateway: FakeGat
     assert body["kind"] == "review"
 
 
+def test_run_sends_resume_of(runner: CliRunner, gateway: FakeGateway) -> None:
+    result = runner.invoke(cli.app, ["run", "--no-wait", "--resume-of", "j_1", _RUN_PROMPT])
+
+    assert result.exit_code == 0
+    method, path, body = gateway.calls[0]
+    assert (method, path) == ("POST", "/api/v1/jobs")
+    assert body["resume_of"] == "j_1"
+    assert "kind" not in body
+
+
+def test_run_omits_resume_of_without_the_option(runner: CliRunner, gateway: FakeGateway) -> None:
+    result = runner.invoke(cli.app, ["run", "--no-wait", _RUN_PROMPT])
+
+    assert result.exit_code == 0
+    assert "resume_of" not in gateway.calls[0][2]
+
+
 def test_run_omits_review_of_without_the_option(runner: CliRunner, gateway: FakeGateway) -> None:
     result = runner.invoke(cli.app, ["run", "--no-wait", _RUN_PROMPT])
 
@@ -679,6 +696,21 @@ def test_run_omits_review_of_without_the_option(runner: CliRunner, gateway: Fake
     body = gateway.calls[0][2]
     assert "review_of" not in body
     assert "kind" not in body
+
+
+def test_run_sends_structured_findings_only_with_the_option(
+    runner: CliRunner, gateway: FakeGateway
+) -> None:
+    ordinary = runner.invoke(cli.app, ["run", "--no-wait", _RUN_PROMPT])
+    structured = runner.invoke(
+        cli.app,
+        ["run", "--no-wait", "--kind", "review", "--structured-findings", _RUN_PROMPT],
+    )
+
+    assert ordinary.exit_code == 0
+    assert structured.exit_code == 0
+    assert "structured_findings" not in gateway.calls[0][2]
+    assert gateway.calls[1][2]["structured_findings"] is True
 
 
 def test_result_reads_job_with_client_token(runner: CliRunner, gateway: FakeGateway) -> None:

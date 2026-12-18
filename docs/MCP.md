@@ -15,7 +15,7 @@ The server exposes exactly these 10 tools:
 
 | Tool | Purpose |
 |---|---|
-| `submit_job` | Submit a job: prompt, working directory, mode, tier, kind, shadow task profile, caller, route, excluded pools, timeout, the reviewed job and an idempotency key |
+| `submit_job` | Submit a job: prompt, working directory, mode, tier, kind, structured review findings, shadow task profile, caller, route, excluded pools, timeout, the reviewed or resumed job and an idempotency key |
 | `wait_job` | Wait for a job for 50 seconds by default, capped at 100 seconds, and return a compact result; `verbose=true` returns the full job record |
 | `wait_many` | Wait until any of up to 50 jobs finishes or awaits approval, returning changed compact job records; `known` omits states already seen |
 | `job_result` | Get a compact job result by `job_id` or `request_id` without waiting or submitting work. `verbose=true` returns the full job record |
@@ -23,7 +23,7 @@ The server exposes exactly these 10 tools:
 | `list_jobs` | List compact jobs: `id`, `status`, `route`, `mode`, `caller`, `created_at`, `finished_at` and `error_code`, optionally filtered by status, with a limit; `verbose=true` returns full job records |
 | `cancel_job` | Cancel a queued or running job |
 | `rate_job` | Rate a result: `good`, `bad` or `partial`, with an optional tier hint; returns only `id`, `status` and `rating` |
-| `advice` | Ask which route a tier, mode or caller would take, optionally excluding pools or preferring routes |
+| `advice` | Ask which route a tier, mode or caller would take, including an explicit or inferred review-author exclusion |
 | `status` | Gateway snapshot: pool limits, spend and blocks (job state is in `list_jobs`) |
 
 Concurrent `wait_job` and `wait_many` calls use dedicated worker slots. On first use in each
@@ -100,13 +100,13 @@ characters. Size and preview are null until publication succeeds. For file resul
 the answer, or `include_text=false` to suppress the answer for any job.
 
 The base compact response from `wait_job` and `job_result` includes `id`, `status`, `route`,
-`text`, `changed_files`, `changed_files_total` and `error`; write jobs also include
-`no_changes`. The `changed_files` list contains at most the first 20 entries, and
-`changed_files_total` gives the full count. Both fields are `null` when the job has no
-changed-file list. For a job whose status is `failed`, the compact result also includes the
-last 20 lines of `log_tail` when text is enabled. A compact review result also includes
-`same_model: true` when the review and reviewed job provably ran the same model;
-otherwise the key is omitted.
+`text`, `changed_files`, `changed_files_total`, `error`, `resume_of` and `resumed`; write jobs
+also include `no_changes`; structured reviews add the fields described below. The `changed_files`
+list contains at most the first 20 entries, and `changed_files_total` gives the full count. Both
+fields are `null` when the job has no changed-file list. For a job whose status is `failed`, the
+compact result also includes the last 20 lines of `log_tail` when text is enabled. A compact
+review result also includes `same_model: true` when the review and reviewed job provably ran
+the same model; otherwise the key is omitted.
 A compact `wait_job` that returns while the job is still `running` and text is enabled includes a short
 `progress` summary of the running attempt: route, elapsed seconds, last sign of life and the
 last output line; `job_progress` returns the full live progress including the output tail.
@@ -131,6 +131,70 @@ of UTF-8 inline result text; the truncation flags say when either was shortened.
 contains `result_path`, `result_size` and `result_head`, with `text` set to null. It has no `verbose`
 mode.
 
+## Structured review findings
+
+A review is text-only by default. To ask the reviewer for typed findings, set
+`structured_findings=true` together with `kind=review` in `submit_job` (or in the JSON body of
+`POST /api/v1/jobs`). The equivalent CLI option is `--structured-findings`:
+
+```bash
+agent-router run --kind review --structured-findings --json "Review the current diff"
+```
+
+The option is rejected with `bad_structured_findings` for other job kinds. It is part of the
+`request_id` replay identity, so reusing a key with a different value is a conflict.
+
+The prompt then requests exactly one final fence, with no prose after its closing delimiter:
+
+````text
+```agent-router-findings
+{
+  "findings": [
+    {
+      "severity": "blocker",
+      "category": "correctness",
+      "claim": "Empty input reaches the parser",
+      "evidence": {
+        "files": [{"path": "src/parser.py", "lines": "10-42"}],
+        "commands": [
+          {"command": "uv run pytest -q tests/test_parser.py", "self_reported": true}
+        ]
+      }
+    }
+  ]
+}
+```
+````
+
+The schema is fixed:
+
+- `findings` is an array. Each item has exactly `severity`, `category`, `claim` and `evidence`;
+  severity is `blocker`, `warning` or `nit`, and category and claim are non-empty strings.
+- `evidence` may contain `files` and `commands` arrays; an omitted array means empty. No other
+  evidence fields are accepted.
+- A file has a repository-relative `path` and optional `lines`, either one line (`"42"`) or an
+  inclusive range (`"10-42"`). Absolute paths and `..` path segments are invalid. Evidence may
+  cite files outside the reviewed diff.
+- A command has exactly `command` and `self_reported: true`. This records what the reviewer
+  claims it ran; the gateway does not execute the command or verify that claim.
+
+A valid block is stored as `review_findings` on the job. Full job records contain the typed
+findings; compact `wait_job` and `job_result` results contain them too, plus these counts:
+
+- `blockers`: findings with severity `blocker` and at least one file or command evidence item;
+- `with_evidence` and `without_evidence`: all findings, split by whether either array is
+  non-empty.
+
+Every parsed finding also has a `status`: `reported` when evidence is present and `unverified`
+when it is not. An evidence-free blocker is retained but does not contribute to `blockers`, and
+never changes the job's own status. Evidence establishes the citation count, not the truth of
+the claim: the gateway does not check that a cited file or line exists.
+
+The original `text` remains intact. A missing, malformed, non-final or schema-invalid block
+leaves the review successful and text-only: `review_findings` is `null` in the full record and
+compact results omit the findings and count fields. One invalid finding invalidates the whole
+block rather than dropping only that finding.
+
 ## Job modes and tiers
 
 - `mode` is `read` (default; the executor only reads and reports) or `write` (the
@@ -150,7 +214,8 @@ mode.
   `routing_override` error for any value, with or without `route`, because they would make
   the caller's choice look like the gateway's. Pin `route` instead.
 - `kind` marks what the job is for: `code`, `review`, `research` or `other`. A review does
-  not need it set by hand: `review_of` sets `kind=review` itself.
+  not need it set by hand: `review_of` sets `kind=review` itself. The classifier votes only on
+  the tier and never supplies this kind.
 - `task_profile` optionally declares `work`, 0–6 lowercase skill tags and `scope` for shadow
   metrics. It is independent of `kind` and never changes routing; invalid values are rejected.
 - `review_of` is the id of a job whose result the new job reviews; `submit_job` then sends
@@ -158,13 +223,36 @@ mode.
   marks those routes `author of reviewed job`. When nothing else is eligible, the review runs
   on the author's model and the decision note says so. The job id must be known; a pinned
   route is not overridden.
+- `resume_of` is the id of a completed job whose final harness session the new job continues.
+  The caller and working directory must be identical, and the new job is pinned to the original
+  route; omit `route` to inherit it or pass exactly that route. An unknown or unfinished job, a
+  missing session id, or a caller, directory or route mismatch is rejected with `bad_resume_of`.
+  Codex and Kimi Code declare one-shot resume support. Claude Code does not until its native
+  `--resume` path is verified live. Cline does not because its CLI rejects `--id` in `--json` mode,
+  OpenCode does not because its `--session` option may create a missing session, and ZCode does not
+  because it has no confirmed one-shot resume option. A follow-up on one of these routes ends
+  `failed` with `resume_unavailable` before launch and without an attempt.
+  A successful result has `resumed=true`, keeps `resume_of` as its lineage, and stores the session
+  id on its attempt. If the harness cannot resume that session, the job ends `failed` with
+  `resume_unavailable`, or `partial` with the same error for a writing attempt with changes; the
+  gateway does not try another route or start a fresh session instead.
+  Session retention belongs to the harness, so an expired or deleted session follows this path.
+- With explicit `kind=review` and no `review_of`, the gateway infers an author from the tracked
+  paths in `git diff HEAD` at intake. Candidates are finished write jobs in the same canonical
+  repository root whose stored changed files intersect the diff. Exactly one distinct author
+  model-group/pool pair produces the exclusion; no diff, unavailable Git data, no candidates or
+  several pairs produce none. Reviews of only committed changes therefore have no inferred
+  author. The inferred pair is fixed at intake. An explicit `review_of` wins over inference, and
+  a pinned route wins over both. Pass `kind=review` and `cwd` to `advice` to preview the same
+  decision.
 - `request_id` is the idempotency key of the submit; `submit_job` generates one when it is
   omitted. When the submit's answer is lost because the gateway is unreachable, the tool
   retries up to twice with the same `request_id`, and the gateway returns the existing job
   instead of starting a second one; a rejection is never retried. When you repeat such a
   submit yourself, pass the same `request_id` again. A repeated id whose request identity —
-  prompt, directory, mode, tier, kind, route, timeout, pool exclusions, route preferences or
-  review target — does not match the stored job is rejected with `request_id_conflict`.
+  prompt, directory, mode, tier, kind, structured-findings option, route, timeout, pool
+  exclusions, route preferences, review target or resume target — does not match the stored job
+  is rejected with `request_id_conflict`.
 - Write the job with full context: the directory it may work in, the expected result
   and the constraints. Do not submit a second write job in the same directory until
   the first one has finished.

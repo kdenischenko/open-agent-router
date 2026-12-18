@@ -11,7 +11,15 @@ from agent_router.config import Pool, Route, model_key
 from agent_router.config_model import OptimizerSettings
 from agent_router.jobs import TERMINAL
 
-TECHNICAL = {"executor_error", "timeout", "limit", "no_route", "gateway_restarted", "error"}
+TECHNICAL = {
+    "executor_error",
+    "timeout",
+    "limit",
+    "no_route",
+    "gateway_restarted",
+    "resume_unavailable",
+    "error",
+}
 
 
 def scarcity(urgency: float | None, kappa: float) -> float:

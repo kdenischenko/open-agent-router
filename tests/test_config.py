@@ -7,7 +7,7 @@ import importlib.resources
 import json
 import tomllib
 from dataclasses import FrozenInstanceError
-from datetime import timedelta
+from datetime import date, timedelta
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
 
@@ -179,6 +179,58 @@ def test_window_max_age_defaults_to_half_duration_capped_at_72_hours(
     assert getattr(config.pools[0].windows[0], "max_age", None) == timedelta(hours=72)
 
 
+def with_renewal(body: str) -> str:
+    return VALID_CONFIG.replace("[[routes]]", f"[pools.renewal]\n{body}\n\n[[routes]]", 1)
+
+
+def test_pool_renewal_is_loaded(tmp_path: Path, config_module) -> None:
+    text = with_renewal('renews_on = 2027-01-04\nperiod = "yearly"\nwarn_before_days = 14')
+
+    renewal = load_text(tmp_path, config_module, text).pools[0].renewal
+
+    assert renewal.renews_on == date(2027, 1, 4)
+    assert renewal.period == "yearly"
+    assert renewal.warn_before_days == 14
+
+
+def test_pool_renewal_defaults(tmp_path: Path, config_module) -> None:
+    renewal = (
+        load_text(tmp_path, config_module, with_renewal('renews_on = "2027-01-04"'))
+        .pools[0]
+        .renewal
+    )
+
+    assert renewal.period == "monthly"
+    assert renewal.warn_before_days == 7
+
+
+def test_pool_renewal_is_absent_by_default(tmp_path: Path, config_module) -> None:
+    assert load_text(tmp_path, config_module, VALID_CONFIG).pools[0].renewal is None
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        ('period = "monthly"', "pools[0].renewal.renews_on: must be a date of form YYYY-MM-DD"),
+        ('renews_on = "2026-02-30"', "pools[0].renewal.renews_on: must be a date"),
+        ('renews_on = 2027-01-04\nperiod = "weekly"', "pools[0].renewal.period: invalid value"),
+        ("renews_on = 2027-01-04\nwarn_before_days = -1", "warn_before_days: must be at least 0"),
+        ("renews_on = 2027-01-04\nwarn_before_days = 1.5", "warn_before_days: expected an integer"),
+        (
+            "renews_on = 2027-01-04\nwarn_before_days = true",
+            "warn_before_days: expected an integer",
+        ),
+    ],
+)
+def test_invalid_pool_renewal_is_rejected(
+    tmp_path: Path, config_module, body: str, message: str
+) -> None:
+    with pytest.raises(config_module.ConfigError) as caught:
+        load_text(tmp_path, config_module, with_renewal(body))
+
+    assert message in str(caught.value)
+
+
 @pytest.mark.parametrize("value", ["0m", "-1h"])
 def test_window_max_age_must_be_positive(tmp_path: Path, config_module, value: str) -> None:
     text = VALID_CONFIG.replace('role = "pace"', f'role = "pace"\nmax_age = "{value}"')
@@ -209,6 +261,39 @@ def test_pool_without_pace_window_is_rejected(tmp_path: Path, config_module) -> 
     text = VALID_CONFIG.replace('role = "pace"', 'role = "guard"')
     with pytest.raises(config_module.ConfigError):
         load_text(tmp_path, config_module, text)
+
+
+def test_local_pool_without_windows_is_accepted(tmp_path: Path, config_module) -> None:
+    config = load_text(
+        tmp_path,
+        config_module,
+        """\
+[[pools]]
+id = "local"
+title = "Local models"
+kind = "local"
+priority = -10
+
+[[routes]]
+id = "opencode/local"
+pool = "local"
+backend = "opencode"
+model = "ollama/qwen3:4b"
+tiers = ["cheap"]
+quality = 2
+max_parallel = 1
+""",
+    )
+
+    assert config.pools[0].kind == "local"
+    assert config.pools[0].windows == ()
+    assert config.routes[0].max_parallel == 1
+
+
+@pytest.mark.parametrize("value", [0, -1])
+def test_route_max_parallel_must_be_positive(tmp_path: Path, config_module, value: int) -> None:
+    with pytest.raises(config_module.ConfigError, match=r"max_parallel: must be at least 1"):
+        load_text(tmp_path, config_module, VALID_CONFIG + f"max_parallel = {value}\n")
 
 
 @pytest.mark.parametrize("character", ["&", "|", "^", "%", '"', "\n", "\r"])
@@ -689,6 +774,23 @@ def test_default_template_statusline_matches_claude_pool(default_config) -> None
 def test_server_values_out_of_range_are_rejected(tmp_path: Path, config_module, line: str) -> None:
     messages = error_messages(tmp_path, config_module, VALID_CONFIG + f"\n[server]\n{line}\n")
     assert any(line.split()[0] in message for message in messages)
+
+
+def test_server_restart_command_is_an_argument_list(tmp_path: Path, config_module) -> None:
+    text = VALID_CONFIG + '\n[server]\nrestart_command = ["wscript.exe", "start-hidden.vbs"]\n'
+    assert load_text(tmp_path, config_module, text).restart_command == (
+        "wscript.exe",
+        "start-hidden.vbs",
+    )
+
+
+@pytest.mark.parametrize("value", ['"agent-router serve"', "[]", '[""]'])
+def test_server_restart_command_rejects_empty_or_scalar_values(
+    tmp_path: Path, config_module, value: str
+) -> None:
+    text = VALID_CONFIG + f"\n[server]\nrestart_command = {value}\n"
+    messages = error_messages(tmp_path, config_module, text)
+    assert any("server.restart_command" in message for message in messages)
 
 
 def test_empty_agent_router_home_is_ignored(monkeypatch: pytest.MonkeyPatch, config_module) -> None:

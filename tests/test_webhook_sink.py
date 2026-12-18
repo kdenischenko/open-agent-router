@@ -301,6 +301,10 @@ _POOL_EVENTS = [
     ("pool.blocked", {"pool": "pool-a", "until": T0.isoformat()}),
     ("pool.unblocked", {"pool": "pool-a", "reason": "manual"}),
     (
+        "pool.renewal_warning",
+        {"pool": "pool-a", "renews_on": "2026-11-20", "days_left": 7},
+    ),
+    (
         "spend.recorded",
         {
             "pool": "pool-a",
@@ -350,6 +354,18 @@ def test_every_pool_event_names_the_pool(
     text = receiver.requests[0]["body"].decode("utf-8")
     assert text.startswith("pool pool-a ")
     assert "/jobs/" not in text
+
+
+def test_renewal_warning_text_includes_the_date_and_days(receiver: FakeReceiver) -> None:
+    data = {"pool": "pool-a", "renews_on": "2026-11-20", "days_left": 7}
+
+    sink_for(receiver, fmt="text").handle(
+        Event(seq=1, type="pool.renewal_warning", at=T0, data=data)
+    )
+
+    assert receiver.requests[0]["body"].decode("utf-8") == (
+        "pool pool-a renewal warning renews_on=2026-11-20 days_left=7"
+    )
 
 
 def test_health_changed_text_names_the_check_and_both_statuses(receiver: FakeReceiver) -> None:
