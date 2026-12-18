@@ -14,7 +14,14 @@ from agent_router.collectors.claude_statusline import (
 )
 from agent_router.config import StatuslineSettings
 from agent_router.store import Observation
-from helpers import BASE_URL, bearer, full_config_text, read_only_route, write_config
+from helpers import (
+    BASE_URL,
+    bearer,
+    full_config_text,
+    read_only_route,
+    with_local_pool,
+    write_config,
+)
 
 SAMPLE = json.loads(
     (Path(__file__).parent / "fixtures" / "claude_statusline.json").read_text(encoding="utf-8")
@@ -365,6 +372,24 @@ def test_advice_takes_a_job_mode(home, store, clock, tokens):
     assert reasons["kimi-cli/k3.1-pro"] == "mode write not supported"
     assert unknown.status_code == 422
     assert unknown.json()["error"] == {"code": "bad_request", "message": "unknown mode: edit"}
+
+
+def test_advice_gives_a_local_pool_its_own_reason_code(home, store, clock, tokens):
+    config = write_config(home, with_local_pool(full_config_text()))
+    app = create_app(config, store, clock, tokens, home=home, background=False)
+    with TestClient(app, base_url=BASE_URL) as client:
+        response = client.get(
+            "/api/v1/advice", params={"tier": "cheap"}, headers=bearer(tokens.client)
+        )
+
+    assert response.status_code == 200
+    chosen = {item["route"]: item for item in response.json()["chosen"]}
+    assert (chosen["opencode/ollama"]["reason"], chosen["opencode/ollama"]["code"]) == (
+        "local, available, priority -10",
+        "local_pool",
+    )
+    no_data = chosen["opencode-cli/glm-5.3-flash"]
+    assert (no_data["reason"], no_data["code"]) == ("no data, calibrate", "usage_unknown")
 
 
 # --- events -----------------------------------------------------------------------

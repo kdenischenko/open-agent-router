@@ -44,6 +44,7 @@ human-readable `reason`. Use the code to decide how to respond.
 | `behind_pace` | Usage is at or below the expected share for the controlling window |
 | `ahead_of_pace` | Usage exceeds the expected share for the controlling window |
 | `usage_unknown` | The pool is eligible and lacks enough usage data to calculate pace |
+| `local_pool` | The route is on a local pool, which has no usage accounting by design |
 | `route_disabled` | The route is disabled |
 | `harness_unavailable` | The configured harness is unavailable |
 | `model_unavailable_cooldown` | The route is cooling down after a model-unavailable report |
