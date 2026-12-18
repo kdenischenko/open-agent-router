@@ -121,6 +121,9 @@ def test_job_roundtrip_with_all_fields(jobstore) -> None:
         excluded_pools=frozenset({"claude-pro"}),
         cancel_requested=True,
         text="итог работы",  # non-ascii on purpose
+        work_state="needs_input",
+        work_state_inputs=("решение по каталогу", "учётные данные"),  # non-ascii on purpose
+        work_state_provenance="footer_unverified",
         changed_files=("src/файл один.py", "README.md"),  # non-ascii on purpose
         no_changes=False,
         violations=("head_moved",),
@@ -150,6 +153,19 @@ def test_job_defaults_roundtrip_and_update(jobstore) -> None:
     jobstore.update(loaded)
     again = jobstore.get("j_a")
     assert again.status == "running" and again.route == "kimi/k3" and again.changed_files == ()
+
+
+def test_optimizer_history_includes_work_state(jobstore) -> None:
+    job = make_job("j_a", status="completed")
+    job.route = "kimi-code/model"
+    job.finished_at = T0
+    job.work_state = "needs_input"
+    jobstore.create(job)
+    jobstore.add_attempt(make_attempt(job.id, 1, "kimi-code", T0, finished_at=T0, outcome="ok"))
+
+    (row,) = list(jobstore.optimizer_history(job.id))
+
+    assert row[-1] == "needs_input"
 
 
 def test_classifier_agreement_counts_caller_hints_only(jobstore) -> None:
@@ -302,6 +318,9 @@ def test_attempt_result_roundtrip(jobstore) -> None:
         head_moved=True,
         changes_unknown=True,
         survived=True,
+        work_state="incomplete",
+        work_state_inputs=("нужный файл",),  # non-ascii on purpose
+        work_state_provenance="typed",
     )
     first.result = full
     jobstore.update_attempt(first)

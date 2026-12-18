@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path, PureWindowsPath
 from typing import Literal
 
+from agent_router.adapters.base import WorkState, WorkStateProvenance
 from agent_router.config import TIERS, Config, Mode, SpendSource, TaskSettings, Tier
 from agent_router.config_model import TIMEOUT_MAX_S, TIMEOUT_MIN_S
 from agent_router.task_profile import TaskProfile
@@ -89,6 +90,9 @@ class Job:
     excluded_pools: frozenset[str] = frozenset()
     cancel_requested: bool = False
     text: str | None = None
+    work_state: WorkState | None = None
+    work_state_inputs: tuple[str, ...] = ()
+    work_state_provenance: WorkStateProvenance | None = None
     changed_files: tuple[str, ...] | None = None
     no_changes: bool | None = None
     violations: tuple[str, ...] = ()
@@ -213,6 +217,9 @@ class AttemptResult:
     model_unavailable: bool = False  # the harness reported the route's model as unavailable
     content_rejected: bool = False  # the provider refused the request on content grounds
     timeout_kind: Literal["hard", "idle"] | None = None
+    work_state: WorkState = "unverified"
+    work_state_inputs: tuple[str, ...] = ()
+    work_state_provenance: WorkStateProvenance | None = None
 
 
 class RequestRejected(Exception):

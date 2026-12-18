@@ -1,4 +1,4 @@
-"""Shared helpers for harness adapters: run outcome, preamble, and limit detection."""
+"""Shared helpers for harness adapters: outcomes, work-state reports, preambles and limits."""
 
 from __future__ import annotations
 
@@ -43,6 +43,9 @@ _RULES = (
     "- Do not run `git commit`, `git push`, or any command that rewrites git history.",
     "- Do not start long-running background processes.",
     "- When finished, reply with a concise final report of what you did or found.",
+    '- End the final answer with AGENT_ROUTER_WORK_STATE={"state":"completed","inputs":[]} '
+    "as the last non-empty line; state is completed, needs_input, incomplete or unverified, "
+    "and inputs lists what the agent needs.",
 )
 _READ_RULE = "- This is a read-only task: do not create, modify, or delete any files."
 
@@ -58,6 +61,60 @@ _RESET_AT = re.compile(
 
 
 ModelEvidence = Literal["reported", "argument", "unknown"]
+WorkState = Literal["completed", "needs_input", "incomplete", "unverified"]
+WorkStateProvenance = Literal["typed", "footer_unverified"]
+WORK_STATES: tuple[WorkState, ...] = ("completed", "needs_input", "incomplete", "unverified")
+WORK_STATE_PREFIX = "AGENT_ROUTER_WORK_STATE="
+WORK_STATE_INPUTS_MAX = 16
+WORK_STATE_INPUT_MAX_CHARS = 500
+MISSING_WORK_REPORT = object()
+
+
+def _work_report(value: object) -> tuple[WorkState, tuple[str, ...]] | None:
+    """A self-report with exactly the two wire fields and a bounded list of input names."""
+    if not isinstance(value, dict) or set(value) != {"state", "inputs"}:
+        return None
+    state = value["state"]
+    inputs = value["inputs"]
+    if (
+        state not in WORK_STATES
+        or not isinstance(inputs, list)
+        or len(inputs) > WORK_STATE_INPUTS_MAX
+    ):
+        return None
+    if not all(
+        isinstance(item, str) and item.strip() and len(item) <= WORK_STATE_INPUT_MAX_CHARS
+        for item in inputs
+    ):
+        return None
+    return state, tuple(inputs)
+
+
+def _footer_work_report(text: str) -> tuple[WorkState, tuple[str, ...]] | None:
+    line = _last_line(text)
+    if not line.startswith(WORK_STATE_PREFIX):
+        return None
+    try:
+        value = json.loads(line[len(WORK_STATE_PREFIX) :])
+    except ValueError:
+        return None
+    return _work_report(value)
+
+
+def _work_state(
+    text: str, work_report: object
+) -> tuple[WorkState, tuple[str, ...], WorkStateProvenance | None]:
+    if work_report is not MISSING_WORK_REPORT:
+        report = _work_report(work_report)
+        if report is None:
+            return "unverified", (), None
+        state, inputs = report
+        return state, inputs, "typed"
+    report = _footer_work_report(text)
+    if report is None:
+        return "unverified", (), None
+    state, inputs = report
+    return state, inputs, "footer_unverified"
 
 
 @dataclass(frozen=True)
@@ -88,6 +145,9 @@ class RunOutcome:
     error: str | None = None
     model_unavailable: bool = False  # the route's model is gone, not a job or quota failure
     content_rejected: bool = False  # the provider refused the request on content grounds
+    work_state: WorkState = "unverified"
+    work_state_inputs: tuple[str, ...] = ()
+    work_state_provenance: WorkStateProvenance | None = None
 
 
 class Adapter(Protocol):
@@ -238,6 +298,7 @@ def settle(
     limit_reset_at: datetime | None = None,
     model_unavailable_hint: bool = False,
     content_rejected_hint: bool = False,
+    work_report: object = MISSING_WORK_REPORT,
 ) -> RunOutcome:
     """Shared outcome resolution order.
 
@@ -247,6 +308,10 @@ def settle(
     limit signs. Error outcomes are marked as model-unavailable when the service messages
     report the route's model as gone (`model_unavailable_hint` or the signs); a provider
     content rejection (`content_rejected_hint`) is reported the same way.
+
+    A valid typed `work_report` takes precedence over the strict footer in the answer text.
+    Footer-derived values have `footer_unverified` provenance. A missing, misplaced or malformed
+    report yields `unverified` without changing the process outcome.
     """
     common = {
         "tokens_in": tokens_in,
@@ -254,6 +319,12 @@ def settle(
         "cost_usd": cost_usd,
         "session_id": session_id,
     }
+    state, inputs, provenance = _work_state(text, work_report)
+    common.update(
+        work_state=state,
+        work_state_inputs=inputs,
+        work_state_provenance=provenance,
+    )
     if exit_code == 0 and text.strip():
         return RunOutcome("ok", text=text, **common)
     notes = "\n".join([*service, stderr])

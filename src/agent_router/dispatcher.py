@@ -1331,6 +1331,9 @@ class Dispatcher(RecoveryMixin):
                 survived=done.survived,
                 model_unavailable=parsed.model_unavailable,
                 content_rejected=parsed.content_rejected,
+                work_state=parsed.work_state,
+                work_state_inputs=parsed.work_state_inputs,
+                work_state_provenance=parsed.work_state_provenance,
             )
         return result, done.duration_s, tail, tokens
 
@@ -1477,6 +1480,9 @@ class Dispatcher(RecoveryMixin):
                     self._fail(job, "result_write_failed", "could not save the job result")
                     return
                 job.text = result.text
+            job.work_state = result.work_state
+            job.work_state_inputs = result.work_state_inputs
+            job.work_state_provenance = result.work_state_provenance
             job.error_code = None
             job.error_message = None
             self._move(job, "completed")

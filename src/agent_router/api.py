@@ -591,6 +591,9 @@ def job_json(
             for a in attempts
         ],
         "text": job.text if include_text else None,
+        "work_state": job.work_state,
+        "work_state_inputs": list(job.work_state_inputs),
+        "work_state_provenance": job.work_state_provenance,
         **(
             {
                 "result_path": job.request.result_path,

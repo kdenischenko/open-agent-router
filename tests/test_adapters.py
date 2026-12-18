@@ -49,6 +49,9 @@ def test_preamble_exact_text_for_write() -> None:
         "- Do not run `git commit`, `git push`, or any command that rewrites git history.\n"
         "- Do not start long-running background processes.\n"
         "- When finished, reply with a concise final report of what you did or found.\n"
+        '- End the final answer with AGENT_ROUTER_WORK_STATE={"state":"completed","inputs":[]} '
+        "as the last non-empty line; state is completed, needs_input, incomplete or unverified, "
+        "and inputs lists what the agent needs.\n"
         "---\n"
         "do the thing"
     )
@@ -158,6 +161,25 @@ def test_opencode_argv_uses_standalone_in_read_and_write() -> None:
 
 
 def test_claude_argv_read_and_write() -> None:
+    schema = json.dumps(
+        {
+            "type": "object",
+            "properties": {
+                "state": {
+                    "type": "string",
+                    "enum": ["completed", "needs_input", "incomplete", "unverified"],
+                },
+                "inputs": {
+                    "type": "array",
+                    "maxItems": 16,
+                    "items": {"type": "string", "minLength": 1, "maxLength": 500, "pattern": r"\S"},
+                },
+            },
+            "required": ["state", "inputs"],
+            "additionalProperties": False,
+        },
+        separators=(",", ":"),
+    )
     base = (
         str(EXE.path),
         "-p",
@@ -166,6 +188,8 @@ def test_claude_argv_read_and_write() -> None:
         "--verbose",
         "--model",
         "sonnet",
+        "--json-schema",
+        schema,
     )
     read = claude.build("TEXT", "read", "sonnet", EXE, PROMPT_FILE)
     write = claude.build("TEXT", "write", "sonnet", EXE, PROMPT_FILE)
@@ -173,6 +197,8 @@ def test_claude_argv_read_and_write() -> None:
     assert read.argv == (*base, "--permission-mode", "plan", *isolation)
     assert write.argv == (*base, "--permission-mode", "bypassPermissions", *isolation)
     assert read.stdin_text == "TEXT" and write.stdin_text == "TEXT"
+    shim = claude.build("TEXT", "write", "sonnet", SHIM, PROMPT_FILE)
+    assert "--json-schema" not in shim.argv
 
 
 @pytest.fixture
@@ -548,6 +574,102 @@ def test_settle_limit_does_not_report_model_unavailable() -> None:
         model_unavailable_hint=True,
     )
     assert outcome.status == "limit" and not outcome.model_unavailable
+
+
+@pytest.mark.parametrize(
+    ("state", "inputs"),
+    [
+        ("completed", []),
+        ("needs_input", ["a decision on the output path", "an API credential"]),
+        ("incomplete", ["the missing fixture"]),
+        ("unverified", []),
+    ],
+)
+def test_footer_records_every_work_state(state: str, inputs: list[str]) -> None:
+    report = json.dumps({"state": state, "inputs": inputs}, separators=(",", ":"))
+    text = f"the answer\nAGENT_ROUTER_WORK_STATE={report}\n\n"
+
+    outcome = settle(exit_code=0, text=text, service=[], stderr="")
+
+    assert outcome.status == "ok"
+    assert outcome.text == text
+    assert outcome.work_state == state
+    assert outcome.work_state_inputs == tuple(inputs)
+    assert outcome.work_state_provenance == "footer_unverified"
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        "AGENT_ROUTER_WORK_STATE={",
+        'AGENT_ROUTER_WORK_STATE={"state":"unknown","inputs":[]}',
+        'AGENT_ROUTER_WORK_STATE={"state":"completed"}',
+        'AGENT_ROUTER_WORK_STATE={"state":"completed","inputs":[],"extra":true}',
+        'AGENT_ROUTER_WORK_STATE={"state":"needs_input","inputs":"a credential"}',
+        'AGENT_ROUTER_WORK_STATE={"state":"needs_input","inputs":[1]}',
+        'AGENT_ROUTER_WORK_STATE={"state":"needs_input","inputs":[""]}',
+    ],
+)
+def test_malformed_footer_is_unverified(report: str) -> None:
+    outcome = settle(exit_code=0, text=f"the answer\n{report}", service=[], stderr="")
+
+    assert outcome.status == "ok"
+    assert outcome.work_state == "unverified"
+    assert outcome.work_state_inputs == ()
+    assert outcome.work_state_provenance is None
+
+
+def test_missing_or_misplaced_footer_is_unverified() -> None:
+    report = 'AGENT_ROUTER_WORK_STATE={"state":"completed","inputs":[]}'
+    for text in ("the answer", f"{report}\nthe answer"):
+        outcome = settle(exit_code=0, text=text, service=[], stderr="")
+        assert outcome.work_state == "unverified"
+        assert outcome.work_state_provenance is None
+
+
+def test_kimi_recorded_output_reads_the_footer() -> None:
+    content = (
+        "I need the missing credential.\n"
+        'AGENT_ROUTER_WORK_STATE={"state":"needs_input","inputs":["API credential"]}'
+    )
+    stdout = json.dumps({"role": "assistant", "content": content}) + "\n"
+
+    outcome = kimi.parse(stdout, "", 0)
+
+    assert outcome.status == "ok"
+    assert outcome.work_state == "needs_input"
+    assert outcome.work_state_inputs == ("API credential",)
+    assert outcome.work_state_provenance == "footer_unverified"
+
+
+def test_claude_typed_work_report_takes_precedence_over_the_footer() -> None:
+    result = json.loads(sample("claude_ok.json"))
+    result["structured_output"] = {
+        "state": "needs_input",
+        "inputs": ["choose between the two output paths"],
+    }
+    result["result"] = (
+        'waiting for a decision\nAGENT_ROUTER_WORK_STATE={"state":"completed","inputs":[]}'
+    )
+
+    outcome = claude.parse(json.dumps(result), "", 0)
+
+    assert outcome.status == "ok"
+    assert outcome.work_state == "needs_input"
+    assert outcome.work_state_inputs == ("choose between the two output paths",)
+    assert outcome.work_state_provenance == "typed"
+
+
+def test_claude_malformed_typed_work_report_is_unverified() -> None:
+    result = json.loads(sample("claude_ok.json"))
+    result["structured_output"] = {"state": "completed", "inputs": [], "extra": True}
+    result["result"] = 'AGENT_ROUTER_WORK_STATE={"state":"completed","inputs":[]}'
+
+    outcome = claude.parse(json.dumps(result), "", 0)
+
+    assert outcome.status == "ok"
+    assert outcome.work_state == "unverified"
+    assert outcome.work_state_provenance is None
 
 
 def test_opencode_limit_is_not_model_unavailable() -> None:

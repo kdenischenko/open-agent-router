@@ -76,11 +76,16 @@ class History:
             tin,
             tout,
             n,
+            work_state,
         ) in rows:
             if code in TECHNICAL or outcome in TECHNICAL:
                 technical.add(job)
             if route and (rating or status in {"completed", "partial", "failed"}):
-                good = rating == "good" if rating else status == "completed"
+                good = (
+                    rating == "good"
+                    if rating
+                    else status == "completed" and work_state not in {"needs_input", "incomplete"}
+                )
                 labels[job] = (route, work, good)
             if outcome != "ok" or tin is None or tout is None or (job, n) in self.seen:
                 continue

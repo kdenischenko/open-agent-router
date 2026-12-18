@@ -131,6 +131,40 @@ of UTF-8 inline result text; the truncation flags say when either was shortened.
 contains `result_path`, `result_size` and `result_head`, with `text` set to null. It has no `verbose`
 mode.
 
+### Agent-reported work state
+
+The full record returned with `verbose=true` includes `work_state`, `work_state_provenance` and
+`work_state_inputs`; the dashboard job page shows the same persisted values after a restart.
+The possible work states are:
+
+- `completed`: the agent says the requested work is done
+- `needs_input`: it needs a decision, credential or other input before it can continue
+- `incomplete`: some requested work remains
+- `unverified`: no valid report was obtained
+
+For `needs_input` and `incomplete`, `work_state_inputs` carries the requested inputs as a short
+list. A schema-constrained adapter report has `work_state_provenance: typed` and takes precedence
+over the footer. The Claude Code adapter requests this channel with `--json-schema` for a direct
+executable and reads its `structured_output` result field. Shim launches and other output use the
+last non-empty answer line as a strict JSON footer:
+
+```text
+AGENT_ROUTER_WORK_STATE={"state":"needs_input","inputs":["provide the API credential"]}
+```
+
+Exactly the keys `state` and `inputs` are required. The state must be one of the four values
+above; `inputs` is a JSON array of at most 16 non-empty strings, each at most 500 characters.
+A valid footer has `work_state_provenance: footer_unverified`, because it is the agent's statement
+rather than independent verification. A missing, misplaced or malformed report, including on a
+write job, produces `work_state: unverified`, an empty input list and null provenance. It does
+not create a job error.
+
+This axis does not change the job `status` or any CLI exit code: a job that asks for input can
+still have status `completed` after harness exit code 0. Compact `job_result`, `wait_job` and
+`wait_many` responses omit work state; request the verbose full record to read it. The optimizer
+does not implicitly label `needs_input` or `incomplete` jobs good, while a manual `good` rating
+continues to override the automatic label.
+
 ## Job modes and tiers
 
 - `mode` is `read` (default; the executor only reads and reports) or `write` (the

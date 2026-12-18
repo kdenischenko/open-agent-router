@@ -301,6 +301,9 @@ JOB_FIELDS = {
     "approval",
     "attempts",
     "text",
+    "work_state",
+    "work_state_inputs",
+    "work_state_provenance",
     "changed_files",
     "violations",
     "error",
@@ -323,6 +326,9 @@ def test_job_runs_to_success_and_has_fields(api, rig) -> None:
     assert set(job) == JOB_FIELDS
     assert job["status"] == "completed"
     assert job["text"] == "exiting"
+    assert job["work_state"] == "unverified"
+    assert job["work_state_inputs"] == []
+    assert job["work_state_provenance"] is None
     assert job["route"] == "fake/main" and job["mode"] == "read"
     assert job["tier"] == "standard" and job["tier_source"] == "default"
     assert job["error"] is None and job["approval"] is None

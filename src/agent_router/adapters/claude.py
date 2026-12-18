@@ -11,6 +11,10 @@ from pathlib import Path
 from typing import Any
 
 from agent_router.adapters.base import (
+    MISSING_WORK_REPORT,
+    WORK_STATE_INPUT_MAX_CHARS,
+    WORK_STATE_INPUTS_MAX,
+    WORK_STATES,
     ModelObservation,
     RunOutcome,
     as_int,
@@ -24,6 +28,27 @@ from agent_router.runner import Invocation, ResolvedExecutable
 
 _PERMISSION = {"read": "plan", "write": "bypassPermissions"}
 _INPUT_TOKENS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+_WORK_STATE_SCHEMA = json.dumps(
+    {
+        "type": "object",
+        "properties": {
+            "state": {"type": "string", "enum": list(WORK_STATES)},
+            "inputs": {
+                "type": "array",
+                "maxItems": WORK_STATE_INPUTS_MAX,
+                "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": WORK_STATE_INPUT_MAX_CHARS,
+                    "pattern": r"\S",
+                },
+            },
+        },
+        "required": ["state", "inputs"],
+        "additionalProperties": False,
+    },
+    separators=(",", ":"),
+)
 
 
 def _result_object(
@@ -77,6 +102,7 @@ class ClaudeAdapter:
         *,
         sandbox_write_roots: tuple[Path, ...] = (),
     ) -> Invocation:
+        schema = [] if exe.is_shim else ["--json-schema", _WORK_STATE_SCHEMA]
         argv = [
             executable(exe),
             "-p",
@@ -85,6 +111,7 @@ class ClaudeAdapter:
             "--verbose",
             "--model",
             model,
+            *schema,
             "--permission-mode",
             _PERMISSION[mode],
             "--setting-sources",
@@ -134,6 +161,7 @@ class ClaudeAdapter:
             else None,
             session_id=session if isinstance(session, str) else None,
             limit_reset_at=_limit_reset(rate_limit),
+            work_report=result.get("structured_output", MISSING_WORK_REPORT),
         )
 
     def observe_model(self, stdout: str, model: str) -> ModelObservation:

@@ -155,6 +155,26 @@ def test_failed_job_shows_danger_flash_and_badge(web, rig) -> None:
     assert status_badge(text, "danger", "failed") is not None
 
 
+def test_job_page_shows_work_state_provenance_and_requested_inputs(web, rig) -> None:
+    job = rig.add_job(
+        "completed",
+        text="waiting",
+        work_state="needs_input",
+        work_state_provenance="footer_unverified",
+        work_state_inputs=("choose the output directory", "provide the API credential"),
+    )
+
+    text = job_page(web, job)
+
+    assert "Work state:" in text
+    assert "needs_input" in text
+    assert "footer_unverified" in text
+    assert "Requested inputs" in text
+    assert "choose the output directory" in text
+    assert "provide the API credential" in text
+    assert status_badge(text, "ok", "completed") is not None
+
+
 # --- completed job: totals, timeline, rating ---------------------------------------------------
 
 

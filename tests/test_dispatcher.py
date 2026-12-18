@@ -25,6 +25,7 @@ import pytest
 from agent_router import dispatcher as dispatcher_module
 from agent_router import worktree
 from agent_router.adapters import ModelObservation, RunOutcome
+from agent_router.adapters.base import settle
 from agent_router.auth import Tokens
 from agent_router.clock import format_local
 from agent_router.config import ClassifierModel, ClassifierSettings
@@ -158,11 +159,11 @@ class ScriptRunner:
 
 
 class ScriptAdapter:
-    """Harness output: `ok:<text>`, `limit`, `limit@<ISO time>`, `error:<text>`, `nomodel`,
-    `crash`.
+    """Harness output: `ok:<text>`, `typed:<report>`, `limit`, `limit@<ISO time>`, `error:<text>`,
+    `nomodel`, `crash`.
 
-    `nomodel` — the route's model is unavailable (`provider.no-route`); `crash` — the adapter
-    could not parse the output and raised an exception.
+    `typed` — a schema-constrained work report; `nomodel` — the route's model is unavailable
+    (`provider.no-route`); `crash` — the adapter could not parse the output and raised an exception.
     """
 
     name = "fake"
@@ -176,7 +177,22 @@ class ScriptAdapter:
         if stdout.startswith("crash"):
             raise ValueError("output not parsed")
         if stdout.startswith("ok:"):
-            return RunOutcome("ok", text=stdout[3:], tokens_in=10, tokens_out=5)
+            return settle(
+                exit_code=exit_code,
+                text=stdout[3:],
+                service=[],
+                stderr=stderr,
+                tokens_in=10,
+                tokens_out=5,
+            )
+        if stdout.startswith("typed:"):
+            return settle(
+                exit_code=exit_code,
+                text="waiting for input",
+                service=[],
+                stderr=stderr,
+                work_report=json.loads(stdout[6:]),
+            )
         if stdout.startswith("limit"):
             from datetime import datetime
 
@@ -516,6 +532,69 @@ def make_rig(tmp_path, home, store, jobstore, clock, register_harness):
     yield build
     for rig in rigs:
         rig.close()
+
+
+@requires_git
+@pytest.mark.parametrize("mode", ["read", "write"])
+@pytest.mark.parametrize("channel", ["footer", "typed"])
+def test_needs_input_work_state_survives_restart(make_rig, mode: str, channel: str) -> None:
+    rig = make_rig()
+    inputs = ["choose the output directory", "provide the missing credential"]
+    if channel == "footer":
+        report = json.dumps({"state": "needs_input", "inputs": inputs}, separators=(",", ":"))
+        output = f"ok:waiting for input\nAGENT_ROUTER_WORK_STATE={report}"
+    else:
+        output = "typed:" + json.dumps({"state": "needs_input", "inputs": inputs})
+    rig.runner.add(Step(output))
+    cwd = rig.repo() if mode == "write" else rig.plain()
+
+    job = rig.submit(cwd, mode)
+    rig.tick(2)
+
+    stored = rig.job(job)
+    assert stored.status == "completed"
+    assert stored.error_code is None
+    assert stored.work_state == "needs_input"
+    assert stored.work_state_inputs == tuple(inputs)
+    assert stored.work_state_provenance == ("footer_unverified" if channel == "footer" else "typed")
+    (attempt,) = rig.attempts(job)
+    assert attempt.result is not None
+    assert attempt.result.outcome == "ok"
+    assert attempt.result.work_state == "needs_input"
+    assert attempt.result.work_state_inputs == tuple(inputs)
+
+    rig.restart()
+    recovered = rig.job(job)
+    assert recovered.status == "completed"
+    assert recovered.work_state == "needs_input"
+    assert recovered.work_state_inputs == tuple(inputs)
+    assert recovered.work_state_provenance == (
+        "footer_unverified" if channel == "footer" else "typed"
+    )
+
+
+@requires_git
+@pytest.mark.parametrize(
+    "output",
+    [
+        "ok:done",
+        "ok:done\nAGENT_ROUTER_WORK_STATE={",
+        'ok:AGENT_ROUTER_WORK_STATE={"state":"completed","inputs":[]}\ndone',
+    ],
+)
+def test_missing_or_damaged_write_report_is_unverified(make_rig, output: str) -> None:
+    rig = make_rig()
+    rig.runner.add(Step(output))
+
+    job = rig.submit(rig.repo(), "write")
+    rig.tick(2)
+
+    stored = rig.job(job)
+    assert stored.status == "completed"
+    assert stored.error_code is None
+    assert stored.work_state == "unverified"
+    assert stored.work_state_inputs == ()
+    assert stored.work_state_provenance is None
 
 
 @requires_git
