@@ -485,8 +485,8 @@ class Dispatcher(RecoveryMixin):
         """Submit a job; returns the job and whether it was created by this call.
 
         A request_id makes the submit idempotent: a repeated request returns the existing job
-        only when its prompt, directory, mode, tier, kind, route, timeout, excluded pools,
-        preferred routes, review target, resume target, result file options and
+        only when its prompt, directory, mode, isolation, tier, kind, route, timeout, excluded
+        pools, preferred routes, review target, resume target, result file options and
         structured-findings option all match.
         """
         existing = self._request_replay(req)

@@ -152,8 +152,8 @@ Open the file whose path was printed by `init`. At minimum, configure the follow
    The HTTP API accepts the same opt-in as `"isolation": "worktree"`; the MCP `submit_job`
    tool takes `isolation="worktree"`. At intake the gateway resolves the current `HEAD`,
    creates branch `agent-router/<job-id>` and a worktree under `<gateway home>/worktrees`,
-   and maps a nested job `cwd` to the same relative directory there. Set an absolute
-   `tasks.worktree_dir` to choose another parent:
+   and maps a nested job `cwd` to the same relative directory there, created empty when it is
+   untracked or ignored. Set an absolute `tasks.worktree_dir` to choose another parent:
 
    ```toml
    [tasks]
@@ -176,15 +176,15 @@ Open the file whose path was printed by `init`. At minimum, configure the follow
 
    Remove a finished job's checkout with `agent-router worktree remove JOB_ID`. This
    discards its uncommitted output and keeps the branch; add `--delete-branch` to delete
-   the branch too. Retention cleanup also discards the worktree and its uncommitted output,
-   but only for terminal jobs old enough to be purged when `storage.retention_days` is set;
-   it keeps the branch. A failed removal retains the job row so a later `worktree remove`
-   or `purge` can retry.
+   the branch too. Repeating the command succeeds when the branch is already gone. Retention
+   cleanup also discards the worktree and its uncommitted output, but only for terminal jobs
+   old enough to be purged when `storage.retention_days` is set; it keeps the branch. A failed
+   removal retains the job row so a later `worktree remove` or `purge` can retry.
 
    An unknown isolation value is rejected with `bad_isolation`, isolation on a read job with
    `isolation_requires_write`, and a directory, branch, path-length or git checkout failure
    with `worktree_unavailable`. As with any write job, a directory outside git is rejected
-   with `not_a_git_repo`.
+   with `not_a_git_repo`, and a missing one with `cwd_not_allowed` before any worktree is made.
 
 2. **Routes.** `init` leaves active only the `[[routes]]` whose harness it found in PATH; the
    others are commented out. Uncomment a route after you install its harness, and set

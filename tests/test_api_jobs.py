@@ -399,6 +399,25 @@ def test_submit_worktree_isolation_returns_worktree_fields(api, rig) -> None:
 
 
 @requires_git
+def test_isolated_write_with_a_missing_directory_is_refused_before_any_worktree(
+    api, rig, home: Path
+) -> None:
+    repo = rig.repo()
+
+    response = api.post(
+        "/api/v1/jobs",
+        json=rig.body(cwd=repo / "missing", mode="write", isolation="worktree"),
+        headers=cl(rig),
+    )
+
+    assert response.status_code == 422, response.text
+    assert response.json()["error"] == {"code": "cwd_not_allowed", "message": "no such directory"}
+    assert git(repo, "branch", "--list", "agent-router/*").strip() == ""
+    assert not (home / "worktrees").exists()
+    assert rig.jobs.list() == []
+
+
+@requires_git
 def test_job_json_has_prompt_hash_and_chars(api, rig) -> None:
     body = rig.body()
     job_id = post(api, rig, **body)
@@ -1751,6 +1770,26 @@ def test_wait_many_file_result_returns_metadata_without_text(api, rig) -> None:
     assert record["result_head"] == "exiting"
     assert record["text"] is None
     assert record["text_truncated"] is False
+
+
+@requires_git
+def test_wait_many_isolated_record_carries_worktree_fields(api, rig) -> None:
+    repo = rig.repo()
+    isolated_id = post(api, rig, cwd=repo, mode="write", isolation="worktree")
+    plain_id = post(api, rig)
+    full = api.get(f"/api/v1/jobs/{isolated_id}", headers=cl(rig)).json()
+    isolation_keys = {"isolation", "worktree_path", "worktree_branch", "base_commit"}
+
+    response = api.post(
+        "/api/v1/jobs/wait", json=wait_many_request([isolated_id, plain_id]), headers=cl(rig)
+    )
+
+    assert response.status_code == 200, response.text
+    isolated, plain = response.json()["jobs"]
+    assert isolation_keys <= isolated.keys()
+    for key in isolation_keys:
+        assert isolated[key] == full[key]
+    assert not isolation_keys & plain.keys()
 
 
 # --- worker loop --------------------------------------------------------------------------
