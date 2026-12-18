@@ -44,6 +44,7 @@ human-readable `reason`. Use the code to decide how to respond.
 | `behind_pace` | Usage is at or below the expected share for the controlling window |
 | `ahead_of_pace` | Usage exceeds the expected share for the controlling window |
 | `usage_unknown` | The pool is eligible and lacks enough usage data to calculate pace |
+| `local_pool` | The route is on a local pool, which has no usage accounting by design |
 | `route_disabled` | The route is disabled |
 | `harness_unavailable` | The configured harness is unavailable |
 | `model_unavailable_cooldown` | The route is cooling down after a model-unavailable report |
@@ -129,8 +130,9 @@ and does not submit another job.
 `text_truncated`, `changed_files`, `changed_files_total`, `changed_files_truncated` and `error`.
 There are at most 50 records. Each record has at most the first 20 changed paths and at most 8 KiB
 of UTF-8 inline result text; the truncation flags say when either was shortened. A file result also
-contains `result_path`, `result_size` and `result_head`, with `text` set to null. It has no `verbose`
-mode.
+contains `result_path`, `result_size` and `result_head`, with `text` set to null. The record of
+an isolated write also includes `isolation`, `worktree_path`, `worktree_branch` and
+`base_commit`. It has no `verbose` mode.
 
 ### Agent-reported work state
 

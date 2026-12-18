@@ -121,8 +121,9 @@ job result and dashboard page show the branch, worktree path and base commit.
 A worktree is a fresh checkout: it has no caller changes, ignored files, `.venv` or other
 virtual environment, or initialized submodule contents. Output stays uncommitted there.
 `agent-router worktree remove JOB_ID` discards that output and removes the worktree but keeps
-the branch; `--delete-branch` also deletes the branch. When retention is enabled, `purge`
-does the same for old terminal jobs and keeps their branches. See
+the branch; `--delete-branch` also deletes the branch. Repeating the command succeeds when the
+branch is already gone. When retention is enabled, `purge` does the same for old terminal
+jobs and keeps their branches. See
 [docs/INSTALL.md](https://github.com/kdenischenko/open-agent-router/blob/main/docs/INSTALL.md#4-configure-configtoml) for configuration, cleanup retries,
 Windows path limits and the `bad_isolation`, `isolation_requires_write` and
 `worktree_unavailable` errors.

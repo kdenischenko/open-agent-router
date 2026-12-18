@@ -167,6 +167,7 @@ yet`)**
   windows automatically.
 - Give it a source (`source = "opencode-go"` with the `windows` mapping), or set
   `mode = "manual"` on the pool, or remove the `[usage]` table when no pool uses a source.
+- A pool with `kind = "local"` never gets this warning: it has no usage source by design.
 
 **`Warning: pool <id>: usage source <source> no longer reports <field>; window <window> falls
 back to the journal; update agent-router or switch the pool to mode = "manual" and calibrate`**

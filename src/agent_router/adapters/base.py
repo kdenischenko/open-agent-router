@@ -76,9 +76,13 @@ _PROVIDER_RATE_LIMIT_SIGNS = re.compile(
     r"rate[ _-]?limit|too many requests|(?<!\d)429(?!\d)",
     re.IGNORECASE,
 )
+# a bare 5xx status must stand on its own, set off by punctuation or the end of a line: a number
+# glued to a port, a stack frame, an identifier or a count (`127.0.0.1:502`, `main.js:502:11`,
+# `req_502abc`, `502 tokens`) is not a status
 _PROVIDER_SERVER_ERROR_SIGNS = re.compile(
     r"\bHTTP[ /]?5\d{2}\b|internal[ _-]?server[ _-]?error|bad[ _-]?gateway|"
-    r"service[ _-]?unavailable|gateway[ _-]?timeout",
+    r"service[ _-]?unavailable|unavailable[ _-]?service|gateway[ _-]?timeout|"
+    r"(?<![\w,.:\-/])5\d{2}(?!\.\d)(?=\s*(?:[^\w\s]|\n|$))",
     re.IGNORECASE,
 )
 _MODEL_UNAVAILABLE_SIGNS = re.compile(r"provider\.no-route|model unavailable", re.IGNORECASE)
@@ -229,6 +233,10 @@ class Adapter(Protocol):
     # and may reject it; the dispatcher calls it with the route's model, for a harness that can
     # run another model than the one asked for
 
+    # optional: `release_session(session_id)` runs when the attempt launched with
+    # `resume_session=session_id` has ended, whether or not its output was parsed; an adapter
+    # that keeps a mark for the session from `build` until `parse` drops it there
+
     # optional: `version_command(exe) -> (argv, env)` prints the harness version where
     # `<exe> --version` would not; `doctor` runs it instead of the default command
 
@@ -368,11 +376,12 @@ def settle(
     Zero exit code with non-empty text is ok unless a typed refusal was reported. A typed refusal
     is an error before limit heuristics, and typed subscription exhaustion (`limit_hint`) is a
     limit before provider-error heuristics. Otherwise a provider server error reported by an
-    adapter (`provider_server_error_hint`), an HTTP 5xx status, or a service message is an error.
-    Without one, subscription-limit signs in service messages (`service`, stderr), or a provider
-    rate limit with a reported reset time, produce a limit; a provider rate limit without those
-    signals is an error. The model response text is not checked for limit signs. Error outcomes
-    carry a refusal only when the adapter supplies a typed class (`refusal_hint`, or a legacy typed
+    adapter (`provider_server_error_hint`), a 5xx status in the text, with or without `HTTP` in
+    front of it, or a service message naming a server error is an error. Without one,
+    subscription-limit signs in service messages (`service`, stderr), or a provider rate limit
+    with a reported reset time, produce a limit; a provider rate limit without those signals is
+    an error. The model response text is not checked for limit signs. Error outcomes carry a
+    refusal only when the adapter supplies a typed class (`refusal_hint`, or a legacy typed
     hint); service-message text alone is never classified.
 
     A valid typed `work_report` takes precedence over the strict footer in the answer text. It is

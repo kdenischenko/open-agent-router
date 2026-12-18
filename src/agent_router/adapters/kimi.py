@@ -43,6 +43,8 @@ class KimiAdapter:
 
     def __init__(self, kimi_home: Path | None = None) -> None:
         self.kimi_home = Path.home() / ".kimi-code" if kimi_home is None else kimi_home
+        # size of every wire journal when a resumed session was launched: the turn's usage is
+        # what the harness appended since then; the mark lives only until that attempt ends
         self._usage_offsets: dict[str, dict[Path, int]] = {}
 
     def build(
@@ -164,6 +166,9 @@ class KimiAdapter:
             except OSError:
                 continue
         return (tokens_in, tokens_out) if found else None
+
+    def release_session(self, session_id: str) -> None:
+        self._usage_offsets.pop(session_id, None)
 
     def observe_model(self, stdout: str, model: str) -> ModelObservation:
         return ModelObservation.argument(model)

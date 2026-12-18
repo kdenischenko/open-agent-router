@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
+from fastapi.testclient import TestClient
 
 from agent_router import registry
+from agent_router.api import create_app
 from agent_router.usage import UsageSourceSpec
-from helpers import full_config_text, write_config
+from helpers import BASE_URL, full_config_text, with_local_pool, write_config
 from test_web_dashboard import authenticated_client
 
 FAKE_SECRET = "settings-test-secret-do-not-render"
@@ -75,6 +79,27 @@ def test_settings_shows_configuration_and_doctor_hints(client, tokens):
         "add a working directory to tasks.allowed_roots",
     ):
         assert expected in text
+
+
+def _pool_card(text: str, pool_id: str) -> str:
+    """The settings card of one pool: the markup from its article up to the next pool's."""
+    cards = text.split('<article class="panel settings-pool">')[1:]
+    return next(card for card in cards if f"<code>{pool_id}</code>" in card)
+
+
+def test_settings_shows_a_local_pool_without_a_unit(home, store, clock, tokens):
+    text = with_local_pool(full_config_text())
+    config = write_config(home, '[usage]\ninterval = "1h"\n\n' + text)
+    app = create_app(config, store, clock, tokens, home=home, background=False)
+    with TestClient(app, base_url=BASE_URL) as client:
+        authenticated_client(client, tokens)
+        page = client.get("/settings").text
+
+    unit = re.compile(r"<dt>Unit</dt>\s*<dd>(.*?)</dd>", re.S)
+    assert unit.search(_pool_card(page, "ollama")).group(1) == "—"
+    assert unit.search(_pool_card(page, "opencode-go")).group(1) == "<code>usd</code>"
+    assert "pool ollama: usage mode is auto" not in page
+    assert "pool opencode-go: usage mode is auto but no source is set" in page
 
 
 def test_settings_never_renders_secret_or_session_values(client, tokens):

@@ -678,12 +678,14 @@ def status() -> None:
     concurrency = snapshot.get("concurrency", {})
     for pool in snapshot["pools"]:
         windows = pool["windows"]
+        # a local pool has no usage accounting, so it has nothing to calibrate
+        local = pool.get("kind") == "local"
         calibrated = any(window.get("source") for window in windows)
         header = f"{pool['id']} — {pool['title']}"
         hints = []
         if pool.get("plan_type"):
             hints.append(f"plan: {pool['plan_type']}")
-        if not calibrated:
+        if not local and not calibrated:
             hints.append("not calibrated")
         if hints:
             header += f" ({'; '.join(hints)})"
@@ -706,13 +708,14 @@ def status() -> None:
         for line in _status_pool_lines(pool):
             typer.echo(line)
         # the pace window drives routing, so the hint stays until it has data
-        paces = [window for window in windows if window.get("role", "pace") == "pace"]
-        target = next(iter(paces or windows), None)
-        if target is not None and not target.get("source"):
-            typer.echo(
-                "  calibrate: agent-router calibrate "
-                f"{_shell_arg(pool['id'])} {_shell_arg(target['id'])} <percent>"
-            )
+        if not local:
+            paces = [window for window in windows if window.get("role", "pace") == "pace"]
+            target = next(iter(paces or windows), None)
+            if target is not None and not target.get("source"):
+                typer.echo(
+                    "  calibrate: agent-router calibrate "
+                    f"{_shell_arg(pool['id'])} {_shell_arg(target['id'])} <percent>"
+                )
     for route, capacity in concurrency.get("routes", {}).items():
         typer.echo(f"{route} running jobs: {capacity['running']}/{capacity['max_parallel']}")
 
