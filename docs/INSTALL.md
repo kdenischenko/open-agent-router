@@ -856,7 +856,9 @@ running, and failed usage reads are retried on their normal schedule. `status` p
 `absent` or `stale`; a stale task is disabled or has a different executable, gateway home, launcher
 or security definition. It exits `0` for `installed` or `absent`, and `1` for `stale` or an
 operation error. `remove` deletes only the task and launcher that match this installation. It is
-safe to repeat and refuses a stale task instead of deleting another installation's task.
+safe to repeat and refuses a stale task instead of deleting another installation's task. A Task
+Scheduler call that has not answered after 30 seconds ends `install`, `status` or `remove` with an
+operation error instead of waiting indefinitely.
 
 Harness authentication is per Windows user: sign in to each harness as the same user that owns the
 task. The task inherits that user's persistent environment at sign-in, not variables set only in the
