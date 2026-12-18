@@ -420,15 +420,19 @@ def migrate_jobs_schema(store: Store) -> None:
     store.migrate(14, ["ALTER TABLE attempts ADD COLUMN containment TEXT"])
     store.migrate(15, ["ALTER TABLE attempts ADD COLUMN patch_unavailable TEXT"])
     store.migrate(16, _SCHEMA_V16)
+    store.migrate(17, ["ALTER TABLE attempts ADD COLUMN session_id TEXT"])
     # a new migration also raises store.LATEST_SCHEMA
 
 
-_ATTEMPT_COLUMNS = (
+_ATTEMPT_COLUMNS_BASE = (
     "job_id, n, route, pool, started_at, finished_at, outcome, duration_s, tokens_in,"
     " tokens_out, cost_usd, head_before, tree_before, log_tail, pid, exe_name, proc_started,"
     " result, spend_source, decision, cost_estimated, patch_unavailable"
 )
-_STORED_ATTEMPT_COLUMNS = _ATTEMPT_COLUMNS + ", containment, observed_model, model_evidence"
+_ATTEMPT_COLUMNS = _ATTEMPT_COLUMNS_BASE
+_STORED_ATTEMPT_COLUMNS = (
+    _ATTEMPT_COLUMNS + ", containment, observed_model, model_evidence, session_id"
+)
 
 _SPEND_COLUMNS = (
     "pool, at, source, route, tokens_in, tokens_out, cost_usd, estimated, prices_version,"
@@ -460,6 +464,8 @@ def _result_data(result: AttemptResult | None) -> str | None:
             "model_unavailable": result.model_unavailable,
             "content_rejected": result.content_rejected,
             "timeout_kind": result.timeout_kind,
+            "resumed": result.resumed,
+            "resume_failed": result.resume_failed,
         },
         ensure_ascii=False,
     )
@@ -507,6 +513,8 @@ def _attempt_result(raw: str | None) -> AttemptResult | None:
             model_unavailable=unavailable,
             content_rejected=rejected,
             timeout_kind=timeout_kind if outcome == "timeout" else None,
+            resumed=data.get("resumed", False) is True,
+            resume_failed=data.get("resume_failed", False) is True,
         )
     except (json.JSONDecodeError, KeyError, TypeError, ValueError, OverflowError):
         return None
@@ -544,6 +552,7 @@ def _job_data(job: Job) -> str:
             "preferred_routes": list(request.preferred_routes),
             "review_of": request.review_of,
             "structured_findings": request.structured_findings,
+            "resume_of": request.resume_of,
             "request_id": request.request_id,
             "result_path": request.result_path,
             "overwrite": request.overwrite,
@@ -561,6 +570,7 @@ def _job_data(job: Job) -> str:
         "tier_source": job.tier_source,
         "repo_root": None if job.repo_root is None else str(job.repo_root),
         "worktree_project": job.worktree_project,
+        "resume_session_id": job.resume_session_id,
         "route": job.route,
         "reason": job.reason,
         "approval_route": job.approval_route,
@@ -613,6 +623,7 @@ def _job(row: Sequence[Any]) -> Job:
             preferred_routes=tuple(request.get("preferred_routes", [])),
             review_of=request.get("review_of"),
             structured_findings=bool(request.get("structured_findings", False)),
+            resume_of=request.get("resume_of"),
             request_id=request.get("request_id"),
             result_path=request.get("result_path"),
             overwrite=request.get("overwrite", False),
@@ -625,6 +636,7 @@ def _job(row: Sequence[Any]) -> Job:
         tier_source=data["tier_source"],
         repo_root=None if data["repo_root"] is None else Path(data["repo_root"]),
         worktree_project=data.get("worktree_project"),
+        resume_session_id=data.get("resume_session_id"),
         route=data["route"],
         reason=data["reason"],
         approval_route=data["approval_route"],
@@ -687,6 +699,7 @@ def _attempt_values(a: Attempt) -> tuple[Any, ...]:
         a.containment,
         a.observed_model,
         a.model_evidence,
+        a.session_id,
     )
 
 
@@ -723,6 +736,7 @@ def _attempt(row: Sequence[Any]) -> Attempt:
         containment=row[22] if len(row) > 22 else None,
         observed_model=row[23] if len(row) > 23 else None,
         model_evidence=row[24] if len(row) > 24 else "unknown",
+        session_id=row[25] if len(row) > 25 else None,
     )
 
 
@@ -1244,7 +1258,7 @@ class SqliteJobStore:
     # --- attempts --------------------------------------------------------------
 
     def add_attempt(self, a: Attempt) -> None:
-        marks = ", ".join("?" * 25)
+        marks = ", ".join("?" * 26)
         with self._store.transaction() as conn:
             conn.execute(
                 f"INSERT INTO attempts ({_STORED_ATTEMPT_COLUMNS}) VALUES ({marks})",
@@ -1253,7 +1267,7 @@ class SqliteJobStore:
 
     def start_attempt(self, job: Job, a: Attempt) -> None:
         """The attempt row and the job row are one transaction."""
-        marks = ", ".join("?" * 25)
+        marks = ", ".join("?" * 26)
         with self._store.transaction() as conn:
             done = conn.execute(
                 "UPDATE jobs SET status = ?, finished_at = ?, data = ? WHERE id = ?",
@@ -1285,7 +1299,7 @@ class SqliteJobStore:
                 " head_before = ?, tree_before = ?, log_tail = ?, pid = ?, exe_name = ?,"
                 " proc_started = ?, result = ?, spend_source = ?, decision = ?,"
                 " cost_estimated = ?, patch_unavailable = ?, containment = ?,"
-                " observed_model = ?, model_evidence = ?"
+                " observed_model = ?, model_evidence = ?, session_id = ?"
                 " WHERE job_id = ? AND n = ?",
                 (*values[2:], a.job_id, a.n),
             )
@@ -1398,7 +1412,8 @@ class SqliteJobStore:
             " (SELECT r.value FROM ratings r WHERE r.job_id = j.id"
             "  ORDER BY r.id DESC LIMIT 1),"
             " CASE WHEN json_extract(j.data, '$.error_code') IN"
-            "   ('executor_error', 'timeout', 'limit', 'no_route', 'gateway_restarted')"
+            "   ('executor_error', 'timeout', 'limit', 'no_route', 'gateway_restarted',"
+            " 'resume_unavailable')"
             "  OR EXISTS (SELECT 1 FROM attempts a WHERE a.job_id = j.id"
             "   AND a.outcome IN ('error', 'timeout', 'limit', 'gateway_restarted'))"
             "  THEN 1 ELSE 0 END"

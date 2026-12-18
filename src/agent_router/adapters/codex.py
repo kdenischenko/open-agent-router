@@ -22,6 +22,9 @@ _SANDBOX = {"read": "read-only", "write": "workspace-write"}
 class CodexAdapter:
     name = "codex"
     reports_progress = True
+    supports_resume = True
+    supports_model_report = False
+    supports_work_state = True
     # Codex is silent while the model reasons, so CPU time and changed files count as activity too
     quiet_while_working = True
 
@@ -34,6 +37,7 @@ class CodexAdapter:
         prompt_file: Path,
         *,
         sandbox_write_roots: tuple[Path, ...] = (),
+        resume_session: str | None = None,
     ) -> Invocation:
         argv = [
             executable(exe),
@@ -55,6 +59,8 @@ class CodexAdapter:
         ]
         for root in sandbox_write_roots:
             argv.extend(("--add-dir", str(root)))
+        if resume_session is not None:
+            argv += ["resume", resume_session]
         argv.append("-")
         return Invocation(tuple(argv), stdin_text=text)
 

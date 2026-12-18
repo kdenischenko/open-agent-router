@@ -48,6 +48,9 @@ def _error_details(event: dict[str, Any]) -> tuple[str, bool]:
 class ClineAdapter:
     name = "cline"
     reports_progress = True
+    supports_resume = False
+    supports_model_report = False
+    supports_work_state = False
 
     def build(
         self,
@@ -58,7 +61,10 @@ class ClineAdapter:
         prompt_file: Path,
         *,
         sandbox_write_roots: tuple[Path, ...] = (),
+        resume_session: str | None = None,
     ) -> Invocation:
+        if resume_session is not None:
+            raise ValueError("cline has no confirmed one-shot resume option")
         provider, separator, name = model.partition("/")
         if not separator or not provider or not name:
             raise ValueError("cline model must be <provider>/<model>")

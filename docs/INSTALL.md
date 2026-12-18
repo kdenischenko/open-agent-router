@@ -982,8 +982,15 @@ starts at once. Without `--no-wait`, `run` waits up to 100 seconds and prints
 when the job awaits approval; for longer jobs, use `agent-router wait <id> --timeout 1500`.
 Without a decision the approval expires after `tasks.approval_timeout_s` (default 600 s): the
 job ends as `declined` with error `approval_expired` and does not move to another route.
-A writing job uses `--mode write`; check its changes yourself with `git diff`. Rate the result
-with `agent-router rate <id> good|bad|partial`. Ratings are used by `classifier report` and
+A writing job uses `--mode write`; check its changes yourself with `git diff`. To continue the
+harness session of a completed job, use `agent-router run --resume-of <job-id> "Follow up"` with
+the same `--cwd` and `--caller`. The follow-up inherits the original route; `--route` may only
+repeat it. Codex and Kimi Code support this native one-shot resume; Claude Code, Cline, OpenCode
+and ZCode do not. An invalid lineage is rejected with `bad_resume_of`. An unsupported harness ends
+with `resume_unavailable` before launch; a session the harness cannot resume ends with the same
+error after its attempt. Neither case tries another route or starts a fresh session. Rate the
+result with `agent-router rate <id> good|bad|partial`.
+Ratings are used by `classifier report` and
 `agent-router export`. The dashboard job page refreshes itself, shows the error, and lets
 you rate a finished job. Attempt, token, cost and duration totals, a per-attempt timeline,
 and expandable prompt, result and output blocks keep the details together; copy buttons

@@ -125,6 +125,7 @@ class _Active:
     route: Route
     cancel: threading.Event
     repo: str | None  # writer lock key; None for a read-mode job
+    resume_session: str | None = None
     future: concurrent.futures.Future[AttemptResult] | None = None
 
 
@@ -436,6 +437,40 @@ class Dispatcher(RecoveryMixin):
 
     # --- calls from request threads --------------------------------------------------
 
+    def _resolve_resume(self, req: JobRequest) -> tuple[JobRequest, str | None]:
+        """Pin a follow-up to its original route and take the final successful session."""
+        if req.resume_of is None:
+            return req, None
+        original = self.jobs.get(req.resume_of)
+        if original is None:
+            raise RequestRejected("bad_resume_of", f"unknown job: {req.resume_of}")
+        if original.status != "completed" or original.route is None:
+            raise RequestRejected("bad_resume_of", f"job has no completed session: {req.resume_of}")
+        source = next(
+            (
+                attempt
+                for attempt in reversed(self.jobs.attempts(original.id))
+                if attempt.route == original.route and attempt.outcome == "ok"
+            ),
+            None,
+        )
+        if source is None or not source.session_id:
+            raise RequestRejected(
+                "bad_resume_of", f"job has no stored session on its final route: {original.id}"
+            )
+        if req.caller != original.request.caller:
+            raise RequestRejected("bad_resume_of", "resume_of requires the same caller")
+        if directory_key(req.cwd) != directory_key(original.request.cwd):
+            raise RequestRejected("bad_resume_of", "resume_of requires the same working directory")
+        if req.route is not None and req.route != original.route:
+            raise RequestRejected(
+                "bad_resume_of", f"resume_of requires the original route: {original.route}"
+            )
+        route = next((item for item in self.config.routes if item.id == original.route), None)
+        if route is None:
+            raise RequestRejected("bad_route", f"unknown route: {original.route}")
+        return replace(req, route=original.route), source.session_id
+
     def submit(self, req: JobRequest) -> Job:
         return self.submit_tracked(req)[0]
 
@@ -444,13 +479,14 @@ class Dispatcher(RecoveryMixin):
 
         A request_id makes the submit idempotent: a repeated request returns the existing job
         only when its prompt, directory, mode, tier, kind, route, timeout, excluded pools,
-        preferred routes, review target, result file options and structured-findings option all
-        match.
+        preferred routes, review target, resume target, result file options and
+        structured-findings option all match.
         """
         existing = self._request_replay(req)
         if existing is not None:
             # fast path: the insert below would fail on the same UNIQUE index anyway
             return self._replayed(existing, req), False
+        req, resume_session_id = self._resolve_resume(req)
         # filesystem and git checks run outside the lock
         checked = validate_request_directory(req, self.config)
         try:
@@ -489,6 +525,7 @@ class Dispatcher(RecoveryMixin):
             tier_pending=pending,
             inferred_model_group=inferred_model_group,
             inferred_pool=inferred_pool,
+            resume_session_id=resume_session_id,
         )
         with self._lock:
             if self.jobs.count_waiting() >= self.config.tasks.max_queued:
@@ -555,12 +592,20 @@ class Dispatcher(RecoveryMixin):
             and directory_key(stored.cwd) == directory_key(req.cwd)
             and stored.tier == req.tier
             and stored.kind == req.kind
-            and stored.route == req.route
+            and (
+                stored.route == req.route
+                or (
+                    stored.resume_of is not None
+                    and stored.resume_of == req.resume_of
+                    and req.route is None
+                )
+            )
             and stored.timeout_s == req.timeout_s
             and frozenset(stored.excluded_pools) == frozenset(req.excluded_pools)
             and tuple(stored.preferred_routes) == tuple(req.preferred_routes)
             and stored.review_of == req.review_of
             and stored.structured_findings == req.structured_findings
+            and stored.resume_of == req.resume_of
             and stored.task_profile == req.task_profile
             and stored.result_path == req.result_path
             and stored.overwrite == req.overwrite
@@ -814,6 +859,11 @@ class Dispatcher(RecoveryMixin):
             job.tier_source = source
             job.tier_pending = False
             self.jobs.update(job)
+        if job.resume_session_id is not None and any(
+            active.route.id == job.request.route and active.resume_session == job.resume_session_id
+            for active in self._active_snapshot()
+        ):
+            return  # native sessions persist conversation state even for read-mode jobs
         write = job.request.mode == "write"
         if write and _writer_key(job.repo_root) in self._writers:
             return  # repository held by another writer: the job waits without holding up others
@@ -846,6 +896,16 @@ class Dispatcher(RecoveryMixin):
             self._no_route(job, decision)
             return
         route = choice.route
+        spec = self.harnesses.get(route.backend or "")
+        if job.request.resume_of is not None and (
+            spec is None or not getattr(spec.adapter, "supports_resume", False)
+        ):
+            self._fail(
+                job,
+                "resume_unavailable",
+                f"harness on route {route.id} does not support one-shot resume",
+            )
+            return
         if not (route.confirm and job.approved_route == route.id):
             # an approved route was already recorded when it went to approval
             self._record_optimizer(job, len(attempts) + 1, route.id, decision)
@@ -1026,7 +1086,7 @@ class Dispatcher(RecoveryMixin):
             decision=decision_snapshot(job, decision, now),
         )
         self._move(job, "running", attempt=attempt)
-        active = _Active(job.id, n, route, threading.Event(), repo)
+        active = _Active(job.id, n, route, threading.Event(), repo, job.resume_session_id)
         live = AttemptLive(
             job.id,
             n,
@@ -1257,17 +1317,50 @@ class Dispatcher(RecoveryMixin):
         """Build the command, run the runner, read the logs, and parse the output."""
         adapter = self.harnesses[route.backend or ""].adapter
         mode = job.request.mode
-        if route.sandbox_write_roots and mode == "write":
-            # A linked worktree's git directory sits outside the workspace and pytest uses
-            # the system temp. A sandboxed write job needs both paths to stage and test.
-            roots = (Path(tempfile.gettempdir()),)
-            with contextlib.suppress(worktree.WorktreeError):
-                roots = (worktree.git_dir(cwd), *roots)
-            invocation = adapter.build(
-                text, mode, route.model or "", exe, prompt_file, sandbox_write_roots=roots
+        if job.request.resume_of is not None and job.resume_session_id is None:
+            return (
+                AttemptResult(
+                    "error",
+                    error="stored resume session is unavailable",
+                    resume_failed=True,
+                ),
+                0.0,
+                "",
+                (None, None, None),
             )
-        else:
-            invocation = adapter.build(text, mode, route.model or "", exe, prompt_file)
+        resume = {} if job.resume_session_id is None else {"resume_session": job.resume_session_id}
+        try:
+            if route.sandbox_write_roots and mode == "write":
+                # A linked worktree's git directory sits outside the workspace and pytest uses
+                # the system temp. A sandboxed write job needs both paths to stage and test.
+                roots = (Path(tempfile.gettempdir()),)
+                with contextlib.suppress(worktree.WorktreeError):
+                    roots = (worktree.git_dir(cwd), *roots)
+                invocation = adapter.build(
+                    text,
+                    mode,
+                    route.model or "",
+                    exe,
+                    prompt_file,
+                    sandbox_write_roots=roots,
+                    **resume,
+                )
+            else:
+                invocation = adapter.build(
+                    text, mode, route.model or "", exe, prompt_file, **resume
+                )
+        except Exception as exc:
+            error = _safe_error(f"attempt failed: {type(exc).__name__}: {exc}", cwd)
+            return (
+                AttemptResult(
+                    "error",
+                    error=error,
+                    resume_failed=job.request.resume_of is not None,
+                ),
+                0.0,
+                "",
+                (None, None, None),
+            )
         credential = self.credentials.issue(job.id)
         invocation = replace(
             invocation,
@@ -1301,7 +1394,10 @@ class Dispatcher(RecoveryMixin):
             exit_grace_s=self.config.tasks.exit_grace_s,
             on_spawn=on_spawn,
             idle_timeout_s=self._idle_timeout_s(route),
-            quiet_while_working=getattr(adapter, "quiet_while_working", False),
+            quiet_while_working=(
+                getattr(adapter, "supports_work_state", False)
+                and getattr(adapter, "quiet_while_working", False)
+            ),
             on_liveness=self._watch_liveness(job.id, attempt.n),
         )
         stdout = _read(done.stdout_path)
@@ -1338,6 +1434,7 @@ class Dispatcher(RecoveryMixin):
             except Exception:  # truncated or unreadable output: usage stays unknown
                 pass
             else:
+                attempt.session_id = parsed.session_id
                 tokens = (parsed.tokens_in, parsed.tokens_out, parsed.cost_usd)
                 result = replace(
                     result,
@@ -1347,22 +1444,41 @@ class Dispatcher(RecoveryMixin):
         else:
             parsed = adapter.parse(stdout, stderr, done.exit_code)
             check_model = getattr(adapter, "check_model", None)
-            if check_model is not None:
+            if getattr(adapter, "supports_model_report", False) and check_model is not None:
                 parsed = check_model(parsed, route.model or "", stdout)
+            attempt.session_id = parsed.session_id
             tokens = (parsed.tokens_in, parsed.tokens_out, parsed.cost_usd)
             outcome = parsed.status
             error = _safe_error(parsed.error, cwd) if parsed.error is not None else None
             if done.survived and outcome == "ok":
                 outcome = "error"
                 error = "harness process did not exit after stop"
+            resume_failed = (
+                job.request.resume_of is not None
+                and outcome == "error"
+                and not parsed.content_rejected
+            )
+            resumed = (
+                job.resume_session_id is not None
+                and outcome == "ok"
+                and parsed.session_id == job.resume_session_id
+            )
+            text = parsed.text
+            if job.request.resume_of is not None and outcome == "ok" and not resumed:
+                outcome = "error"
+                error = "harness did not confirm the resumed session"
+                text = ""
+                resume_failed = True
             result = AttemptResult(
                 outcome,
-                text=parsed.text,
+                text=text,
                 error=error,
                 limit_reset_at=parsed.limit_reset_at,
                 survived=done.survived,
                 model_unavailable=parsed.model_unavailable,
                 content_rejected=parsed.content_rejected,
+                resumed=resumed,
+                resume_failed=resume_failed,
             )
         return result, done.duration_s, tail, tokens
 
@@ -1525,6 +1641,13 @@ class Dispatcher(RecoveryMixin):
             self._move(job, "completed")
         elif shutdown:
             self._emergency(job, "gateway_restarted", "gateway stopped during an attempt", changed)
+        elif result.resume_failed:
+            self._emergency(
+                job,
+                "resume_unavailable",
+                result.error or "harness session could not be resumed",
+                changed,
+            )
         elif result.outcome == "limit":
             message = result.error or LIMIT_REASON
             if result.survived or (write and changed):

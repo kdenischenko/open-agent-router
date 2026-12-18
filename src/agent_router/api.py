@@ -472,6 +472,7 @@ class JobBody(BaseModel):
     prefer_routes: list[Annotated[StrictStr, Field(min_length=1)]] | None = None
     review_of: Annotated[StrictStr, Field(min_length=1)] | None = None
     structured_findings: StrictBool = False
+    resume_of: Annotated[StrictStr, Field(min_length=1)] | None = None
     request_id: StrictStr | None = None  # format checked later: bad_request_id, not bad_request
     task_profile: dict[str, Any] | None = None
     result_path: StrictStr | None = None
@@ -550,6 +551,7 @@ def submit_job_created(gateway: Gateway, body: JobBody) -> tuple[Job, bool]:
         preferred_routes=tuple(body.prefer_routes or []),
         review_of=body.review_of,
         structured_findings=body.structured_findings,
+        resume_of=body.resume_of,
         request_id=body.request_id,
         task_profile=task_profile,
         result_path=body.result_path,
@@ -588,6 +590,10 @@ def job_json(
         "prompt_chars": job.prompt_chars,
         "kind": job.request.kind,
         "caller": job.request.caller,
+        "resume_of": job.request.resume_of,
+        "resumed": any(
+            attempt.result is not None and attempt.result.resumed for attempt in attempts
+        ),
         "route": job.route,
         "reason": job.reason,
         "approval": None
@@ -611,6 +617,8 @@ def job_json(
                 else None,
                 "observed_model": a.observed_model,
                 "model_evidence": a.model_evidence,
+                "session_id": a.session_id,
+                "resumed": a.result is not None and a.result.resumed,
             }
             for a in attempts
         ],
