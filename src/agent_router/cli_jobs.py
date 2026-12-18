@@ -174,6 +174,11 @@ def run(
     kind: str | None = typer.Option(
         None, "--kind", help="Job kind: code, review, research or other"
     ),
+    structured_findings: bool = typer.Option(
+        False,
+        "--structured-findings",
+        help="For --kind review, request and return typed findings with evidence counts",
+    ),
     caller: str | None = typer.Option(
         None, "--caller", help="Name of the calling agent, e.g. claude-code"
     ),
@@ -264,6 +269,8 @@ def run(
         body["overwrite"] = True
     if review_of is not None:
         body["kind"] = "review"
+    if structured_findings:
+        body["structured_findings"] = True
     if work is not None or skill or scope is not None:
         if work is None:
             typer.echo("--work is required when --skill or --scope is set", err=True)
