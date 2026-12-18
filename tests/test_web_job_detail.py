@@ -171,6 +171,66 @@ def test_failed_job_shows_danger_flash_and_badge(web, rig) -> None:
     assert status_badge(text, "danger", "failed") is not None
 
 
+def test_job_page_shows_work_state_provenance_and_requested_inputs(web, rig) -> None:
+    job = rig.add_job(
+        "completed",
+        text="waiting",
+        work_state="needs_input",
+        work_state_provenance="footer_unverified",
+        work_state_inputs=("choose the output directory", "provide the API credential"),
+    )
+
+    text = job_page(web, job)
+
+    assert "Work state:" in text
+    assert "needs_input" in text
+    assert "footer_unverified" in text
+    assert "Requested inputs" in text
+    assert "choose the output directory" in text
+    assert "provide the API credential" in text
+    assert status_badge(text, "ok", "completed") is not None
+
+
+def test_job_page_shows_no_work_state_for_a_job_that_did_not_complete(web, rig) -> None:
+    job = rig.add_job("failed", error_code="executor_error", text="waiting")
+
+    page = job_page(web, job)
+
+    assert "Work state:" not in page
+    assert 'id="requested-inputs"' not in page
+
+
+def test_job_page_escapes_markup_in_requested_inputs(web, rig) -> None:
+    # the inputs are model-written strings: markup in them is shown as text and never becomes
+    # page markup, in the list and wherever else a template prints them
+    job = rig.add_job(
+        "completed",
+        text="waiting",
+        work_state="needs_input",
+        work_state_provenance="footer_unverified",
+        work_state_inputs=(
+            '<script>alert("x")</script>',
+            '" onmouseover="alert(1)',
+            "<img src=x onerror=alert(1)>",
+        ),
+    )
+
+    page = job_page(web, job)
+
+    (section,) = re.findall(
+        r'<section\b[^>]*id="requested-inputs"[^>]*>(.*?)</section>', page, re.S
+    )
+    assert section.strip().endswith(
+        "<ul>"
+        "<li>&lt;script&gt;alert(&#34;x&#34;)&lt;/script&gt;</li>"
+        "<li>&#34; onmouseover=&#34;alert(1)</li>"
+        "<li>&lt;img src=x onerror=alert(1)&gt;</li>"
+        "</ul>"
+    )
+    assert 'onmouseover="' not in page
+    assert "<script>alert" not in page and "<img src=x" not in page
+
+
 # --- completed job: totals, timeline, rating ---------------------------------------------------
 
 

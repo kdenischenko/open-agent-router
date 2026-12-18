@@ -261,6 +261,44 @@ def test_parse_write_ok() -> None:
     )
 
 
+def test_parse_write_ok_reads_the_work_state_footer() -> None:
+    report = 'AGENT_ROUTER_WORK_STATE={"state":"incomplete","inputs":["the missing fixture"]}'
+    answer = "`x.txt` is created; the check against the fixture is still open.\n" + report
+    events = [json.loads(line) for line in sample("zcode_write_ok.jsonl").splitlines()]
+    for event in events:
+        if event["type"] == "turn.completed":
+            event["payload"]["response"] = answer
+        elif event["type"] == "result":
+            event["response"] = answer
+
+    outcome = adapter().parse("\n".join(json.dumps(event) for event in events), DIAGNOSTIC, 0)
+
+    assert outcome.status == "ok"
+    assert outcome.text == answer
+    assert outcome.work_state == "incomplete"
+    assert outcome.work_state_inputs == ("the missing fixture",)
+    assert outcome.work_state_provenance == "footer_unverified"
+
+
+def test_parse_read_plan_reads_the_work_state_footer() -> None:
+    # plan mode ends with the plan handed over through a tool call: the plan is the answer
+    report = 'AGENT_ROUTER_WORK_STATE={"state":"needs_input","inputs":["a decision on the layout"]}'
+    plan = HANDOVER_PLAN + "\n" + report
+    events = [json.loads(line) for line in sample("zcode_read_plan_denied.jsonl").splitlines()]
+    for event in events:
+        payload = event.get("payload")
+        if event["type"] == "model.streaming" and payload.get("toolName") == "ExitPlanMode":
+            payload["input"]["plan"] = plan
+
+    outcome = adapter().parse("\n".join(json.dumps(event) for event in events), DIAGNOSTIC, 0)
+
+    assert outcome.status == "ok"
+    assert outcome.text == plan
+    assert outcome.work_state == "needs_input"
+    assert outcome.work_state_inputs == ("a decision on the layout",)
+    assert outcome.work_state_provenance == "footer_unverified"
+
+
 def test_parse_read_mode_takes_the_plan_of_a_denied_handover() -> None:
     # plan mode ends with the plan handed over through a tool that headless runs deny
     outcome = adapter().parse(sample("zcode_read_plan_denied.jsonl"), DIAGNOSTIC, 0)

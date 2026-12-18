@@ -51,6 +51,7 @@ def test_quality_floor_exploration_and_missing_cost():
                 4,
                 6,
                 1,
+                "completed",
             )
             for i, (rid, rating) in enumerate([("a", "good"), ("a", "good"), ("b", "bad")])
         ]
@@ -81,7 +82,23 @@ def test_history_ignores_technical_and_uses_medians():
     r = NS(id="r", pool="p", quality=1)
     history = History([r])
     rows = [
-        (str(i), "completed", "r", "cheap", "read", None, "fix", None, "r", "p", "ok", n, n * 2, 1)
+        (
+            str(i),
+            "completed",
+            "r",
+            "cheap",
+            "read",
+            None,
+            "fix",
+            None,
+            "r",
+            "p",
+            "ok",
+            n,
+            n * 2,
+            1,
+            "completed",
+        )
         for i, n in enumerate([1, 100, 5])
     ]
     history.update(
@@ -102,6 +119,7 @@ def test_history_ignores_technical_and_uses_medians():
                 100,
                 100,
                 1,
+                "unverified",
             )
         ]
     )
@@ -109,3 +127,37 @@ def test_history_ignores_technical_and_uses_medians():
     assert history.count["route", "r"] == 3
     assert history.expected_tokens(r, "strong", "write", 3) == (5, 10)
     assert history.probability(r, "fix") == 1
+
+
+def test_history_needs_input_and_incomplete_are_not_implicitly_good() -> None:
+    route = NS(id="r", pool="p", quality=1)
+    history = History([route])
+    rows = [
+        (
+            job_id,
+            "completed",
+            "r",
+            "cheap",
+            "read",
+            None,
+            "fix",
+            rating,
+            "r",
+            "p",
+            "ok",
+            1,
+            2,
+            1,
+            work_state,
+        )
+        for job_id, work_state, rating in [
+            ("needs", "needs_input", None),
+            ("incomplete", "incomplete", None),
+            ("rated", "needs_input", "good"),
+        ]
+    ]
+
+    history.update(rows)
+
+    assert history.count["route", "r"] == 3
+    assert history.good["route", "r"] == 1

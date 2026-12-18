@@ -14,6 +14,9 @@
     <li>Base commit: {{ job.base_commit }}</li>
     {% endif %}
     <li>Reason: {{ job.reason or '—' }}</li>
+    {% if job.work_state %}
+    <li>Work state: <code>{{ job.work_state }}</code>{% if job.work_state_provenance %} ({{ job.work_state_provenance }}){% endif %}</li>
+    {% endif %}
     {% if job.same_model %}
     <li>Review model: same as the reviewed job</li>
     {% endif %}
@@ -33,6 +36,12 @@
   <a href="/jobs/{{ job.id }}/cancel" data-confirm-action="cancel" aria-label="Cancel {{ job.id }}">Cancel</a>
   {% endif %}
 </header>
+{% if job.work_state_inputs %}
+<section class="panel" id="requested-inputs">
+  <h2>Requested inputs</h2>
+  <ul>{% for item in job.work_state_inputs %}<li>{{ item }}</li>{% endfor %}</ul>
+</section>
+{% endif %}
 {% if terminal %}
 <section class="panel job-rating">
   <h2>Rating</h2>

@@ -146,6 +146,34 @@ executable is missing. A write attempt that changed files and then failed ends a
 automatic retry); a clean failure that is not moved to another route (a timeout, a pinned
 route, no route left) ends as `failed`.
 
+Work state: an `ok` outcome says that the harness exited 0 with text, not that the work is
+done, so next to it a run outcome and an attempt result carry the agent's own `work_state` —
+`completed`, `needs_input`, `incomplete` or `unverified` — with `work_state_inputs` (what a
+`needs_input` or `incomplete` report asks for) and `work_state_provenance`. The report channel
+of every harness is a strict footer that the preamble asks for as the last non-empty line of
+the final answer:
+
+```
+AGENT_ROUTER_WORK_STATE={"state":"needs_input","inputs":["a decision on the output path"]}
+```
+
+It has exactly the keys `state` and `inputs`; `inputs` is a JSON array of at most 16 non-empty
+strings of at most 500 characters each. For every adapter the text that reaches `settle` is
+the model's final answer, so the footer can be its last line: Claude's `result` event, Kimi's
+last assistant message, Codex's last agent message, OpenCode's text parts of the messages that
+ended a turn, Cline's `run_result` and ZCode's `result` event or handed-over plan. A valid
+footer has provenance `footer_unverified`: it is the agent's statement, not independent proof.
+An adapter may instead pass a typed `work_report` to `settle`, provenance `typed`, which takes
+precedence over the footer; no built-in adapter does, because none has a typed channel that can
+be verified live. A missing, misplaced or malformed report — on a write job too — stores
+`unverified` with no provenance and is not an error. The report never changes the attempt
+outcome, the job `status` or the CLI exit codes, so a job can be `completed` while asking for
+input. The dispatcher records the three fields on the job only when it completes: a job that
+ends `partial`, `failed` or `cancelled` has no work state. A structured review is asked for its
+findings fence instead of the footer, because the fence is parsed only as the last block of the
+answer, so it reports `unverified`. The fields are persisted in the job record, survive a
+restart, appear in the job JSON and the verbose MCP result, and are shown on the job page.
+
 The run outcome and attempt result carry an optional typed `refusal`: `content_refused`,
 `model_unavailable`, or none. An adapter sets it only from a provider's typed code, never from
 free text. OpenCode recognizes `provider.no-route` and `provider.invalid-request` with the typed
@@ -634,7 +662,8 @@ leaves the route without a cost estimate.
 
 Input and output medians come from successful attempts with both token counts. The first
 group with enough samples wins, in order of route/tier/mode, route, pool and global history.
-Success uses the latest explicit rating (good = 1), otherwise completion counts as good and partial or failed jobs count as bad.
+Success uses the latest explicit rating (good = 1), otherwise completion counts as good unless
+the agent reported `needs_input` or `incomplete`, and partial or failed jobs count as bad.
 A job with any technical failure (executor error, timeout, limit, no route, gateway restart)
 is left out of the quality estimate, even if a later attempt succeeded. The initial global
 prior is 0.85. Quality and route rates
@@ -803,9 +832,10 @@ parsed is an executor fault as on any other job: the job ends with `executor_err
 
 Every adapter prepends a preamble to the prompt: work only in the given directory, no
 `git commit` / `git push` / history rewriting, no long-running background processes, end with a
-concise report; read mode adds "do not create, modify, or delete any files". Each adapter module
-exposes `HARNESS = HarnessSpec(...)` and registers via the `agent_router.harnesses` entry-point
-group; counters use `agent_router.counters`.
+concise report and the work-state footer line (see Job lifecycle); read mode adds "do not
+create, modify, or delete any files", and a structured review is asked for its findings fence
+instead of the footer. Each adapter module exposes `HARNESS = HarnessSpec(...)` and registers
+via the `agent_router.harnesses` entry-point group; counters use `agent_router.counters`.
 
 ## Storage and API
 
@@ -1116,7 +1146,7 @@ gateway wait after admission.
 | `web.py` | Dashboard pages and fragments |
 | `winjob.py` | Windows job objects: every process an attempt starts stops with the attempt |
 | `worktree.py` | Git snapshots, changed-file detection, path sanitizing, isolated worktree creation and removal |
-| `adapters/base.py` | Adapter protocol, preamble, outcome settling, limit hints |
+| `adapters/base.py` | Adapter protocol, preamble, work-state footer parsing, outcome settling, limit hints |
 | `adapters/{kimi,claude,opencode,codex,cline,zcode}.py` | Per-harness argv and output parsing |
 | `collectors/claude_statusline.py` | Status-line JSON to observations |
 | `collectors/claude_code_usage.py` | `claude-code` usage source: `/usage` of the Claude Code CLI |

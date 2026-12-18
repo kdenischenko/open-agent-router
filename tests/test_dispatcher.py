@@ -25,6 +25,7 @@ import pytest
 from agent_router import dispatcher as dispatcher_module
 from agent_router import worktree
 from agent_router.adapters import ModelObservation, RunOutcome
+from agent_router.adapters.base import settle
 from agent_router.adapters.claude import ClaudeAdapter
 from agent_router.auth import Tokens
 from agent_router.clock import format_local
@@ -159,11 +160,12 @@ class ScriptRunner:
 
 
 class ScriptAdapter:
-    """Harness output: `ok:<text>`, `limit`, `limit@<ISO time>`, `error:<text>`, `nomodel`,
-    `crash`.
+    """Harness output: `ok:<text>`, `typed:<report>`, `limit`, `limit@<ISO time>`, `error:<text>`,
+    `nomodel`, `crash`.
 
-    `nomodel` — the route's model is unavailable (`provider.no-route`); `crash` — the adapter
-    could not parse the output and raised an exception.
+    `typed` — a typed work report passed through `settle`; `nomodel` — the route's model is
+    unavailable (`provider.no-route`); `crash` — the adapter could not parse the output and raised
+    an exception.
     """
 
     name = "fake"
@@ -177,7 +179,22 @@ class ScriptAdapter:
         if stdout.startswith("crash"):
             raise ValueError("output not parsed")
         if stdout.startswith("ok:"):
-            return RunOutcome("ok", text=stdout[3:], tokens_in=10, tokens_out=5)
+            return settle(
+                exit_code=exit_code,
+                text=stdout[3:],
+                service=[],
+                stderr=stderr,
+                tokens_in=10,
+                tokens_out=5,
+            )
+        if stdout.startswith("typed:"):
+            return settle(
+                exit_code=exit_code,
+                text="waiting for input",
+                service=[],
+                stderr=stderr,
+                work_report=json.loads(stdout[6:]),
+            )
         if stdout.startswith("limit"):
             from datetime import datetime
 
@@ -533,6 +550,124 @@ def make_rig(tmp_path, home, store, jobstore, clock, register_harness):
     yield build
     for rig in rigs:
         rig.close()
+
+
+@requires_git
+@pytest.mark.parametrize("mode", ["read", "write"])
+@pytest.mark.parametrize("channel", ["footer", "typed"])
+def test_needs_input_work_state_survives_restart(make_rig, mode: str, channel: str) -> None:
+    rig = make_rig()
+    inputs = ["choose the output directory", "provide the missing credential"]
+    if channel == "footer":
+        report = json.dumps({"state": "needs_input", "inputs": inputs}, separators=(",", ":"))
+        output = f"ok:waiting for input\nAGENT_ROUTER_WORK_STATE={report}"
+    else:
+        output = "typed:" + json.dumps({"state": "needs_input", "inputs": inputs})
+    rig.runner.add(Step(output))
+    cwd = rig.repo() if mode == "write" else rig.plain()
+
+    job = rig.submit(cwd, mode)
+    rig.tick(2)
+
+    stored = rig.job(job)
+    assert stored.status == "completed"
+    assert stored.error_code is None
+    assert stored.work_state == "needs_input"
+    assert stored.work_state_inputs == tuple(inputs)
+    assert stored.work_state_provenance == ("footer_unverified" if channel == "footer" else "typed")
+    (attempt,) = rig.attempts(job)
+    assert attempt.result is not None
+    assert attempt.result.outcome == "ok"
+    assert attempt.result.work_state == "needs_input"
+    assert attempt.result.work_state_inputs == tuple(inputs)
+
+    rig.restart()
+    recovered = rig.job(job)
+    assert recovered.status == "completed"
+    assert recovered.work_state == "needs_input"
+    assert recovered.work_state_inputs == tuple(inputs)
+    assert recovered.work_state_provenance == (
+        "footer_unverified" if channel == "footer" else "typed"
+    )
+
+
+@requires_git
+@pytest.mark.parametrize(
+    "output",
+    [
+        "ok:done",
+        "ok:done\nAGENT_ROUTER_WORK_STATE={",
+        'ok:AGENT_ROUTER_WORK_STATE={"state":"completed","inputs":[]}\ndone',
+    ],
+)
+def test_missing_or_damaged_write_report_is_unverified(make_rig, output: str) -> None:
+    rig = make_rig()
+    rig.runner.add(Step(output))
+
+    job = rig.submit(rig.repo(), "write")
+    rig.tick(2)
+
+    stored = rig.job(job)
+    assert stored.status == "completed"
+    assert stored.error_code is None
+    assert stored.work_state == "unverified"
+    assert stored.work_state_inputs == ()
+    assert stored.work_state_provenance is None
+
+
+@requires_git
+@pytest.mark.parametrize(
+    ("case", "mode", "status"),
+    [("write-changed", "write", "partial"), ("read", "read", "failed")],
+)
+def test_job_that_does_not_complete_has_no_work_state(make_rig, case, mode, status) -> None:
+    # a report describes a finished answer: the failed attempt keeps the one its text parsed,
+    # but a job carries a work state only when it completed
+    rig = make_rig()
+    report = 'AGENT_ROUTER_WORK_STATE={"state":"completed","inputs":[]}'
+    action = new_file() if case == "write-changed" else None
+    rig.runner.add(Step(f"ok:done\n{report}", exit_code=1, action=action))
+
+    job = rig.submit(rig.repo(case), mode, route="a/main")
+    rig.tick(2)
+
+    stored = rig.job(job)
+    assert (stored.status, stored.error_code) == (status, "executor_error")
+    assert stored.work_state is None
+    assert stored.work_state_inputs == ()
+    assert stored.work_state_provenance is None
+    (attempt,) = rig.attempts(job)
+    assert attempt.result is not None and attempt.result.outcome == "error"
+    assert attempt.result.work_state == "completed"
+    assert attempt.result.work_state_provenance == "footer_unverified"
+
+
+@requires_git
+def test_prompt_asks_for_the_footer_unless_the_answer_must_end_with_a_fence(make_rig) -> None:
+    rig = make_rig()
+    report = 'AGENT_ROUTER_WORK_STATE={"state":"completed","inputs":[]}'
+    rig.runner.add(Step(f"ok:done\n{report}"))
+
+    job = rig.submit(rig.plain())
+    rig.tick(2)
+
+    prompt = (rig.home / "jobs" / job.id / "prompt.md").read_text(encoding="utf-8")
+    assert "AGENT_ROUTER_WORK_STATE=" in prompt
+    assert rig.job(job).work_state == "completed"
+
+    # the fence is parsed only as the last block: the review is not asked for a footer after it
+    fence = '```agent-router-findings\n{"findings": []}\n```'
+    rig.runner.add(Step("ok:" + fence))
+    review = rig.submit(rig.plain(), kind="review", structured_findings=True)
+    rig.tick(2)
+
+    prompt = (rig.home / "jobs" / review.id / "prompt.md").read_text(encoding="utf-8")
+    done = rig.job(review)
+    assert "AGENT_ROUTER_WORK_STATE=" not in prompt
+    assert done.status == "completed"
+    assert done.review_findings == ()
+    assert done.work_state == "unverified"
+    assert done.work_state_provenance is None
 
 
 @requires_git
