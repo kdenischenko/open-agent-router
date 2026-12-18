@@ -103,7 +103,7 @@ running; run it again or use `--timeout`.
 Pass `--allowed-root` for every directory the gateway may run jobs in. It is added to
 `tasks.allowed_roots` in `config.toml`: on the first run `init` creates the file from the
 template, on later runs it updates the existing config — nothing is overwritten. A running
-gateway reads `config.toml` only at start, so restart `agent-router serve` after adding a root. Without the
+gateway reads `config.toml` only at start, so run `agent-router restart --drain` after adding a root. Without the
 option, an empty `allowed_roots` denies all jobs and `init` prints the command with your
 current directory. Ready-made configs for typical setups are in [`docs/examples/`](examples/). To use one,
 run `agent-router init` once, copy the example over the `config.toml` at the path printed by
@@ -551,6 +551,36 @@ Open the file whose path was printed by `init`. At minimum, configure the follow
     pool to `mode = "manual"` in `[pools.usage]` and calibrate its windows by hand until then. See
     [TROUBLESHOOTING.md](TROUBLESHOOTING.md#usage-sources-do-not-refresh) for the fixes.
 
+    **Plan renewals (optional).** Add a `[pools.renewal]` sub-table after the pool's windows and
+    usage source to record the plan's billing cycle:
+
+    ```toml
+    [pools.renewal]
+    renews_on = 2027-01-04  # the first renewal date
+    period = "monthly"      # "monthly" (default) or "yearly"
+    warn_before_days = 7    # default 7; 0 warns on the renewal date
+    ```
+
+    `renews_on` is an ISO date, either a TOML date or a `YYYY-MM-DD` string. The next renewal stays
+    on that anchor's day where the month has it, otherwise on the last day of the month; a yearly
+    February 29 renewal uses February 28 in non-leap years. The renewal date itself is day zero,
+    and the following day rolls the next cycle forward. Window quota resets are separate and are
+    never used as the billing date.
+
+    `agent-router status` prints the next renewal, days left and whether the warning threshold has
+    been reached. When Codex reports `planType`, the same output shows it as a plan hint next to the
+    pool. At startup and then hourly, a gateway with a configured renewal checks whether
+    `days_left <= warn_before_days` and publishes `pool.renewal_warning` with exactly `{pool,
+    renews_on, days_left}`. The published cycle date is kept in the gateway store, so repeated
+    checks and restarts do not send the same warning again; the next renewal cycle can warn once
+    again. Existing JSONL and webhook sinks receive the event. A webhook `events` filter must
+    include `pool.renewal_warning` to forward it.
+
+    No current usage source exposes the billing renewal or expiry date. Enter it once in the pool
+    config and restart after changing it. Usage collectors do not read credentials or call private
+    billing APIs to discover renewal dates; only metadata a supported source already exposes, such
+    as Codex `planType`, is collected automatically.
+
 11. **Notifications (optional).** The `webhook` event sink posts gateway events to an HTTP
     endpoint, for example an [ntfy](https://ntfy.sh) topic:
 
@@ -657,6 +687,56 @@ agent-router serve
 
 The gateway listens only on `127.0.0.1:8787` (the port is `server.port`).
 
+**Apply a config change without losing running jobs.** Edit `config.toml`, then run:
+
+```powershell
+agent-router restart --drain --timeout 2h
+```
+
+The command uses the admin token from the gateway home. It pauses new attempt starts, but still
+accepts submissions and leaves queued jobs intact. Running attempts finish without cancellation.
+The old gateway then exits, and the command waits for its process to die before starting a
+replacement. The replacement inherits `AGENT_ROUTER_HOME` and uses the same `serve --port`
+arguments as the old process; queued jobs start there as they do after any gateway restart.
+Without `--timeout`, the drain wait has no time limit. A span such as `45m`, `2h` or `3h20m`
+bounds it. On timeout the command lists the running job ids and exits with an error; no replacement
+starts, and the same gateway resumes starting attempts. Interrupting the command with Ctrl+C or a
+closed terminal while it waits for the drain also resumes the gateway without a replacement; the
+gateway checks for disconnection every 0.1 seconds. While waiting, `status`, `advice`, `/healthz`
+and the dashboard show `draining` and the running job ids.
+
+After the drain succeeds, the command prints `drain complete; waiting for the old gateway process to
+exit`. The old process is then committed to exit and the process handoff wait has no time limit: an
+in-flight request can keep that process alive after the last attempt finishes. Do not close the
+terminal or kill the command during this handoff. Ctrl+C is ignored while the old process exits; if
+starting the replacement is interrupted, the command prints a recovery command. If the command is
+killed, check `agent-router status` and start `agent-router serve` with the same gateway home and
+port if the gateway is unavailable.
+
+The command reports `gateway restarted` only after the replacement answers `/healthz`. If the
+replacement does not answer within 300 seconds, the command reports that it may still be starting
+and asks you to check `agent-router status` and `serve.log`.
+
+The default replacement is `agent-router serve` from the running installation. It starts in a new
+session on POSIX and detached with no console window on Windows. To use a launcher instead, set an
+argument list in the running gateway's config:
+
+```toml
+[server]
+restart_command = ["wscript.exe", "C:/gateway-home/start-hidden.vbs"]
+```
+
+The command appends `serve` and any original `--port <port>` arguments to this list. The launcher
+must forward all of them to `agent-router` and preserve `AGENT_ROUTER_HOME`; a script that always
+runs only `serve` does not preserve a command-line port override. The setting itself is read at
+gateway start. Launcher setup is only needed to reproduce a custom autostart mechanism: the
+built-in Windows start is already hidden.
+
+With the Linux `systemd --user` example below, the clean old-process exit does not rely on
+`Restart=on-failure`: the `restart` command itself starts the detached replacement. That replacement
+is not the unit's tracked main process. Keep this distinction in mind when using `systemctl` to
+inspect or stop it; a custom launcher is required if the replacement must be supervised by systemd.
+
 **Start automatically when you sign in to Windows without a console window.** Administrator rights
 are not required. Create `start-hidden.vbs` in the gateway home directory:
 
@@ -696,7 +776,7 @@ Open any of them as UTF-8 text, or read one with `Get-Content -Encoding UTF8 .\s
 in PowerShell or `less serve.log.1` on Linux.
 
 Set `log_max_bytes` (default `5242880`, or 5 MiB) and `log_backup_count` (default `3`) under
-`[server]` in `config.toml`, then restart the gateway. Both values are integers.
+`[server]` in `config.toml`, then run `agent-router restart --drain`. Both values are integers.
 Set the size to `0` to disable rotation, and keep the backup count at `1` or higher.
 A record larger than the configured size is shortened in the file. On Windows, an open
 reader of the active log can temporarily block rotation. The gateway keeps appending and

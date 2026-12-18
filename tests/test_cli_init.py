@@ -486,7 +486,7 @@ def test_init_hides_job_steps_without_an_enabled_route(
     assert "approve:" not in steps
 
 
-def test_init_adding_a_root_to_an_existing_config_says_to_restart_serve(
+def test_init_adding_a_root_to_an_existing_config_says_to_restart_with_drain(
     runner: CliRunner, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     repo = tmp_path / "repo"
@@ -497,8 +497,8 @@ def test_init_adding_a_root_to_an_existing_config_says_to_restart_serve(
 
     second = _init_with(runner, monkeypatch, ["kimi"], "--allowed-root", str(other))
 
-    assert "restart agent-router serve" not in first
-    assert "restart agent-router serve" in second
+    assert "agent-router restart --drain" not in first
+    assert "agent-router restart --drain" in second
 
 
 def _edit_route(home: Path, route_id: str, old: str, new: str) -> None:
@@ -631,7 +631,7 @@ def test_init_with_a_root_already_allowed_does_not_say_to_restart(
 
     again = _init_with(runner, monkeypatch, ["kimi"], "--allowed-root", str(tmp_path))
 
-    assert "restart agent-router serve" not in again
+    assert "agent-router restart --drain" not in again
 
 
 def test_init_skips_approve_when_the_read_routes_need_no_confirmation(

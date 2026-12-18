@@ -31,6 +31,7 @@ from agent_router.policy import (
     Snapshot,
     decide,
 )
+from agent_router.renewal import renewal_state
 from agent_router.runner import LocalRunner
 from agent_router.settings_store import SqliteSettings
 from agent_router.spend import SpendReader
@@ -282,6 +283,17 @@ def _usage_json(
     }
 
 
+def _renewal_json(pool: Pool, now: datetime, tz: tzinfo | None) -> dict[str, Any] | None:
+    if pool.renewal is None:
+        return None
+    state = renewal_state(pool.renewal, now, tz)
+    return {
+        "renews_on": state.renews_on.isoformat(),
+        "days_left": state.days_left,
+        "warning": state.warning,
+    }
+
+
 def _via_gateway(jobs: JobStore, status: PoolStatus) -> dict[str, Any]:
     """Pool spend via the gateway since the latest observation of any of its windows."""
     seen = [pace.state.observed_at for pace in status.windows if pace.state.observed_at]
@@ -311,6 +323,7 @@ def snapshot_json(
         block = snapshot.blocks.get(pool.id)
         sampled = store.last_counter(pool.id) if pool.counter else None
         observation_source = _pool_observation_source(pool)
+        usage_state = None if usage_states is None else usage_states.get(pool.id)
         pools.append(
             {
                 "id": pool.id,
@@ -331,6 +344,8 @@ def snapshot_json(
                     _window_json(pace, snapshot.now, observation_source) for pace in status.windows
                 ],
                 "usage": _usage_json(pool, config, usage_states, snapshot.now),
+                "renewal": _renewal_json(pool, snapshot.now, snapshot.tz),
+                "plan_type": None if usage_state is None else usage_state.plan_type,
             }
         )
     result = {"now": _iso(snapshot.now), "pools": pools}
@@ -441,6 +456,11 @@ class Gateway:
             return self.dispatcher.snapshot()
         return self.cache.get()
 
+    def drain_state(self) -> dict[str, Any]:
+        if self.dispatcher is None:
+            return {"status": "ok", "running_jobs": []}
+        return self.dispatcher.drain_state()
+
     def snapshot_view(self) -> dict[str, Any]:
         """Snapshot as JSON; while the snapshot object is unchanged (no events), the store
         is not read.
@@ -448,8 +468,9 @@ class Gateway:
         The counter and gateway spend change only together with a bus event, and an event
         rebuilds the snapshot. Usage read state changes only together with a bus event
         too (a read publishes usage.read or usage.read_failed), so it is safe to gather
-        here. Active attempt counts are read separately on every call. The result can share
-        data with the cache and should be treated as read-only.
+        here. Active attempt counts are read separately on every call, and drain state is added
+        to a fresh outer dict because it changes independently of quota snapshots. The
+        cached pool dict is shared: do not modify it, and treat the result as read-only.
         """
         snapshot = self.snapshot()
         with self._view_lock:
@@ -463,7 +484,7 @@ class Gateway:
                     snapshot,
                     snapshot_json(snapshot, self.store, self.jobs, self.config, states),
                 )
-            view = self._view[1]
+            view = self._view[1] | self.drain_state()
         routes = {route.id: route.max_parallel for route in self.config.routes}
         pools = {pool.id: pool.max_parallel for pool in self.config.pools}
         if not any(routes.values()) and not any(pools.values()):

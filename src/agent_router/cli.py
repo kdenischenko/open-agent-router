@@ -152,6 +152,9 @@ def advice(
     if cwd is not None:
         params["cwd"] = cwd
     result = _request(lambda: _gateway().get("/api/v1/advice", **params))
+    if result.get("status") == "draining":
+        typer.echo("gateway: draining")
+        typer.echo("waiting for jobs: " + (", ".join(result["running_jobs"]) or "none"))
     for pool, windows in result.get("pool_summary", {}).items():
         details = []
         for window in windows:

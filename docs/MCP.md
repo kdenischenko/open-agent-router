@@ -15,7 +15,7 @@ The server exposes exactly these 10 tools:
 
 | Tool | Purpose |
 |---|---|
-| `submit_job` | Submit a job: prompt, working directory, mode, tier, kind, shadow task profile, caller, route, excluded pools, timeout, the reviewed job and an idempotency key |
+| `submit_job` | Submit a job: prompt, working directory, mode, tier, kind, structured review findings, shadow task profile, caller, route, excluded pools, timeout, the reviewed job and an idempotency key |
 | `wait_job` | Wait for a job for 50 seconds by default, capped at 100 seconds, and return a compact result; `verbose=true` returns the full job record |
 | `wait_many` | Wait until any of up to 50 jobs finishes or awaits approval, returning changed compact job records; `known` omits states already seen |
 | `job_result` | Get a compact job result by `job_id` or `request_id` without waiting or submitting work. `verbose=true` returns the full job record |
@@ -101,12 +101,12 @@ the answer, or `include_text=false` to suppress the answer for any job.
 
 The base compact response from `wait_job` and `job_result` includes `id`, `status`, `route`,
 `text`, `changed_files`, `changed_files_total` and `error`; write jobs also include
-`no_changes`. The `changed_files` list contains at most the first 20 entries, and
-`changed_files_total` gives the full count. Both fields are `null` when the job has no
-changed-file list. For a job whose status is `failed`, the compact result also includes the
-last 20 lines of `log_tail` when text is enabled. A compact review result also includes
-`same_model: true` when the review and reviewed job provably ran the same model;
-otherwise the key is omitted.
+`no_changes`; structured reviews add the fields described below. The `changed_files` list
+contains at most the first 20 entries, and `changed_files_total` gives the full count. Both
+fields are `null` when the job has no changed-file list. For a job whose status is `failed`, the
+compact result also includes the last 20 lines of `log_tail` when text is enabled. A compact
+review result also includes `same_model: true` when the review and reviewed job provably ran
+the same model; otherwise the key is omitted.
 A compact `wait_job` that returns while the job is still `running` and text is enabled includes a short
 `progress` summary of the running attempt: route, elapsed seconds, last sign of life and the
 last output line; `job_progress` returns the full live progress including the output tail.
@@ -130,6 +130,70 @@ There are at most 50 records. Each record has at most the first 20 changed paths
 of UTF-8 inline result text; the truncation flags say when either was shortened. A file result also
 contains `result_path`, `result_size` and `result_head`, with `text` set to null. It has no `verbose`
 mode.
+
+## Structured review findings
+
+A review is text-only by default. To ask the reviewer for typed findings, set
+`structured_findings=true` together with `kind=review` in `submit_job` (or in the JSON body of
+`POST /api/v1/jobs`). The equivalent CLI option is `--structured-findings`:
+
+```bash
+agent-router run --kind review --structured-findings --json "Review the current diff"
+```
+
+The option is rejected with `bad_structured_findings` for other job kinds. It is part of the
+`request_id` replay identity, so reusing a key with a different value is a conflict.
+
+The prompt then requests exactly one final fence, with no prose after its closing delimiter:
+
+````text
+```agent-router-findings
+{
+  "findings": [
+    {
+      "severity": "blocker",
+      "category": "correctness",
+      "claim": "Empty input reaches the parser",
+      "evidence": {
+        "files": [{"path": "src/parser.py", "lines": "10-42"}],
+        "commands": [
+          {"command": "uv run pytest -q tests/test_parser.py", "self_reported": true}
+        ]
+      }
+    }
+  ]
+}
+```
+````
+
+The schema is fixed:
+
+- `findings` is an array. Each item has exactly `severity`, `category`, `claim` and `evidence`;
+  severity is `blocker`, `warning` or `nit`, and category and claim are non-empty strings.
+- `evidence` may contain `files` and `commands` arrays; an omitted array means empty. No other
+  evidence fields are accepted.
+- A file has a repository-relative `path` and optional `lines`, either one line (`"42"`) or an
+  inclusive range (`"10-42"`). Absolute paths and `..` path segments are invalid. Evidence may
+  cite files outside the reviewed diff.
+- A command has exactly `command` and `self_reported: true`. This records what the reviewer
+  claims it ran; the gateway does not execute the command or verify that claim.
+
+A valid block is stored as `review_findings` on the job. Full job records contain the typed
+findings; compact `wait_job` and `job_result` results contain them too, plus these counts:
+
+- `blockers`: findings with severity `blocker` and at least one file or command evidence item;
+- `with_evidence` and `without_evidence`: all findings, split by whether either array is
+  non-empty.
+
+Every parsed finding also has a `status`: `reported` when evidence is present and `unverified`
+when it is not. An evidence-free blocker is retained but does not contribute to `blockers`, and
+never changes the job's own status. Evidence establishes the citation count, not the truth of
+the claim: the gateway does not check that a cited file or line exists.
+
+The original `text` remains intact. A missing, malformed, non-final or schema-invalid block
+leaves the review successful and text-only: `review_findings` is `null` in the full record and
+compact results omit the findings and count fields. One invalid finding invalidates the whole
+block rather than dropping only that finding.
 
 ## Job modes and tiers
 
@@ -172,8 +236,9 @@ mode.
   retries up to twice with the same `request_id`, and the gateway returns the existing job
   instead of starting a second one; a rejection is never retried. When you repeat such a
   submit yourself, pass the same `request_id` again. A repeated id whose request identity —
-  prompt, directory, mode, tier, kind, route, timeout, pool exclusions, route preferences or
-  review target — does not match the stored job is rejected with `request_id_conflict`.
+  prompt, directory, mode, tier, kind, structured-findings option, route, timeout, pool
+  exclusions, route preferences or review target — does not match the stored job is rejected
+  with `request_id_conflict`.
 - Write the job with full context: the directory it may work in, the expected result
   and the constraints. Do not submit a second write job in the same directory until
   the first one has finished.

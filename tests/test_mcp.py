@@ -291,6 +291,25 @@ def test_submit_job_omits_review_of_when_not_given() -> None:
     assert "kind" not in body
 
 
+def test_submit_job_sends_structured_findings_only_on_opt_in() -> None:
+    gateway = FakeGateway()
+
+    _call(gateway, "submit_job", {"prompt": "p", "cwd": "C:/work/repo"})
+    _call(
+        gateway,
+        "submit_job",
+        {
+            "prompt": "p",
+            "cwd": "C:/work/repo",
+            "kind": "review",
+            "structured_findings": True,
+        },
+    )
+
+    assert "structured_findings" not in gateway.calls[0][2]
+    assert gateway.calls[1][2]["structured_findings"] is True
+
+
 def test_advice_sends_review_of() -> None:
     gateway = FakeGateway()
 
@@ -745,6 +764,34 @@ def test_job_tools_include_a_same_model_review_flag(name: str) -> None:
     payload = _payload(_call(gateway, name, {"job_id": "j_1"}))
 
     assert payload["same_model"] is True
+
+
+@pytest.mark.parametrize("name", ["wait_job", "job_result"])
+def test_job_tools_include_structured_review_findings_and_counts(name: str) -> None:
+    gateway = FakeGateway()
+    findings = [
+        {
+            "severity": "blocker",
+            "category": "correctness",
+            "claim": "empty input is accepted",
+            "evidence": {"files": [], "commands": []},
+            "status": "unverified",
+        }
+    ]
+    gateway.answer = {
+        **_job_answer(),
+        "review_findings": findings,
+        "blockers": 0,
+        "with_evidence": 0,
+        "without_evidence": 1,
+    }
+
+    payload = _payload(_call(gateway, name, {"job_id": "j_1"}))
+
+    assert payload["review_findings"] == findings
+    assert payload["blockers"] == 0
+    assert payload["with_evidence"] == 0
+    assert payload["without_evidence"] == 1
 
 
 @pytest.mark.parametrize("name", ["wait_job", "job_result"])
