@@ -6,7 +6,7 @@ import hashlib
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import date, timedelta
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Literal
@@ -67,6 +67,15 @@ class PoolUsage:
 
 
 @dataclass(frozen=True)
+class PoolRenewal:
+    """A pool's [pools.renewal] sub-table: its manually configured billing cycle."""
+
+    renews_on: date
+    period: Literal["monthly", "yearly"] = "monthly"
+    warn_before_days: int = 7
+
+
+@dataclass(frozen=True)
 class Window:
     id: str
     duration: Duration
@@ -102,6 +111,7 @@ class Pool:
     model_limits: Mapping[str, float] = field(default_factory=dict)
     model_limits_date: str | None = None
     usage: PoolUsage = field(default_factory=PoolUsage)
+    renewal: PoolRenewal | None = None
     max_parallel: int | None = None
 
     def __post_init__(self) -> None:

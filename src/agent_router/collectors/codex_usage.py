@@ -312,8 +312,14 @@ class CodexUsage:
         result = stream.response.get("result")
         limits = result.get("rateLimits") if isinstance(result, Mapping) else None
         points = _points(limits)
+        raw_plan_type = limits.get("planType") if isinstance(limits, Mapping) else None
+        plan_type = raw_plan_type.strip() if isinstance(raw_plan_type, str) else None
         if points:
-            return UsageRead(points=points, warning=_process_warning(failure))
+            return UsageRead(
+                points=points,
+                warning=_process_warning(failure),
+                plan_type=plan_type or None,
+            )
         if not isinstance(limits, Mapping):
             status = self._command([cli, *STATUS_ARGS], self._env, self._timeout_s)
             if _signed_in(status) is False:

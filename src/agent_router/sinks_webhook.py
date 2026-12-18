@@ -118,6 +118,9 @@ class WebhookSink:
             parts = [f"pool {pool} {action}"]
         else:
             parts = [event.type]
+        if event.type == "pool.renewal_warning":
+            parts.append(f"renews_on={_one_line(data.get('renews_on'))}")
+            parts.append(f"days_left={_one_line(data.get('days_left'))}")
         if route is not None:
             parts.append(f"on {route}")
         if pool is not None and job is not None:

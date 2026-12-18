@@ -66,6 +66,7 @@ from agent_router.jobs import (
 from agent_router.ledger import window_state
 from agent_router.periods import parse_span
 from agent_router.registry import Counter, load_counter
+from agent_router.renewal import publish_renewal_warnings
 from agent_router.service import Gateway, advice_pool_summary, advise, decision_json, worker_loop
 from agent_router.sinks import EventSink, SinkMonitor, attach_sinks
 from agent_router.store import Observation, Store
@@ -1167,6 +1168,13 @@ def create_app(
             if stop.wait(tick):
                 return
 
+    def renewal_loop(stop: threading.Event) -> None:
+        while True:
+            with contextlib.suppress(Exception):
+                publish_renewal_warnings(config, bus, gateway.settings, clock.now(), tz)
+            if stop.wait(3600):
+                return
+
     def health_loop(stop: threading.Event) -> None:
         tracker = health.HealthTracker(_load_published(gateway))
         while True:
@@ -1198,6 +1206,8 @@ def create_app(
                 sinks.extend(attach_sinks(bus, config, gateway.home, sink_monitor))
                 threads.start("counter-sampler", loop)
                 threads.start("health-monitor", health_loop)
+                if any(pool.renewal is not None for pool in config.pools):
+                    threads.start("renewal-monitor", renewal_loop)
                 if usage_reader.has_sources:
                     threads.start("usage-reader", usage_loop)
                 if dispatcher is not None:

@@ -213,6 +213,14 @@ came from (`figure:` in `agent-router status`, the pool card on the dashboard):
 A usage source that fails or goes stale is shown as such in `status`, `doctor` and the
 dashboard. Setup is in [docs/INSTALL.md](https://github.com/kdenischenko/open-agent-router/blob/main/docs/INSTALL.md).
 
+A pool can also carry its plan's billing renewal in `[pools.renewal]`: the first `renews_on`
+date, a `monthly` or `yearly` period and `warn_before_days`. `agent-router status` shows the
+next date, the days left and the warning state, plus the plan type when Codex reports one.
+At the configured threshold the gateway publishes `pool.renewal_warning` once per renewal
+cycle, including across restarts, so webhook sinks can notify you before the plan renews.
+Renewal dates are manual configuration; quota window resets are not treated as billing dates,
+and collectors do not call private billing APIs to discover them.
+
 ## Tier classifier
 
 A job submitted without `--tier` can get its tier from a classifier model. It can be local —
@@ -336,7 +344,7 @@ option.
 | `serve` | Run the gateway on `127.0.0.1` (`--port` overrides `server.port`); with `server.auto_update = true` it first installs the latest PyPI release and starts again on it |
 | `self-update` | Install the latest PyPI release over a `uv tool install` of the gateway |
 | `mcp` | Run an MCP server over stdio for orchestrator agents |
-| `status` | Show pool usage, expected pace, lag, forecast at reset, period length and window resets in local time |
+| `status` | Show pool usage, expected pace, lag, forecast at reset, period length and window resets in local time; configured plan renewals and Codex plan-type hints |
 | `advice` | Show matching routes for a tier (and `--mode read` or `write`) and why the others are excluded: the gateway's own choice, the one an automatic job gets; `--review-of JOB_ID` shows the choice for a review of that job |
 | `calibrate POOL WINDOW PERCENT` | Record the usage your subscription shows; `--resets-at` or `--resets-in 10d` sets the reset of a fixed window, a rolling window takes none (admin token) |
 | `usage refresh [POOL]` | Read the usage sources now and record what they report; without a pool every pool with a source outside `manual` mode is read, and a pool read within the last 60 s is skipped; shows elapsed progress and waits up to 65 s per eligible pool, exiting `4` after a responsive follow-up if the read may still be running (admin token) |
