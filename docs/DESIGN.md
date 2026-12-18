@@ -794,7 +794,8 @@ Intake validation failures answer `422` with an `error.code` naming what was wro
 with a job credential rejects a nested submission with `nested_job`; it rejects `exclude_pools`
 or `prefer_routes` with `routing_override`, alongside `bad_route`,
 `bad_tier`, `bad_caller` and the other field codes, and a `review_of` without `kind=review` or
-naming an unknown job with `bad_review_of`. `GET /advice` rejects the same two parameters with
+naming an unknown job with `bad_review_of`. `structured_findings` without `kind=review` is
+rejected with `bad_structured_findings`. `GET /advice` rejects the same two parameters with
 `routing_override` and reports other invalid query values — an unknown tier, mode or reviewed
 job — as `bad_request`.
 
@@ -806,7 +807,8 @@ value is rejected `422 bad_request_id`. The pair (caller or empty string, `reque
 idempotency key of the submit, enforced by the UNIQUE index on the `jobs` table — the constraint
 is the source of truth, so two concurrent submits with one key still create one job. The identity
 of a submit is its prompt hash, normalized working directory, mode, tier, kind, route, `timeout_s`,
-`task_profile`, `review_of`, the set of `excluded_pools` (unordered, so a permutation replays) and the tuple of
+`structured_findings`, `task_profile`, `review_of`, the set of `excluded_pools` (unordered, so a
+permutation replays) and the tuple of
 `preferred_routes` (ordered, so a permutation is a different request). A repeated submit with a
 known key and the same identity returns the existing job with `200` (same `{"job_id", "status"}`
 body, no new job, no announce, no classifier submit), while a new job answers `201`. A key reused
@@ -818,6 +820,14 @@ query parameter selects the same namespace as the submit and defaults to the emp
 Client and admin tokens use the same lookup rule. The caller name is a namespace within the
 shared gateway, and the token authorizes access to the gateway. A missing key returns
 `404 not_found`. The endpoint accepts `verbose=true` for the same detail as `GET /jobs/{job_id}`.
+
+For a review with `structured_findings=true`, the dispatcher adds the findings-block format to
+that review's prompt. A successful result ending in one schema-valid `agent-router-findings`
+JSON fence is parsed into typed `review_findings` in the job JSON blob, while the original text
+is retained. Findings carry reviewer-reported file and command evidence; commands are never run
+by the gateway, and file paths need not be in the reviewed diff. Findings without evidence are
+marked `unverified`, and only evidence-backed blockers contribute to the `blockers` count.
+Missing or invalid blocks produce no findings or counts and do not change the job status.
 
 Tokens are files `client.token` / `admin.token` in the gateway home, created by `init` (or the first
 `serve`) with owner-only permissions where the OS supports them. The dashboard (`web.py`, Jinja2, no
@@ -934,6 +944,7 @@ gateway wait after admission.
 | `projects.py` | Project name and worktree label for the Jobs list and project filter |
 | `registry.py` | Harness/counter specs, backend resolution, config validation |
 | `renewal.py` | Anchored monthly/yearly renewal dates and persistent once-per-cycle warnings |
+| `review_findings.py` | Opt-in review-block schema, typed findings, evidence status and counts |
 | `route_report.py` | Route scorecard core: rows per route, tier and mode from jobs, attempts, ratings and config quality |
 | `runner.py` | Child-process execution, log capture, timeouts, process-tree kill |
 | `selfupdate.py` | Latest PyPI release check and `uv tool install` update for `self-update` and `server.auto_update` |
