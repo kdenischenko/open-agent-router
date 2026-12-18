@@ -1281,6 +1281,18 @@ class Dispatcher(RecoveryMixin):
             attempt.patch_unavailable = "capture_failed"
             log.exception("attempt patch capture failed: %s", job.id)
 
+    def _release_session(self, route: Route, job: Job) -> None:
+        """Tell the adapter that the attempt on this resume session is over, parsed or not.
+
+        An adapter may keep a mark for the session from `build` until it parses the output. An
+        attempt that ends without a parse, such as a cancelled one, would leave the mark behind.
+        """
+        if job.resume_session_id is None:
+            return
+        release = getattr(self.harnesses[route.backend or ""].adapter, "release_session", None)
+        if release is not None:
+            release(job.resume_session_id)
+
     def _attempt(
         self,
         job: Job,
@@ -1331,11 +1343,15 @@ class Dispatcher(RecoveryMixin):
                 survived=attempt.pid is not None and not self._reap(attempt),
             )
         except Exception as exc:
+            # a runner or parser failure is an executor fault on a resumed job too: it says
+            # nothing about the session, so the result is not a failed resume
             result = AttemptResult(
                 "error",
                 error=_safe_error(f"attempt failed: {type(exc).__name__}: {exc}", cwd),
                 survived=attempt.pid is not None and not self._reap(attempt),
             )
+        finally:
+            self._release_session(route, job)
         if in_git:  # the harness may have changed the tree even on a launch/parsing failure
             if not _cwd_matches(job, cwd):
                 result = replace(
