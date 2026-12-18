@@ -1025,7 +1025,8 @@ def web_router(deps: Gateway) -> APIRouter:
                 {
                     "id": pool.id,
                     "title": pool.title,
-                    "unit": pool.unit,
+                    # a local pool has no unit: its configured value is only a filler
+                    "unit": None if pool.kind == "local" else pool.unit,
                     "usage": usage,
                     "windows": [
                         {

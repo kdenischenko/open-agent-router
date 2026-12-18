@@ -21,6 +21,7 @@ _TASK_NAMESPACE = "http://schemas.microsoft.com/windows/2004/02/mit/task"
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _DETACHED_PROCESS = getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
 _NEW_PROCESS_GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+_SCHEDULER_TIMEOUT_S = 30.0  # schtasks.exe answers in under a second unless the machine is loaded
 _MAX_TASK_DOCUMENT_SIZE = 1024 * 1024
 _TASK_NOT_FOUND = 0x80070002
 _UNSAFE_XML_DECLARATION = re.compile(r"<!(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
@@ -137,7 +138,17 @@ def _output_text(output: bytes | str | None) -> str:
 
 def _scheduler(argv: list[str], run: Run, *, allow_absent: bool = False) -> bytes | str | None:
     try:
-        result = run(argv, capture_output=True, check=False, creationflags=_NO_WINDOW)
+        result = run(
+            argv,
+            capture_output=True,
+            check=False,
+            creationflags=_NO_WINDOW,
+            timeout=_SCHEDULER_TIMEOUT_S,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise AutostartError(
+            f"task scheduler failed: {argv[0]} timed out after {_SCHEDULER_TIMEOUT_S:g} seconds"
+        ) from exc
     except (OSError, subprocess.SubprocessError) as exc:
         raise AutostartError(f"failed to run task scheduler: {exc}") from exc
     if result.returncode != 0:

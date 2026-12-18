@@ -714,7 +714,8 @@ Open the file whose path was printed by `init`. At minimum, configure the follow
     is full, automatic selection tries another eligible route. A caller-pinned route waits for
     capacity instead. Executable checks and the existing error/model/local-timeout cooldowns control
     local availability; no separate health-check setup is needed. A windowless local pool has no
-    usage pace, reserve, calibration, or subscription-window accounting.
+    usage pace, reserve, calibration, or subscription-window accounting: `doctor` does not ask for
+    a usage source on a local pool, and `status` shows it without a calibration hint.
 
 For more about pools, model groups, `priority`, and `weight`, see “How to add a subscription or
 harness” in [README](../README.md).
@@ -856,7 +857,9 @@ running, and failed usage reads are retried on their normal schedule. `status` p
 `absent` or `stale`; a stale task is disabled or has a different executable, gateway home, launcher
 or security definition. It exits `0` for `installed` or `absent`, and `1` for `stale` or an
 operation error. `remove` deletes only the task and launcher that match this installation. It is
-safe to repeat and refuses a stale task instead of deleting another installation's task.
+safe to repeat and refuses a stale task instead of deleting another installation's task. A Task
+Scheduler call that has not answered after 30 seconds ends `install`, `status` or `remove` with an
+operation error instead of waiting indefinitely.
 
 Harness authentication is per Windows user: sign in to each harness as the same user that owns the
 task. The task inherits that user's persistent environment at sign-in, not variables set only in the

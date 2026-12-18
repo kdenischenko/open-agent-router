@@ -342,11 +342,11 @@ first), pacing score, `quality` (higher first), and route id. The score is
 `lag * 100 / max(1 - expected, 0.02) + weight` — the window's `urgency` in percentage points,
 plus a `weight` nudge. Levers resolve route → backend → pool default. Routes with no usage
 data get score 0 and sort after routes with data at equal priority. A windowless local pool has
-no pace accounting and its choice reason is `local, available`. Thus a subscription with known
-pace outranks it at equal priority, while a lower numeric local `priority` makes the local route
-win. Priority remains dominant in the other direction too: a behind-pace subscription whose
-priority is lower than the local pool's wins. A typical cheap local route therefore serves only
-`cheap` and has a lower numeric priority than its subscription fallbacks.
+no pace accounting and its choice reason is `local, available` with the code `local_pool`. Thus a
+subscription with known pace outranks it at equal priority, while a lower numeric local `priority`
+makes the local route win. Priority remains dominant in the other direction too: a behind-pace
+subscription whose priority is lower than the local pool's wins. A typical cheap local route
+therefore serves only `cheap` and has a lower numeric priority than its subscription fallbacks.
 
 This intentionally concentrates eligible jobs on an under-used pool until it catches up, even
 when a comfortable pool has a higher-quality route. Tier and mode are hard eligibility checks;
@@ -530,7 +530,8 @@ missing from the environment, prints the warning of the spec's own `check` (for 
 `codex`: a missing CLI or a CLI that is not signed in; for `kimi-code`: a missing CLI or one older
 than 2.8.1), and when a pool is in auto mode without a `source` —
 but only when the pool's own `[pools.usage]` sets `mode = "auto"` or the config has a `[usage]`
-table, so configs that never mention usage stay quiet. The dashboard and `doctor` also warn on
+table, so configs that never mention usage stay quiet. A `kind = "local"` pool is never reported
+this way: it has no usage source by design. The dashboard and `doctor` also warn on
 usage-source drift: one warning per missing mapped field — `usage source <source> no longer reports
 <field>; window <window> falls back to the journal; update agent-router or switch the pool to
 mode = "manual" and calibrate` — and, when `format_changed` is set, `usage source <source> response
@@ -538,9 +539,10 @@ format may have changed; update agent-router or switch the pool to mode = "manua
 `doctor` prefixes both with `Warning: pool <id>: `; the dashboard pool card shows the same texts.
 Pools in manual mode do not show these drift warnings.
 
-Each pool also carries `renewal` and `plan_type` beside its windows. Without `[pools.renewal]`,
-`renewal` is null; otherwise it is `{renews_on, days_left, warning}`. The gateway computes the next
-date from the configured anchor and its monthly or yearly period in the gateway's local timezone.
+Each pool also carries its `kind` (`subscription` or `local`), `renewal` and `plan_type` beside
+its windows. Without `[pools.renewal]`, `renewal` is null; otherwise it is
+`{renews_on, days_left, warning}`. The gateway computes the next date from the configured anchor
+and its monthly or yearly period in the gateway's local timezone.
 Cycles always count from the anchor, clamping to the end of a short month rather than drifting;
 the renewal day is day zero. `warning` is true when `days_left <= warn_before_days`. `plan_type`
 is the latest non-empty plan hint reported by a usage source, currently Codex `planType`, or null.

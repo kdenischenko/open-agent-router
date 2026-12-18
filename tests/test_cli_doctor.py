@@ -17,7 +17,7 @@ from agent_router.config_model import PoolUsage
 from agent_router.registry import CounterSpec
 from agent_router.runner import ResolvedExecutable
 from agent_router.usage import UsageSourceSpec
-from helpers import full_config_text, write_config
+from helpers import full_config_text, with_local_pool, write_config
 
 
 class FakeGateway:
@@ -1030,6 +1030,26 @@ def test_doctor_warns_for_every_pool_when_usage_table_is_present(
 ) -> None:
     text = '[usage]\ninterval = "1h"\n\n' + full_config_text(confirm=False)
     write_config(home, text)
+
+    result = runner.invoke(cli.app, ["doctor"])
+
+    assert result.exit_code == 0, result.output
+    mode_warnings = [line for line in _warnings(result) if "usage mode is auto" in line]
+    assert [line.split(":")[1].strip() for line in mode_warnings] == [
+        "pool claude-pro",
+        "pool kimi-code",
+        "pool chatgpt-plus",
+        "pool zai-coding-plan",
+        "pool opencode-go",
+    ]
+
+
+@pytest.mark.parametrize("own_mode", [None, 'mode = "auto"'])
+def test_doctor_is_quiet_about_a_local_pool_in_auto_mode(
+    runner: CliRunner, gateway: FakeGateway, fake_harnesses: None, home: Path, own_mode
+) -> None:
+    text = with_local_pool(full_config_text(confirm=False), own_mode)
+    write_config(home, '[usage]\ninterval = "1h"\n\n' + text)
 
     result = runner.invoke(cli.app, ["doctor"])
 

@@ -29,6 +29,7 @@ from helpers import BASE_URL, bearer, full_config_text, read_only_route, write_c
 POOL_FIELDS = {
     "id",
     "title",
+    "kind",
     "unit",
     "known",
     "lag",
@@ -139,6 +140,20 @@ def test_snapshot_has_five_pools_and_fields(client, tokens, clock):
             assert set(window) == WINDOW_FIELDS
             assert window["known"] is False and window["note"]
     assert [window["id"] for window in body["pools"][4]["windows"]] == ["5h", "week", "month"]
+
+
+def test_snapshot_names_the_kind_of_each_pool(config, store, clock):
+    local = replace(config.pools[0], kind="local", windows=())
+    configured = replace(config, pools=(local, config.pools[1]))
+    snapshot = build_snapshot(configured, store, clock.now(), UTC)
+
+    pools = snapshot_json(snapshot, store, config=configured)["pools"]
+
+    assert [(pool["id"], pool["kind"]) for pool in pools] == [
+        ("claude-pro", "local"),
+        ("kimi-code", "subscription"),
+    ]
+    assert pools[0]["windows"] == []
 
 
 def test_snapshot_usage_has_exact_fields_and_drift_state(config, store, clock):
