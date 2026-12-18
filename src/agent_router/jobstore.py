@@ -1,12 +1,14 @@
-"""Job store: the JobStore protocol and a SQLite implementation (schema version 13)."""
+"""Job store: the JobStore protocol and a SQLite implementation."""
 
 from __future__ import annotations
 
 import builtins
 import contextlib
 import json
+import os
 import re
 import shutil
+import stat
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -35,6 +37,11 @@ from agent_router.task_profile import TaskProfile, TaskProfileRecord
 from agent_router.task_profile_report import ProfileSample
 
 _JOB_DIR_NAME = re.compile(r"j_[0-9a-f]{12}")
+
+
+def _remove_readonly(function, path, _exc) -> None:
+    os.chmod(path, os.stat(path).st_mode | stat.S_IWRITE)
+    function(path)
 
 
 @dataclass(frozen=True)
@@ -339,6 +346,11 @@ _SCHEMA_V13 = (
     "CREATE INDEX task_profiles_work ON task_profiles (work, source)",
 )
 
+_SCHEMA_V16 = (
+    "ALTER TABLE attempts ADD COLUMN observed_model TEXT",
+    "ALTER TABLE attempts ADD COLUMN model_evidence TEXT NOT NULL DEFAULT 'unknown'",
+)
+
 
 def _newer(alias: str, condition: str = "") -> str:
     """SQL: an observation of the candidate's window recorded after the candidate."""
@@ -400,14 +412,18 @@ def migrate_jobs_schema(store: Store) -> None:
     store.migrate(11, _SCHEMA_V11)
     store.migrate(12, ["ALTER TABLE observations ADD COLUMN length_s INTEGER"])
     store.migrate(13, _SCHEMA_V13)
+    store.migrate(14, ["ALTER TABLE attempts ADD COLUMN containment TEXT"])
+    store.migrate(15, ["ALTER TABLE attempts ADD COLUMN patch_unavailable TEXT"])
+    store.migrate(16, _SCHEMA_V16)
     # a new migration also raises store.LATEST_SCHEMA
 
 
 _ATTEMPT_COLUMNS = (
     "job_id, n, route, pool, started_at, finished_at, outcome, duration_s, tokens_in,"
     " tokens_out, cost_usd, head_before, tree_before, log_tail, pid, exe_name, proc_started,"
-    " result, spend_source, decision, cost_estimated"
+    " result, spend_source, decision, cost_estimated, patch_unavailable"
 )
+_STORED_ATTEMPT_COLUMNS = _ATTEMPT_COLUMNS + ", containment, observed_model, model_evidence"
 
 _SPEND_COLUMNS = (
     "pool, at, source, route, tokens_in, tokens_out, cost_usd, estimated, prices_version,"
@@ -438,6 +454,7 @@ def _result_data(result: AttemptResult | None) -> str | None:
             "survived": result.survived,
             "model_unavailable": result.model_unavailable,
             "content_rejected": result.content_rejected,
+            "timeout_kind": result.timeout_kind,
         },
         ensure_ascii=False,
     )
@@ -468,6 +485,9 @@ def _attempt_result(raw: str | None) -> AttemptResult | None:
         rejected = data.get("content_rejected", False)
         if not isinstance(unavailable, bool) or not isinstance(rejected, bool):
             return None
+        timeout_kind = data.get("timeout_kind")
+        if timeout_kind not in (None, "hard", "idle"):
+            return None
         if not all(isinstance(data[key], (str, type(None))) for key in ("text", "error")):
             return None
         return AttemptResult(
@@ -481,6 +501,7 @@ def _attempt_result(raw: str | None) -> AttemptResult | None:
             survived=data["survived"],
             model_unavailable=unavailable,
             content_rejected=rejected,
+            timeout_kind=timeout_kind if outcome == "timeout" else None,
         )
     except (json.JSONDecodeError, KeyError, TypeError, ValueError, OverflowError):
         return None
@@ -518,6 +539,8 @@ def _job_data(job: Job) -> str:
             "preferred_routes": list(request.preferred_routes),
             "review_of": request.review_of,
             "request_id": request.request_id,
+            "result_path": request.result_path,
+            "overwrite": request.overwrite,
             "task_profile": None
             if request.task_profile is None
             else {
@@ -542,6 +565,8 @@ def _job_data(job: Job) -> str:
         "excluded_pools": sorted(job.excluded_pools),
         "cancel_requested": job.cancel_requested,
         "text": job.text,
+        "result_size": job.result_size,
+        "result_head": job.result_head,
         "changed_files": None if job.changed_files is None else list(job.changed_files),
         "violations": list(job.violations),
         "error_code": job.error_code,
@@ -549,10 +574,13 @@ def _job_data(job: Job) -> str:
         "classifier_tier": job.classifier_tier,
         "classifier_confidence": job.classifier_confidence,
         "runner": job.runner,
+        "same_model": job.same_model,
         "prompt_sha256": job.prompt_sha256,
         "prompt_chars": job.prompt_chars,
         "tier_pending": job.tier_pending,
     }
+    if request.mode == "write":
+        data["no_changes"] = job.no_changes
     return json.dumps(data, ensure_ascii=False)
 
 
@@ -576,6 +604,8 @@ def _job(row: Sequence[Any]) -> Job:
             preferred_routes=tuple(request.get("preferred_routes", [])),
             review_of=request.get("review_of"),
             request_id=request.get("request_id"),
+            result_path=request.get("result_path"),
+            overwrite=request.get("overwrite", False),
             task_profile=None
             if request.get("task_profile") is None
             else TaskProfile(**request["task_profile"]),
@@ -595,13 +625,17 @@ def _job(row: Sequence[Any]) -> Job:
         excluded_pools=frozenset(data["excluded_pools"]),
         cancel_requested=bool(data["cancel_requested"]),
         text=data["text"],
+        result_size=data.get("result_size"),
+        result_head=data.get("result_head"),
         changed_files=None if changed is None else tuple(changed),
+        no_changes=data.get("no_changes"),
         violations=tuple(data["violations"]),
         error_code=data["error_code"],
         error_message=data["error_message"],
         classifier_tier=data["classifier_tier"],
         classifier_confidence=data["classifier_confidence"],
         runner=data["runner"],
+        same_model=bool(data.get("same_model", False)),
         created_at=from_us(created_at),
         finished_at=_moment(finished_at),
         prompt_sha256=data.get("prompt_sha256"),
@@ -636,6 +670,10 @@ def _attempt_values(a: Attempt) -> tuple[Any, ...]:
         a.spend_source,
         _decision_data(a.decision),
         int(a.cost_estimated),
+        a.patch_unavailable,
+        a.containment,
+        a.observed_model,
+        a.model_evidence,
     )
 
 
@@ -668,6 +706,10 @@ def _attempt(row: Sequence[Any]) -> Attempt:
         spend_source=row[18],
         decision=_decision(row[19]),
         cost_estimated=bool(row[20]),
+        patch_unavailable=row[21],
+        containment=row[22] if len(row) > 22 else None,
+        observed_model=row[23] if len(row) > 23 else None,
+        model_evidence=row[24] if len(row) > 24 else "unknown",
     )
 
 
@@ -1058,7 +1100,7 @@ class SqliteJobStore:
                 directory = Path(jobs_dir) / job_id
                 try:
                     with contextlib.suppress(FileNotFoundError):
-                        shutil.rmtree(directory)
+                        shutil.rmtree(directory, onexc=_remove_readonly)
                 except OSError:
                     failed_dirs.append(directory)
 
@@ -1090,7 +1132,7 @@ class SqliteJobStore:
                     if dry_run:
                         job_ids.append(job_id)
                     else:
-                        shutil.rmtree(directory)
+                        shutil.rmtree(directory, onexc=_remove_readonly)
                         job_ids.append(job_id)
                 except FileNotFoundError:
                     continue
@@ -1179,15 +1221,16 @@ class SqliteJobStore:
     # --- attempts --------------------------------------------------------------
 
     def add_attempt(self, a: Attempt) -> None:
-        marks = ", ".join("?" * 21)
+        marks = ", ".join("?" * 25)
         with self._store.transaction() as conn:
             conn.execute(
-                f"INSERT INTO attempts ({_ATTEMPT_COLUMNS}) VALUES ({marks})", _attempt_values(a)
+                f"INSERT INTO attempts ({_STORED_ATTEMPT_COLUMNS}) VALUES ({marks})",
+                _attempt_values(a),
             )
 
     def start_attempt(self, job: Job, a: Attempt) -> None:
         """The attempt row and the job row are one transaction."""
-        marks = ", ".join("?" * 21)
+        marks = ", ".join("?" * 25)
         with self._store.transaction() as conn:
             done = conn.execute(
                 "UPDATE jobs SET status = ?, finished_at = ?, data = ? WHERE id = ?",
@@ -1196,7 +1239,8 @@ class SqliteJobStore:
             if done.rowcount != 1:
                 raise KeyError(job.id)
             conn.execute(
-                f"INSERT INTO attempts ({_ATTEMPT_COLUMNS}) VALUES ({marks})", _attempt_values(a)
+                f"INSERT INTO attempts ({_STORED_ATTEMPT_COLUMNS}) VALUES ({marks})",
+                _attempt_values(a),
             )
 
     @staticmethod
@@ -1217,7 +1261,8 @@ class SqliteJobStore:
                 " outcome = ?, duration_s = ?, tokens_in = ?, tokens_out = ?, cost_usd = ?,"
                 " head_before = ?, tree_before = ?, log_tail = ?, pid = ?, exe_name = ?,"
                 " proc_started = ?, result = ?, spend_source = ?, decision = ?,"
-                " cost_estimated = ?"
+                " cost_estimated = ?, patch_unavailable = ?, containment = ?,"
+                " observed_model = ?, model_evidence = ?"
                 " WHERE job_id = ? AND n = ?",
                 (*values[2:], a.job_id, a.n),
             )
@@ -1229,7 +1274,7 @@ class SqliteJobStore:
 
     def attempts(self, job_id: str) -> builtins.list[Attempt]:
         rows = self._store.connection().execute(
-            f"SELECT {_ATTEMPT_COLUMNS} FROM attempts WHERE job_id = ? ORDER BY n", (job_id,)
+            f"SELECT {_STORED_ATTEMPT_COLUMNS} FROM attempts WHERE job_id = ? ORDER BY n", (job_id,)
         )
         return [_attempt(row) for row in rows.fetchall()]
 

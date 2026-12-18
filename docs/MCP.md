@@ -4,19 +4,21 @@ agent-router ships an MCP (Model Context Protocol) server. It lets a coding harn
 delegate jobs to another executor, follow their progress and rate the results — without
 leaving the harness chat.
 
-The server talks to the local gateway over HTTP and uses the client token. A running
-`agent-router serve` is required: without it the tools return an error saying the gateway
-is not running. Start the gateway before the harness, so the harness process can reach it.
+The server talks to the local gateway over HTTP and uses the client token, or the job-scoped
+credential when it runs inside a gateway job. A running `agent-router serve` is required: without
+it the tools return an error saying the gateway is not running. Start the gateway before the
+harness, so the harness process can reach it.
 
 ## Tools
 
-The server exposes exactly these 9 tools:
+The server exposes exactly these 10 tools:
 
 | Tool | Purpose |
 |---|---|
 | `submit_job` | Submit a job: prompt, working directory, mode, tier, kind, shadow task profile, caller, route, excluded pools, timeout, the reviewed job and an idempotency key |
 | `wait_job` | Wait for a job for 50 seconds by default, capped at 100 seconds, and return a compact result; `verbose=true` returns the full job record |
-| `job_result` | Get a compact job result without waiting; `verbose=true` returns the full job record |
+| `wait_many` | Wait until any of up to 50 jobs finishes or awaits approval, returning changed compact job records; `known` omits states already seen |
+| `job_result` | Get a compact job result by `job_id` or `request_id` without waiting or submitting work. `verbose=true` returns the full job record |
 | `job_progress` | Get live progress of a job: status and, while an attempt runs, its route, elapsed time, last sign of life, time left before the idle and hard-cap limits, and the end of the output |
 | `list_jobs` | List compact jobs: `id`, `status`, `route`, `mode`, `caller`, `created_at`, `finished_at` and `error_code`, optionally filtered by status, with a limit; `verbose=true` returns full job records |
 | `cancel_job` | Cancel a queued or running job |
@@ -24,24 +26,110 @@ The server exposes exactly these 9 tools:
 | `advice` | Ask which route a tier, mode or caller would take, optionally excluding pools or preferring routes |
 | `status` | Gateway snapshot: pool limits, spend and blocks (job state is in `list_jobs`) |
 
-Concurrent `wait_job` calls use dedicated worker slots. On first use in each event loop,
-the wait pool takes its capacity from the general worker pool (40 slots with AnyIO's
-defaults). Additional waits queue in arrival order, and their gateway timeout starts
-when a slot becomes available. Other tools and API routes use the general worker pool.
+Concurrent `wait_job` and `wait_many` calls use dedicated worker slots. On first use in each
+event loop, the wait pool takes its capacity from the general worker pool (40 slots with AnyIO's
+defaults). Additional waits queue in arrival order, and their gateway timeout starts when a slot
+becomes available. Each call takes exactly one slot: a `wait_many` call does not take one slot per
+job. Other tools and API routes use the general worker pool. The gateway wait routes and the
+progress lookup for a compact running result share dedicated worker capacity for store reads, so
+they can finish while the general pool is busy.
+
+## Advice reason codes
+
+Each entry in `advice.chosen` and `advice.excluded` has a stable `code` and a
+human-readable `reason`. Use the code to decide how to respond.
+
+| Code | Meaning |
+|---|---|
+| `behind_pace` | Usage is at or below the expected share for the controlling window |
+| `ahead_of_pace` | Usage exceeds the expected share for the controlling window |
+| `usage_unknown` | The pool is eligible and lacks enough usage data to calculate pace |
+| `route_disabled` | The route is disabled |
+| `harness_unavailable` | The configured harness is unavailable |
+| `model_unavailable_cooldown` | The route is cooling down after a model-unavailable report |
+| `error_cooldown` | The route is cooling down after consecutive errors |
+| `review_author` | The route shares the model group or pool of the reviewed job |
+| `tier_not_served` | The route does not serve the requested tier |
+| `mode_not_supported` | The route does not support the requested mode |
+| `excluded_for_job` | The job excludes the route or pool |
+| `caller_pool` | The route uses the caller's own pool |
+| `pool_limit_hit` | A job reported a usage limit and the pool is temporarily closed |
+| `window_exhausted` | A usage window is at or above its blocking threshold |
+| `reserve` | Remaining usage is reserved for jobs at a higher tier |
+| `at_capacity` | The route or its pool is at its `max_parallel` limit; the job waits for a slot |
+
+In `status`, an active pool closure has `block.code = "pool_limit_hit"`. A blocked
+window has `windows[].code = "window_exhausted"`. An unblocked window has a null
+code. Usage read failures, including missing credentials, are reported separately
+in `usage.last_error` for pools with a usage source.
+
+## Waiting for several jobs
+
+`wait_many(job_ids, timeout_s, known)` waits until **any** requested job reaches a terminal state
+or `awaiting_approval`, then returns immediately. It does not wait for all jobs. The response
+contains compact records for every job that settled by then and the current status of each other
+requested job. If no job settles, the response arrives when the timeout expires. A timeout of zero
+returns the current states without waiting; the default is 50 seconds and values over 100 seconds
+are capped at 100.
+
+Pass `known` as an object mapping job ids to statuses from an earlier response to receive only
+changes. Entries whose status is unchanged are omitted. Already known terminal or approval states
+do not trigger an immediate return, so repeated polling can wait for another job:
+
+```json
+{"j_1": "completed", "j_2": "running", "j_3": "queued"}
+```
+
+With no `known`, every requested job is returned. The response has one `jobs` array in the same
+order as `job_ids`. Duplicate or unknown ids, more than 50 ids and invalid timeouts are rejected.
+Every `known` key must be in `job_ids`, and every value must be a valid job status.
 
 ## Compact job results
 
-By default, `wait_job` and `job_result` return only `id`, `status`, `route`, `text`,
-`changed_files`, `changed_files_total` and `error`. The `changed_files` list contains at most
-the first 20 entries, and `changed_files_total` gives the full count. Both fields are `null`
-when the job has no changed-file list. For a job whose status is `failed`, the compact result
-also includes the last 20 lines of `log_tail`.
-A compact `wait_job` that returns while the job is still `running` also includes a short
+Pass exactly one identifier to `job_result`. To recover a job after a lost submit response,
+call it with `{"request_id": "your-submit-key"}`. The lookup uses the same caller resolution
+as `submit_job`. For an unrecognized client, pass the same `caller` you used when submitting
+or omit it if the submit had no caller. A missing key in that namespace returns `not_found`.
+
+Set `result_path` on a read-mode `submit_job` to save a successful answer as UTF-8.
+Use a relative path inside `cwd` with an existing parent directory. Set `overwrite=true`
+to replace an existing file. Both result tools return `result_path`,
+`result_size` in bytes and `result_head` with up to five lines from the first 1,000
+characters. Size and preview are null until publication succeeds. For file results,
+`text` and the log tail are suppressed by default. Use `include_text=true` to include
+the answer, or `include_text=false` to suppress the answer for any job.
+
+The base compact response from `wait_job` and `job_result` includes `id`, `status`, `route`,
+`text`, `changed_files`, `changed_files_total` and `error`; write jobs also include
+`no_changes`. The `changed_files` list contains at most the first 20 entries, and
+`changed_files_total` gives the full count. Both fields are `null` when the job has no
+changed-file list. For a job whose status is `failed`, the compact result also includes the
+last 20 lines of `log_tail` when text is enabled. A compact review result also includes
+`same_model: true` when the review and reviewed job provably ran the same model;
+otherwise the key is omitted.
+A compact `wait_job` that returns while the job is still `running` and text is enabled includes a short
 `progress` summary of the running attempt: route, elapsed seconds, last sign of life and the
 last output line; `job_progress` returns the full live progress including the output tail.
 
 Pass `verbose=true` to either tool to return the complete gateway job record, including the
-full `changed_files` list, `log_tail`, attempts and timestamps.
+full `changed_files` list, `log_tail`, attempts and timestamps. Every attempt has
+`observed_model` and `model_evidence`. Evidence is `reported` when harness output names the model
+that produced the run, `argument` when only the model CLI argument is known, or `unknown` when
+neither is available; `observed_model` is `null` for `unknown`.
+
+For a job with `review_of`, `same_model` is true only when the latest review and reviewed attempts
+both have `reported` evidence and non-empty model identifiers equal after trimming surrounding
+whitespace and applying Unicode case folding. Argument-only and unknown evidence never qualify,
+and different reported names remain different even when their routes share a configured model
+group. The flag only informs the caller: it does not change status, routing exclusions or retries,
+and does not submit another job.
+
+`wait_many` always returns bounded compact records: `id`, `status`, `route`, `text`,
+`text_truncated`, `changed_files`, `changed_files_total`, `changed_files_truncated` and `error`.
+There are at most 50 records. Each record has at most the first 20 changed paths and at most 8 KiB
+of UTF-8 inline result text; the truncation flags say when either was shortened. A file result also
+contains `result_path`, `result_size` and `result_head`, with `text` set to null. It has no `verbose`
+mode.
 
 ## Job modes and tiers
 
@@ -81,15 +169,34 @@ full `changed_files` list, `log_tail`, attempts and timestamps.
   and the constraints. Do not submit a second write job in the same directory until
   the first one has finished.
 
+## Jobs cannot submit nested jobs
+
+A running gateway job receives `AGENT_ROUTER_JOB_TOKEN` in its environment, and its
+`AGENT_ROUTER_TOKEN` is replaced with the same credential for the HTTP MCP configurations below.
+The CLI and the stdio MCP server use that credential instead of `client.token` for client
+operations; MCP-over-HTTP forwards the credential supplied by the client. The gateway therefore
+knows which job is making the request. `submit_job` with a job credential fails with `nested_job`
+and names the parent job; no child is queued, even for a write in the same repository. Other client
+tools still work.
+
+The credential is random, is replaced for each attempt, and stops working when its attempt or job
+ends or the gateway restarts. It does not grant admin access. This rule applies only to new gateway
+jobs: the harness can still use its own sub-agents and subprocesses.
+
+Jobs run as the same OS user as the gateway and can read the global token files. A process that
+deliberately uses `client.token` can bypass nested-job detection, and one that uses `admin.token`
+can perform admin actions. The credential policy handles normal CLI and MCP delegation; it does not
+provide OS-level isolation.
+
 ## Approvals stay with the human
 
 The server has no `approve`, `deny`, `calibrate` or `unblock` tools, and it never will.
 A job that needs approval waits until a human approves it with `agent-router approve`,
-denies it with `agent-router deny` or does either in the dashboard; `wait_job` returns as
-soon as the job awaits approval. A denied route makes the job look for another one; when
-the approval deadline passes, the job ends `declined` with `approval_expired`. The MCP
-server authenticates with the client token, never the admin token, so a harness cannot
-approve its own jobs.
+denies it with `agent-router deny` or does either in the dashboard; `wait_job` and `wait_many`
+return as soon as a job awaits approval. A denied route makes the job look for another one; when
+the approval deadline passes, the job ends `declined` with `approval_expired`. The MCP tools
+expose no admin operation. The same-user access to `admin.token` described above remains part of
+the trust model.
 
 ## Accepting results
 
@@ -216,6 +323,9 @@ approval_mode = "approve"
 
 [mcp_servers.agent-router.tools.wait_job]
 approval_mode = "approve"
+
+[mcp_servers.agent-router.tools.wait_many]
+approval_mode = "approve"
 ```
 
 Keep `submit_job`, `cancel_job` and `rate_job` on the default prompt. Setting
@@ -270,7 +380,7 @@ load the MCP servers of your user configuration — this one among them.
 
 ## Connecting over HTTP
 
-The same 9 tools are also served over Streamable HTTP at `http://127.0.0.1:<port>/mcp`
+The same 10 tools are also served over Streamable HTTP at `http://127.0.0.1:<port>/mcp`
 on the same server and port as the REST API (loopback only), enabled by default. HTTP
 and stdio expose the same tool set and return identical results. Choose per harness:
 
@@ -289,9 +399,10 @@ route is then not served at all (404).
 
 HTTP clients authenticate with `Authorization: Bearer <token>` using the client token:
 the `client.token` file in the gateway home directory (the path `agent-router init`
-prints; `AGENT_ROUTER_HOME` overrides the directory). The admin token is accepted too,
-as on the client API, but gives the tools nothing more: they always call the gateway
-with the client token, so keep the admin token out of harness configs. The dashboard
+prints; `AGENT_ROUTER_HOME` overrides the directory). A gateway job uses its
+`AGENT_ROUTER_JOB_TOKEN` value instead. The admin token is accepted too, as on the client API,
+but gives the tools nothing more; keep it out of harness configs. Tool calls forward the same
+credential to the gateway, which preserves job identity and enforces `nested_job`. The dashboard
 session cookie gives no access to `/mcp`.
 
 Pass the token through an environment variable, never as a literal value in a config

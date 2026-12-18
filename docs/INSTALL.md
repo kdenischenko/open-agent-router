@@ -11,7 +11,7 @@ been checked live there.
 
 ## 0. What you need first
 
-- Python 3.12, [uv](https://docs.astral.sh/uv/), and git.
+- Python 3.14 or newer, [uv](https://docs.astral.sh/uv/), and git.
 - At least one harness, installed and signed in using its own method:
 
 | Harness | Executable | Authentication | Pool in config |
@@ -268,14 +268,54 @@ Open the file whose path was printed by `init`. At minimum, configure the follow
    Both local kinds (`systemone` and `ollama`) ask Ollama to keep the model loaded for 30 minutes.
    Set `timeout_s` high enough to cover a cold model load, which can happen after a longer idle
    period. A model can have its own `min_confidence` and `live = false` (only for `classifier eval`).
-   The third kind, `openai`, talks to any OpenAI-compatible chat completions server. A model outside
+   The third kind, `openai`, talks to an OpenAI-compatible chat completions server. A model outside
    loopback needs `url = "https://..."` and `api_key_env = "<VARIABLE>"`. Examples for every kind,
    the privacy note and measured results are in [CLASSIFIER.md](CLASSIFIER.md). The old
    single-model form (`kind`, `url`, `model`, and `timeout_s` directly in `[classifier]`) still
    works; do not mix it with `[[classifier.models]]`. `kind = "none"` disables the classifier.
+
+   A complete `shadow` configuration for a local OpenAI-compatible router is:
+
+   ```toml
+   [classifier]
+   mode = "shadow"
+   primary = "local-router"
+   min_confidence = 0.6
+   write_floor = "standard"
+
+   [[classifier.models]]
+   id = "local-router"
+   kind = "openai"
+   url = "http://127.0.0.1:8000/v1"
+   model = "<model name>"
+   timeout_s = 5
+   # api_key_env = "LOCAL_ROUTER_API_KEY"  # if the server requires a key
+   ```
+
+   Set `model` to the name the server expects. If it requires authorization, uncomment
+   `api_key_env` and set that environment variable to the key for the gateway process; otherwise
+   omit `api_key_env`. The gateway sends `POST {url}/chat/completions` with
+   `response_format.type = "json_schema"` and `json_schema.strict = true`. The endpoint must
+   accept this strict JSON schema: a closed object with required `tier` (`cheap`, `standard`, or
+   `strong`) and numeric `confidence` fields. A server that rejects the request produces the vote
+   error `http_<status>` (for example `http_400`). A server that ignores the schema but returns
+   HTTP 200 produces `bad_answer` if its content is not a JSON object with a valid tier and a
+   confidence from 0 to 1. Such a server lacks the strict structured-output support this backend
+   requires; the gateway does not retry without the schema.
+
+   No live router or engine was tested for acceptance of this strict schema. Check that your
+   router forwards `response_format` with `json_schema.strict = true` to an engine that can
+   return a response matching the schema. Submit jobs in `shadow` mode and run
+   `agent-router classifier report` to confirm that the configured model records successful votes
+   and to inspect any errors.
+
    Enable `active` mode after a week of `shadow` data and checking
-   `agent-router classifier report`. If the classifier does not respond within `wait_s` (by
-   default, the `primary` timeout plus 0.5 seconds), the job starts with `standard`.
+   `agent-router classifier report` (see [classifier reporting](CLASSIFIER.md#measuring)). In
+   `shadow` mode, votes and errors are only recorded. In `active` mode, a missing, failed, or
+   low-confidence primary vote gives the job `standard`; write jobs remain at or above
+   `write_floor`. If the classifier does not respond within `wait_s` (by default, the `primary`
+   timeout plus 0.5 seconds), the job starts with `standard`. An unavailable classifier never
+   rejects a job.
 
    Local rules record a shadow profile at submit. Add one or more OpenAI-compatible extractors
    using `[[task_profile.extractors]]` and pick their primary by ID in `[task_profile]`.
@@ -468,6 +508,13 @@ Open the file whose path was printed by `init`. At minimum, configure the follow
       the limits page;
     - `POST /api/v1/usage/refresh` with the admin token and an optional `{"pool": "<id>"}` body.
 
+    The CLI names the pool (or all pools) and shows the elapsed seconds while it waits, up to 65
+    seconds for one pool or 65 seconds per pool with a source outside `manual` mode for an
+    all-pools pass. If the refresh request times out but the gateway answers a short follow-up
+    request, the command exits `4` with `usage refresh may still be running`; any read still in
+    progress finishes, and `agent-router status` or a later refresh shows the recorded result.
+    A gateway that does not answer the follow-up either is `gateway unavailable` with exit code `5`.
+
     A pool whose last read (successful or not) is younger than 60 seconds is skipped with the
     reason `too_soon`; a pool in manual mode is never read and shows no button. A successful read
     is recorded the way a manual calibration is: the newest observation of a window wins.
@@ -503,6 +550,36 @@ Open the file whose path was printed by `init`. At minimum, configure the follow
     version expects: update agent-router to a version that understands the new shape, or switch the
     pool to `mode = "manual"` in `[pools.usage]` and calibrate its windows by hand until then. See
     [TROUBLESHOOTING.md](TROUBLESHOOTING.md#usage-sources-do-not-refresh) for the fixes.
+
+    **Plan renewals (optional).** Add a `[pools.renewal]` sub-table after the pool's windows and
+    usage source to record the plan's billing cycle:
+
+    ```toml
+    [pools.renewal]
+    renews_on = 2027-01-04  # the first renewal date
+    period = "monthly"      # "monthly" (default) or "yearly"
+    warn_before_days = 7    # default 7; 0 warns on the renewal date
+    ```
+
+    `renews_on` is an ISO date, either a TOML date or a `YYYY-MM-DD` string. The next renewal stays
+    on that anchor's day where the month has it, otherwise on the last day of the month; a yearly
+    February 29 renewal uses February 28 in non-leap years. The renewal date itself is day zero,
+    and the following day rolls the next cycle forward. Window quota resets are separate and are
+    never used as the billing date.
+
+    `agent-router status` prints the next renewal, days left and whether the warning threshold has
+    been reached. When Codex reports `planType`, the same output shows it as a plan hint next to the
+    pool. At startup and then hourly, a gateway with a configured renewal checks whether
+    `days_left <= warn_before_days` and publishes `pool.renewal_warning` with exactly `{pool,
+    renews_on, days_left}`. The published cycle date is kept in the gateway store, so repeated
+    checks and restarts do not send the same warning again; the next renewal cycle can warn once
+    again. Existing JSONL and webhook sinks receive the event. A webhook `events` filter must
+    include `pool.renewal_warning` to forward it.
+
+    No current usage source exposes the billing renewal or expiry date. Enter it once in the pool
+    config and restart after changing it. Usage collectors do not read credentials or call private
+    billing APIs to discover renewal dates; only metadata a supported source already exposes, such
+    as Codex `planType`, is collected automatically.
 
 11. **Notifications (optional).** The `webhook` event sink posts gateway events to an HTTP
     endpoint, for example an [ntfy](https://ntfy.sh) topic:
@@ -854,8 +931,12 @@ agent-router wait <job-id>
 ```
 
 `advice` shows which routes are suitable and why the others are excluded: the gateway's own
-choice, the one a job without `--route` gets. To run elsewhere, pin `--route`; excluding
-pools or preferring routes is rejected with `routing_override`. `run --no-wait` prints the
+choice, the one a job without `--route` gets. The pool lines above the routes show each
+window's used share, elapsed share, gap to pace and reset time. Check these lines before
+pinning `--route`, before starting a batch and again during a long batch.
+
+To run elsewhere, pin `--route`; excluding pools or preferring routes is rejected with
+`routing_override`. `run --no-wait` prints the
 job id. The template routes have `confirm = true`, so the job waits until you
 approve it with `agent-router approve` or on the dashboard; a route with `confirm = false`
 starts at once. Without `--no-wait`, `run` waits up to 100 seconds and prints

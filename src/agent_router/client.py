@@ -21,6 +21,12 @@ WAIT_READ_MARGIN_S = 15.0
 class GatewayUnavailable(Exception): ...
 
 
+class GatewayReadTimeout(GatewayUnavailable): ...
+
+
+class _ReadTimeout(Exception): ...
+
+
 class GatewayError(Exception):
     status: int
     code: str | None
@@ -101,9 +107,14 @@ class _UrllibClient:
             # the long read timeout of a /wait must not delay connecting
             if connection.sock is not None:
                 connection.sock.settimeout(read_timeout)
-            connection.request(method, _request_path(parsed), body=data, headers=request_headers)
-            response = connection.getresponse()
-            return _UrllibResponse(response.status, response.read())
+            try:
+                connection.request(
+                    method, _request_path(parsed), body=data, headers=request_headers
+                )
+                response = connection.getresponse()
+                return _UrllibResponse(response.status, response.read())
+            except TimeoutError as exc:
+                raise _ReadTimeout from exc
         finally:
             connection.close()
 
@@ -136,8 +147,10 @@ class GatewayClient:
             connect, read = timeout
             kwargs["timeout"] = timeout if httpx is None else httpx.Timeout(connect, read=read)
         errors = (urllib.error.URLError, OSError, TimeoutError, http.client.HTTPException)
+        read_timeouts: tuple[type[BaseException], ...] = (_ReadTimeout,)
         if httpx is not None:
             errors += (httpx.HTTPError,)
+            read_timeouts += (httpx.ReadTimeout,)
         try:
             response = self.client.request(
                 method,
@@ -145,6 +158,8 @@ class GatewayClient:
                 headers={"Authorization": f"Bearer {self.token}"},
                 **kwargs,
             )
+        except read_timeouts as exc:
+            raise GatewayReadTimeout("gateway read timeout") from exc
         except errors as exc:
             raise GatewayUnavailable("gateway unavailable") from exc
         if 300 <= response.status_code < 400:
@@ -192,4 +207,11 @@ class GatewayClient:
         *,
         timeout: tuple[float, float | None] | None = None,
     ) -> dict:
-        return self._request("POST", path, json={} if body is None else body, timeout=timeout)
+        if timeout is None and path.endswith("/wait"):
+            wait_s = (body or {}).get("timeout")
+            if isinstance(wait_s, int | float) and math.isfinite(wait_s):
+                # long wait: the default read timeout (5 s) will not be enough
+                read = min(max(float(wait_s), 0.0), WAIT_CAP_S) + WAIT_READ_MARGIN_S
+                timeout = (self.timeout, read)
+        extra = {} if timeout is None else {"timeout": timeout}
+        return self._request("POST", path, json={} if body is None else body, **extra)

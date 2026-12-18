@@ -5,7 +5,7 @@ open an issue before a large change — it saves both of us time.
 
 ## Setup
 
-Windows, Python 3.12 and [uv](https://docs.astral.sh/uv/):
+Windows, Python 3.14 or newer and [uv](https://docs.astral.sh/uv/):
 
 ```
 git clone https://github.com/kdenischenko/open-agent-router.git

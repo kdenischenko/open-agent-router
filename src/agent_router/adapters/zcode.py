@@ -16,6 +16,7 @@ from pathlib import Path
 
 from agent_router.adapters.base import (
     MAX_ARG_CHARS,
+    ModelObservation,
     RunOutcome,
     as_int,
     executable,
@@ -129,6 +130,11 @@ def _stderr_error(stderr: str) -> str | None:
             message = line[len("Error: ") :].strip()
             return _SIGN_IN_ERROR if _NO_SIGN_IN in message else message
     return None
+
+
+def _run_selection(stdout: str) -> Selection | None:
+    events, _ = json_lines(stdout)
+    return next((run_selection(event) for event in events if run_selection(event)), None)
 
 
 class ZCodeAdapter:
@@ -250,6 +256,10 @@ class ZCodeAdapter:
             session_id=session_id,
         )
 
+    def observe_model(self, stdout: str, model: str) -> ModelObservation:
+        used = _run_selection(stdout)
+        return ModelObservation() if used is None else ModelObservation.reported(format_model(used))
+
     def check_model(self, parsed: RunOutcome, model: str, stdout: str) -> RunOutcome:
         """A run that did not prove to use the route's model is an error: ZCode falls back silently.
 
@@ -257,8 +267,7 @@ class ZCodeAdapter:
         """
         if parsed.status != "ok":
             return parsed
-        events, _ = json_lines(stdout)
-        used = next((run_selection(event) for event in events if run_selection(event)), None)
+        used = _run_selection(stdout)
         expected = parse_model(model)
         if used == expected:
             return parsed

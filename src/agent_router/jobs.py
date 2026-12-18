@@ -8,7 +8,7 @@ import secrets
 from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Literal
 
 from agent_router.config import TIERS, Config, Mode, SpendSource, TaskSettings, Tier
@@ -67,6 +67,8 @@ class JobRequest:
     # idempotency key of the caller: a repeated submit with the same key gets the existing job
     request_id: str | None = None
     task_profile: TaskProfile | None = None
+    result_path: str | None = None
+    overwrite: bool = False
 
 
 @dataclass
@@ -88,17 +90,21 @@ class Job:
     cancel_requested: bool = False
     text: str | None = None
     changed_files: tuple[str, ...] | None = None
+    no_changes: bool | None = None
     violations: tuple[str, ...] = ()
     error_code: str | None = None
     error_message: str | None = None
     classifier_tier: Tier | None = None
     classifier_confidence: float | None = None
     runner: str = "local"
+    same_model: bool = False  # review and reviewed attempts reported the same normalized model
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     finished_at: datetime | None = None
     prompt_sha256: str | None = None  # hex sha256 of the UTF-8 prompt; same prompt, same hash
     prompt_chars: int | None = None  # prompt length in characters
     tier_pending: bool = False  # tier undecided: awaiting the primary vote or the wait_s deadline
+    result_size: int | None = None
+    result_head: str | None = None
     worktree_project: str | None = None
 
 
@@ -175,6 +181,10 @@ class Attempt:
     spend_source: SpendSource | None = None
     decision: dict | None = None  # snapshot of the route decision; None — an old row
     cost_estimated: bool = False  # cost_usd estimated from price_file, not reported by the harness
+    containment: str | None = None  # for a POSIX group, the recorded PID is also its group ID
+    patch_unavailable: str | None = None  # capture_failed or patch_too_large
+    observed_model: str | None = None
+    model_evidence: Literal["reported", "argument", "unknown"] = "unknown"
 
 
 Outcome = Literal["ok", "limit", "error", "timeout", "cancelled", "gateway_restarted"]
@@ -202,6 +212,7 @@ class AttemptResult:
     survived: bool = False  # the harness process survived the stop
     model_unavailable: bool = False  # the harness reported the route's model as unavailable
     content_rejected: bool = False  # the provider refused the request on content grounds
+    timeout_kind: Literal["hard", "idle"] | None = None
 
 
 class RequestRejected(Exception):
@@ -321,6 +332,47 @@ class CheckedDirectory:
     repo_root: Path | None
 
 
+def check_result_path(
+    req: JobRequest, cwd: Path, tasks: TaskSettings, *, recovering: bool = False
+) -> Path:
+    """Resolve the destination against the checked job directory."""
+    raw = req.result_path or ""
+    path = Path(raw)
+    windows = PureWindowsPath(raw)
+    if (
+        not path.parts
+        or windows.anchor
+        or ".." in windows.parts
+        or any(":" in part or part.endswith((".", " ")) for part in windows.parts)
+        or any(PureWindowsPath(part).is_reserved() for part in windows.parts)
+        or "\x00" in raw
+    ):
+        raise RequestRejected(
+            "bad_result_path", "result_path must be a relative file path inside cwd"
+        )
+    try:
+        parent = check_cwd(cwd / path.parent, tasks)
+        if not _Lineage(parent).under(cwd):
+            raise RequestRejected("bad_result_path", "result_path is outside cwd")
+        target = parent / path.name
+        if target.is_symlink() or target.is_junction():
+            raise RequestRejected("bad_result_path", "result_path points to a link")
+        if target.exists():
+            if not req.overwrite and not (recovering and target.is_file()):
+                raise RequestRejected("result_exists", "result_path already exists")
+            if not target.is_file():
+                raise RequestRejected("bad_result_path", "result_path must point to a file")
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise RequestRejected("bad_result_path", "result_path is not accessible") from exc
+    except RequestRejected as exc:
+        if exc.code != "cwd_not_allowed":
+            raise
+        raise RequestRejected(
+            "bad_result_path", "result directory is not allowed or missing"
+        ) from exc
+    return target
+
+
 def routing_override(
     exclude_pools: Collection[str], prefer_routes: Collection[str], route: str | None
 ) -> str | None:
@@ -386,6 +438,12 @@ def validate_request_directory(req: JobRequest, config: Config) -> CheckedDirect
                 "bad_timeout", f"timeout_s out of range {TIMEOUT_MIN_S}..{TIMEOUT_MAX_S}"
             )
     resolved = check_cwd(req.cwd, tasks)
+    if req.result_path is not None:
+        if req.mode != "read":
+            raise RequestRejected("bad_result_path", "result_path requires read mode")
+        check_result_path(req, resolved, tasks)
+    elif req.overwrite:
+        raise RequestRejected("bad_result_path", "overwrite requires result_path")
     try:
         root = repo_root(resolved)
     except WorktreeError as exc:  # git failure, not "outside git": attempts would skip snapshots

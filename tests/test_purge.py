@@ -18,6 +18,8 @@ from agent_router.ledger import window_state
 from agent_router.periods import parse_duration
 from agent_router.spend import SpendEntry
 from agent_router.store import CounterSample, Observation, open_store
+from agent_router.worktree import capture_after, capture_before
+from helpers import make_git_repo, requires_git
 
 NOW = datetime(2026, 11, 21, 12, tzinfo=UTC)
 CUTOFF = NOW - timedelta(days=30)
@@ -158,6 +160,25 @@ def test_purge_dry_run_then_deletes_old_terminal_jobs_and_related_data(
     assert spend_before.requests == 1
 
 
+@requires_git
+def test_purge_removes_readonly_capture_objects(jobstore, tmp_path: Path) -> None:
+    old = make_job(
+        "j_0123456789ab", "completed", NOW - timedelta(days=41), NOW - timedelta(days=32)
+    )
+    jobstore.create(old)
+    repo = make_git_repo(tmp_path / "repo")
+    directory = job_directory(tmp_path, old.id)
+    artifacts = directory / "attempt-1"
+    capture_before(repo, artifacts)
+    (repo / "README.md").write_bytes(b"after\n")
+    assert capture_after(repo, artifacts) is None
+    assert any(path.is_file() for path in (artifacts / "revert-objects").rglob("*"))
+
+    assert jobstore.purge(CUTOFF, tmp_path / "jobs") == ([old.id], [])
+
+    assert not directory.exists()
+
+
 def test_cli_purge_reports_locked_directory_and_retries_after_unlock(
     config, home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -186,12 +207,12 @@ def test_cli_purge_reports_locked_directory_and_retries_after_unlock(
     remove = jobstore_module.shutil.rmtree
     locked = True
 
-    def fail_locked(path: Path) -> None:
+    def fail_locked(path: Path, *, onexc) -> None:
         nonlocal locked
         if Path(path) == blocked_dir and locked:
             locked = False
             raise OSError("locked")
-        remove(path)
+        remove(path, onexc=onexc)
 
     monkeypatch.setattr(jobstore_module.shutil, "rmtree", fail_locked)
     runner = CliRunner()
@@ -233,7 +254,7 @@ def test_purge_retries_after_partial_removal(
 
     remove = jobstore_module.shutil.rmtree
 
-    def remove_one_file_then_fail(path: Path) -> None:
+    def remove_one_file_then_fail(path: Path, *, onexc) -> None:
         (directory / "prompt.md").unlink()
         raise OSError("locked")
 
@@ -296,7 +317,7 @@ def test_purge_does_not_count_failed_orphan_removal(
     set_tree_mtime(orphan, NOW - timedelta(days=40))
     from agent_router import jobstore as jobstore_module
 
-    def fail_removal(path: Path) -> None:
+    def fail_removal(path: Path, *, onexc) -> None:
         raise OSError("locked")
 
     monkeypatch.setattr(jobstore_module.shutil, "rmtree", fail_removal)

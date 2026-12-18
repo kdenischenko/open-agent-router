@@ -57,6 +57,25 @@ _RESET_AT = re.compile(
 )
 
 
+ModelEvidence = Literal["reported", "argument", "unknown"]
+
+
+@dataclass(frozen=True)
+class ModelObservation:
+    observed_model: str | None = None
+    model_evidence: ModelEvidence = "unknown"
+
+    @classmethod
+    def reported(cls, model: str) -> ModelObservation:
+        value = model.strip()
+        return cls(value or None, "reported" if value else "unknown")
+
+    @classmethod
+    def argument(cls, model: str) -> ModelObservation:
+        value = model.strip()
+        return cls(value or None, "argument" if value else "unknown")
+
+
 @dataclass(frozen=True)
 class RunOutcome:
     status: Literal["ok", "error", "limit"]
@@ -96,6 +115,9 @@ class Adapter(Protocol):
     # optional: `quiet_while_working: bool` (False when absent) marks a harness that stays
     # silent while it works; the runner then counts CPU time and changed files as activity,
     # so such a harness is not stopped as idle while it is still doing something
+
+    # optional: `observe_model(stdout, model) -> ModelObservation` reports the model named by
+    # the harness output, or only the CLI model argument when the output cannot prove it
 
     # optional: `check_model(parsed, model, stdout) -> RunOutcome` sees a run that parsed as ok
     # and may reject it; the dispatcher calls it with the route's model, for a harness that can

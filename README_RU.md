@@ -14,7 +14,7 @@ Claude Code, Kimi Code, OpenCode, Codex, Cline, ZCode, — а локальный
 [![PyPI](https://img.shields.io/pypi/v/open-agent-router.svg)](https://pypi.org/project/open-agent-router/)
 [![CI](https://github.com/kdenischenko/open-agent-router/actions/workflows/ci.yml/badge.svg)](https://github.com/kdenischenko/open-agent-router/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/kdenischenko/open-agent-router/blob/main/LICENSE)
-[![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org)
+[![Python 3.14 или новее](https://img.shields.io/badge/python-3.14%2B-blue.svg)](https://www.python.org)
 [![Windows | Linux | macOS (experimental)](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS%20(experimental)-blue.svg)](https://github.com/kdenischenko/open-agent-router#platforms)
 [![Status: alpha](https://img.shields.io/badge/status-alpha-orange.svg)](https://github.com/kdenischenko/open-agent-router/blob/main/ROADMAP.md)
 
@@ -64,7 +64,7 @@ Claude Code, Kimi Code, OpenCode, Codex, Cline, ZCode, — а локальный
 
 ## Быстрый старт
 
-Вам нужны Python 3.12, [uv](https://docs.astral.sh/uv/), git и хотя бы один установленный
+Вам нужны Python 3.14 или новее, [uv](https://docs.astral.sh/uv/), git и хотя бы один установленный
 harness — CLI агента, который выполняет работу, — например Kimi Code, OpenCode, Codex, Cline,
 Claude Code или ZCode, с выполненным входом в аккаунт.
 
@@ -192,6 +192,14 @@ Claude Code, OpenCode, Kimi Code, Cline, Codex и ZCode.
 Источник расхода, который даёт сбой или устаревает, отмечается соответствующим образом в
 `status`, `doctor` и на дашборде. Настройка описана в
 [docs/INSTALL.md](https://github.com/kdenischenko/open-agent-router/blob/main/docs/INSTALL.md).
+
+Пул может также нести дату продления тарифа в `[pools.renewal]`: первая дата `renews_on`,
+период `monthly` или `yearly` и `warn_before_days`. `agent-router status` показывает следующую
+дату, сколько дней осталось и состояние предупреждения, а также тип тарифа, если его сообщает
+Codex. На заданном пороге шлюз публикует `pool.renewal_warning` один раз за цикл продления,
+в том числе после перезапусков, чтобы webhook-приёмники могли предупредить вас до продления
+тарифа. Даты продления задаются вручную: сбросы квотных окон не считаются датами продления, и
+коллекторы не обращаются к закрытым API биллинга, чтобы их узнать.
 
 ## Классификатор уровней
 
@@ -326,7 +334,7 @@ Windows поддерживается и тестируется в CI и в ре�
 | `serve` | Запускает шлюз на `127.0.0.1` (`--port` переопределяет `server.port`); при `server.auto_update = true` сначала устанавливает последний релиз с PyPI и перезапускается на нём |
 | `self-update` | Устанавливает последний релиз с PyPI поверх установки шлюза через `uv tool install` |
 | `mcp` | Запускает MCP-сервер через stdio для агентов-оркестраторов |
-| `status` | Показывает расход пулов, ожидаемый темп, отставание, прогноз на сброс, длину периода и сброс окон в локальном времени |
+| `status` | Показывает расход пулов, ожидаемый темп, отставание, прогноз на сброс, длину периода и сброс окон в локальном времени; настроенные продления тарифов и подсказки типа тарифа Codex |
 | `advice` | Показывает подходящие маршруты для уровня (и `--mode read` или `write`) и причины исключения остальных: собственный выбор шлюза, тот, что получит автоматическая задача; `--review-of JOB_ID` показывает выбор для ревью этой задачи |
 | `calibrate POOL WINDOW PERCENT` | Записывает расход, показанный вашей подпиской; `--resets-at` или `--resets-in 10d` задаёт сброс фиксированного окна, для скользящего окна они не задаются (токен администратора) |
 | `usage refresh [POOL]` | Немедленно читает источники расхода и записывает их данные; без пула читаются все пулы с источником вне режима `manual`, а пул, прочитанный за последние 60 с, пропускается (токен администратора) |

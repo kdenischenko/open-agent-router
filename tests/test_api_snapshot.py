@@ -3,14 +3,14 @@ from __future__ import annotations
 import json
 import threading
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
 
 from agent_router import __version__
 from agent_router.api import create_app
-from agent_router.config_model import PoolUsage
+from agent_router.config_model import PoolRenewal, PoolUsage
 from agent_router.events import Event, EventBus
 from agent_router.jobstore import migrate_jobs_schema
 from agent_router.policy import PoolBlock
@@ -40,6 +40,8 @@ POOL_FIELDS = {
     "via_gateway",
     "counter_sampled_at",
     "usage",
+    "renewal",
+    "plan_type",
     "windows",
 }
 USAGE_FIELDS = {
@@ -73,6 +75,7 @@ WINDOW_FIELDS = {
     "estimated",
     "estimated_prices",
     "blocked",
+    "code",
     "note",
 }
 
@@ -154,6 +157,36 @@ def test_snapshot_usage_has_exact_fields_and_drift_state(config, store, clock):
     assert set(usage) == USAGE_FIELDS
     assert usage["missing_fields"] == ["monthly"]
     assert usage["format_changed"] is True
+
+
+def test_snapshot_reports_next_renewal_and_plan_type(config, store, clock):
+    pool = replace(
+        config.pools[2],
+        renewal=PoolRenewal(date(2026, 12, 4), "monthly", 7),
+    )
+    configured = replace(config, pools=(pool,))
+    snapshot = build_snapshot(configured, store, clock.now(), UTC)
+    state = UsageReadState(pool.id, plan_type="plus")
+
+    found = snapshot_json(snapshot, store, config=configured, usage_states={pool.id: state})[
+        "pools"
+    ][0]
+
+    assert found["renewal"] == {
+        "renews_on": "2026-12-04",
+        "days_left": 21,
+        "warning": False,
+    }
+    assert found["plan_type"] == "plus"
+
+
+def test_snapshot_without_renewal_or_plan_metadata_leaves_the_fields_empty(config, store, clock):
+    snapshot = build_snapshot(config, store, clock.now(), UTC)
+
+    found = snapshot_json(snapshot, store, config=config)["pools"][0]
+
+    assert found["renewal"] is None
+    assert found["plan_type"] is None
 
 
 def test_snapshot_window_has_its_period_and_forecast(config, store, clock):
@@ -241,11 +274,14 @@ def test_snapshot_json_values(config, store, clock):
     assert pools["kimi-code"]["block"] == {
         "until": (now + timedelta(hours=1)).isoformat(),
         "reason": "hit the limit",
+        "code": "pool_limit_hit",
     }
     go = pools["opencode-go"]
     assert go["blocked_by"] == "5h"
     assert go["blocked_until"] == (now + timedelta(hours=4)).isoformat()
     assert go["windows"][0]["blocked"] is True
+    assert go["windows"][0]["code"] == "window_exhausted"
+    assert week["code"] is None
     assert go["counter_sampled_at"] == (now - timedelta(minutes=2)).isoformat()
     json.dumps(snapshot_json(snapshot, store), allow_nan=False)
 
@@ -281,7 +317,17 @@ def test_advise_and_decision_json(config, store, clock):
         "claude-cli/sonnet",
         "opencode-cli/glm-5.3",
     ]
-    assert set(body["chosen"][0]) == {"route", "pool", "reason", "note"}
+    assert all(
+        set(item) == {"route", "pool", "reason", "note", "code"}
+        for item in body["chosen"] + body["excluded"]
+    )
+    assert [item["code"] for item in body["chosen"]] == [
+        "behind_pace",
+        "behind_pace",
+        "usage_unknown",
+        "usage_unknown",
+    ]
+    assert {item["code"] for item in body["excluded"]} == {"route_disabled", "tier_not_served"}
     excluded = {item["route"]: item["reason"] for item in body["excluded"]}
     assert excluded == {
         "cline/glm-5.3": "route disabled",

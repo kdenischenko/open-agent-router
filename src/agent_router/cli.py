@@ -11,6 +11,7 @@ import shlex
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 from datetime import UTC, datetime, timedelta
 from importlib import metadata
@@ -30,7 +31,7 @@ from agent_router.backup import (
 )
 from agent_router.cli_common import _config, _export_moment, _gateway, _request
 from agent_router.cli_jobs import _job_failure, _job_request
-from agent_router.client import GatewayClient, GatewayError, GatewayUnavailable
+from agent_router.client import GatewayClient, GatewayError, GatewayReadTimeout, GatewayUnavailable
 from agent_router.clock import SystemClock, format_age, format_local
 from agent_router.config import Config, ConfigError, home_dir
 from agent_router.diagnostics import (
@@ -56,6 +57,8 @@ from agent_router.usage_reader import usage_drift_warnings
 
 app = typer.Typer(no_args_is_help=True)
 _OLLAMA_TIMEOUT_S = 5.0
+_USAGE_REFRESH_READ_TIMEOUT_S = 65.0
+_USAGE_REFRESH_PROGRESS_INTERVAL_S = 1.0
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
@@ -130,7 +133,7 @@ def advice(
         help="Show the choice for a review of this job: the author's model and pool drop out",
     ),
 ) -> None:
-    """Show the gateway's own choice for a job and why the other routes are excluded."""
+    """Check pool pace and see the gateway's route choice before pinning or starting a batch."""
     params: dict[str, Any] = {"tier": tier, "caller": caller, "mode": mode}
     if exclude_pool:
         params["exclude_pools"] = exclude_pool
@@ -142,6 +145,22 @@ def advice(
     if result.get("status") == "draining":
         typer.echo("gateway: draining")
         typer.echo("waiting for jobs: " + (", ".join(result["running_jobs"]) or "none"))
+    for pool, windows in result.get("pool_summary", {}).items():
+        details = []
+        for window in windows:
+            used, expected, lag = window["used"], window["expected"], window["lag"]
+            usage = "usage unknown" if used is None else f"{used:.1%} used"
+            elapsed = "elapsed time unknown" if expected is None else f"{expected:.1%} elapsed"
+            if lag is None:
+                gap = "pace unknown"
+            elif lag == 0:
+                gap = "on pace"
+            else:
+                direction = "behind" if lag > 0 else "ahead of"
+                gap = f"{abs(lag) * 100:.1f} pp {direction} pace"
+            reset = window["resets_at"] or "unknown"
+            details.append(f"{window['id']}: {usage}, {elapsed}, {gap}, resets {reset}")
+        typer.echo(f"Pool {pool}: {' | '.join(details) or 'no windows'}")
     typer.echo(f"Tier: {result['tier']}")
     if result.get("mode"):
         typer.echo(f"Mode: {result['mode']}")
@@ -196,6 +215,12 @@ usage_app = typer.Typer(help="Read the usage sources of your plans")
 app.add_typer(usage_app, name="usage")
 
 
+def _usage_refresh_progress(target: str, started: float, stop: threading.Event) -> None:
+    while not stop.wait(_USAGE_REFRESH_PROGRESS_INTERVAL_S):
+        elapsed = max(0, int(time.monotonic() - started))
+        typer.echo(f"reading usage: {target} ({elapsed}s)", err=True)
+
+
 @usage_app.command("refresh")
 def usage_refresh(
     pool: str | None = typer.Argument(
@@ -204,7 +229,49 @@ def usage_refresh(
 ) -> None:
     """Read the usage sources now and record what they report."""
     body: dict[str, Any] = {} if pool is None else {"pool": pool}
-    result = _request(lambda: _gateway(admin=True).post("/api/v1/usage/refresh", body))
+    read_timeout = _USAGE_REFRESH_READ_TIMEOUT_S
+    if pool is None:
+        config = _config(home_dir())
+        eligible = sum(
+            pool.usage.source is not None and config.usage_mode(pool.id) != "manual"
+            for pool in config.pools
+        )
+        read_timeout *= max(1, eligible)
+    client = _gateway(admin=True)
+    target = pool or "all pools"
+    started = time.monotonic()
+    stop = threading.Event()
+    progress = threading.Thread(
+        target=_usage_refresh_progress,
+        args=(target, started, stop),
+        name="usage-refresh-progress",
+        daemon=True,
+    )
+    typer.echo(f"reading usage: {target} (0s)", err=True)
+    progress.start()
+
+    def read() -> dict:
+        try:
+            return client.post(
+                "/api/v1/usage/refresh",
+                body,
+                timeout=(5.0, read_timeout),
+            )
+        except GatewayReadTimeout as exc:
+            client.get("/api/v1/snapshot")
+            elapsed = max(0, int(time.monotonic() - started))
+            typer.echo(
+                f"usage refresh may still be running after {elapsed}s: {target}; "
+                "check agent-router status later",
+                err=True,
+            )
+            raise typer.Exit(4) from exc
+
+    try:
+        result = _request(read)
+    finally:
+        stop.set()
+        progress.join()
     for item in result.get("read", []):
         typer.echo(f"Read: {item['pool']} ({', '.join(item['windows'])})")
     for item in result.get("failed", []):

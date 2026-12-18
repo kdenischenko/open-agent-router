@@ -41,6 +41,7 @@ class UsageReadState:
     last_warning: str | None = None
     missing_fields: tuple[str, ...] = ()
     format_changed: bool = False
+    plan_type: str | None = None
 
 
 def usage_drift_warnings(
@@ -212,6 +213,7 @@ class UsageReader:
         except Exception:
             result = UsageRead(reason="error")  # a crashing source is a failed read
         warning = result.warning
+        plan_type = result.plan_type
         source_succeeded = result.ok
         found = []
         usable_fields = set()
@@ -228,7 +230,7 @@ class UsageReader:
         if not result.ok:
             reason = result.reason or "error"
             missing_event = self._mark(
-                pool_id, now, reason, warning, missing if source_succeeded else None
+                pool_id, now, reason, warning, missing if source_succeeded else None, plan_type
             )
             failed.append(PoolOutcome(pool_id, reason))
             self._bus.publish(
@@ -244,7 +246,7 @@ class UsageReader:
         for obs in found:
             with self._gateway.write_lock:
                 self._gateway.record_observation(obs)
-        missing_event = self._mark(pool_id, now, None, warning, missing)
+        missing_event = self._mark(pool_id, now, None, warning, missing, plan_type)
         for hook in list(self._gateway.after_calibration):
             # the same out-of-schedule counter check a manual calibration triggers
             with contextlib.suppress(Exception):
@@ -268,6 +270,7 @@ class UsageReader:
         reason: str | None,
         warning: str | None,
         missing_fields: tuple[str, ...] | None = None,
+        plan_type: str | None = None,
     ) -> tuple[str, ...] | None:
         with self._lock:
             previous = self._state[pool_id]
@@ -288,5 +291,6 @@ class UsageReader:
                 last_warning=warning,
                 missing_fields=fields,
                 format_changed=failures >= 3,
+                plan_type=plan_type or previous.plan_type,
             )
             return changed

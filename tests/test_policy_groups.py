@@ -18,6 +18,7 @@ from agent_router.policy import (
     Decision,
     Exclusion,
     PoolBlock,
+    ReasonCode,
     RouteRequest,
     RouteView,
     Snapshot,
@@ -106,13 +107,13 @@ def _decide_reference(request, snap, routes) -> Decision:
     for view in routes:
         reason = _exclusion(request, snap, view)
         if reason is not None:
-            excluded.append(Exclusion(view.route, reason))
+            excluded.append(Exclusion(view.route, *reason))
             continue
         item = snap.pools.get(view.route.pool)
         if item is None or not item.known or item.lag is None:
-            unknown.append(Choice(view.route, NO_DATA))
+            unknown.append(Choice(view.route, NO_DATA, ReasonCode.USAGE_UNKNOWN))
         else:
-            known.append((item.lag, Choice(view.route, _pace_reason(item))))
+            known.append((item.lag, Choice(view.route, *_pace_reason(item))))
     known.sort(key=lambda pair: (-pair[0], -pair[1].route.quality, pair[1].route.id))
     unknown.sort(key=lambda choice: (-choice.route.quality, choice.route.id))
     excluded.sort(key=lambda item: item.route.id)
@@ -158,10 +159,10 @@ def test_weight_shifts_by_points() -> None:
     decision = decide(CHEAP, snap, [RouteView(a, weight=-20.0), RouteView(b)])
     assert ids(decision) == ["b/1", "a/1"]
     assert reason_of(decision, "a/1") == (
-        "behind pace by 15 pp (week: 50% of time elapsed, 35% used, 50% left,"
+        "behind pace by 15 pp (week: 50% of time elapsed, 35% used, 50% of time left,"
         " forecast 70% at reset), weight −20"
     )
-    assert reason_of(decision, "b/1") == _pace_reason(snap.pools["b"])
+    assert reason_of(decision, "b/1") == _pace_reason(snap.pools["b"])[0]
 
 
 def test_negative_weight_never_helps_ahead_pool() -> None:
@@ -213,7 +214,7 @@ def test_prefer_is_absolute_inside_group() -> None:
     assert reason_of(decision, "oc/k").endswith(
         "; model kimi-k3.1-pro: pool opencode-go 2nd by preference"
     )
-    assert reason_of(decision, "oc/other") == _pace_reason(snap.pools["other"])
+    assert reason_of(decision, "oc/other") == _pace_reason(snap.pools["other"])[0]
 
 
 def test_group_sorted_by_leader_key() -> None:
@@ -259,7 +260,7 @@ def test_explicit_model_group_ignores_levers_and_reserve() -> None:
     request = RouteRequest("cheap", model_group="kimi-k3.1-pro", explicit=True)
     decision = decide(request, snap, group_views(kimi, oc, other, weight=-50.0, priority=3))
     assert ids(decision) == ["kimi/k"]
-    assert reason_of(decision, "kimi/k") == _pace_reason(kimi_status) + (
+    assert reason_of(decision, "kimi/k") == _pace_reason(kimi_status)[0] + (
         "; model kimi-k3.1-pro: pool kimi-code first by preference"
     )
     excluded = {item.route.id for item in decision.excluded}
@@ -272,7 +273,7 @@ def test_explicit_route_ignores_levers() -> None:
     request = RouteRequest("cheap", explicit=True)
     decision = decide(request, snap, [RouteView(a, priority=5, weight=-10.0)])
     assert ids(decision) == ["a/1"]
-    assert reason_of(decision, "a/1") == _pace_reason(snap.pools["a"])
+    assert reason_of(decision, "a/1") == _pace_reason(snap.pools["a"])[0]
     off = replace(a, enabled=False)
     decision = decide(request, snap, [RouteView(off, priority=5, weight=-10.0)])
     assert decision.chosen == ()

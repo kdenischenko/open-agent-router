@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from agent_router import registry
-from agent_router.auth import PanelAuth, Tokens
+from agent_router.auth import JobCredentials, PanelAuth, Tokens
 from agent_router.classifier import snapshot_classifier
 from agent_router.clock import Clock, to_utc
 from agent_router.config import Config, ConfigError, Mode, Pool, Tier, UsageSettings
@@ -24,11 +24,13 @@ from agent_router.pacing import PoolStatus, WindowPace, pool_status
 from agent_router.policy import (
     Decision,
     PoolBlock,
+    ReasonCode,
     RouteRequest,
     RouteView,
     Snapshot,
     decide,
 )
+from agent_router.renewal import renewal_state
 from agent_router.runner import LocalRunner
 from agent_router.settings_store import SqliteSettings
 from agent_router.spend import SpendReader
@@ -190,6 +192,7 @@ def _window_json(pace: WindowPace, now: datetime, observation_source: str | None
         "estimated": state.estimated,
         "estimated_prices": state.estimated_prices,
         "blocked": pace.blocked,
+        "code": ReasonCode.WINDOW_EXHAUSTED if pace.blocked else None,
         "note": state.note,
     }
 
@@ -247,6 +250,17 @@ def _usage_json(
     }
 
 
+def _renewal_json(pool: Pool, now: datetime, tz: tzinfo | None) -> dict[str, Any] | None:
+    if pool.renewal is None:
+        return None
+    state = renewal_state(pool.renewal, now, tz)
+    return {
+        "renews_on": state.renews_on.isoformat(),
+        "days_left": state.days_left,
+        "warning": state.warning,
+    }
+
+
 def _via_gateway(jobs: JobStore, status: PoolStatus) -> dict[str, Any]:
     """Pool spend via the gateway since the latest observation of any of its windows."""
     seen = [pace.state.observed_at for pace in status.windows if pace.state.observed_at]
@@ -276,6 +290,7 @@ def snapshot_json(
         block = snapshot.blocks.get(pool.id)
         sampled = store.last_counter(pool.id) if pool.counter else None
         observation_source = _pool_observation_source(pool)
+        usage_state = None if usage_states is None else usage_states.get(pool.id)
         pools.append(
             {
                 "id": pool.id,
@@ -289,13 +304,15 @@ def snapshot_json(
                 "reserve_hit": status.reserve_hit,
                 "block": None
                 if block is None
-                else {"until": _iso(block.until), "reason": block.reason},
+                else {"until": _iso(block.until), "reason": block.reason, "code": block.code},
                 "via_gateway": None if jobs is None else _via_gateway(jobs, status),
                 "counter_sampled_at": None if sampled is None else _iso(sampled.sampled_at),
                 "windows": [
                     _window_json(pace, snapshot.now, observation_source) for pace in status.windows
                 ],
                 "usage": _usage_json(pool, config, usage_states, snapshot.now),
+                "renewal": _renewal_json(pool, snapshot.now, snapshot.tz),
+                "plan_type": None if usage_state is None else usage_state.plan_type,
             }
         )
     result = {"now": _iso(snapshot.now), "pools": pools}
@@ -303,6 +320,22 @@ def snapshot_json(
         matched, compared = (0, 0) if jobs is None else jobs.classifier_agreement()
         result["classifier"] = snapshot_classifier(config.classifier, (matched, compared))
     return result
+
+
+def advice_pool_summary(snapshot: Snapshot) -> dict[str, list[dict[str, Any]]]:
+    return {
+        pool_id: [
+            {
+                "id": pace.window.id,
+                "used": pace.state.used,
+                "expected": pace.expected,
+                "lag": pace.lag,
+                "resets_at": _iso(pace.state.resets_at),
+            }
+            for pace in status.windows
+        ]
+        for pool_id, status in sorted(snapshot.pools.items())
+    }
 
 
 def decision_json(
@@ -315,6 +348,7 @@ def decision_json(
             "route": entry.route.id,
             "pool": entry.route.pool,
             "reason": entry.reason,
+            "code": entry.code,
             "note": getattr(entry, "note", None),
         }
 
@@ -364,6 +398,7 @@ class Gateway:
         self.bus = bus
         self.dispatcher = dispatcher
         self.jobs: JobStore | None = None if dispatcher is None else dispatcher.jobs
+        self.job_credentials = JobCredentials() if dispatcher is None else dispatcher.credentials
         self.waiters = AsyncWaiters()
         migrate_jobs_schema(store)
         self.settings = SqliteSettings(store)
@@ -400,8 +435,9 @@ class Gateway:
         The counter and gateway spend change only together with a bus event, and an event
         rebuilds the snapshot. Usage read state changes only together with a bus event
         too (a read publishes usage.read or usage.read_failed), so it is safe to gather
-        here. The cached pool dict is shared: do not modify it. Drain state is added to a fresh
-        outer dict because it changes independently of quota snapshots.
+        here. Active attempt counts are read separately on every call, and drain state is added
+        to a fresh outer dict because it changes independently of quota snapshots. The
+        cached pool dict is shared: do not modify it, and treat the result as read-only.
         """
         snapshot = self.snapshot()
         with self._view_lock:
@@ -415,7 +451,29 @@ class Gateway:
                     snapshot,
                     snapshot_json(snapshot, self.store, self.jobs, self.config, states),
                 )
-            return self._view[1] | self.drain_state()
+            view = self._view[1] | self.drain_state()
+        routes = {route.id: route.max_parallel for route in self.config.routes}
+        pools = {pool.id: pool.max_parallel for pool in self.config.pools}
+        if not any(routes.values()) and not any(pools.values()):
+            return view
+        route_running, pool_running = (
+            ({}, {}) if self.dispatcher is None else self.dispatcher.running_counts()
+        )
+        return {
+            **view,
+            "concurrency": {
+                "routes": {
+                    key: {"running": route_running.get(key, 0), "max_parallel": limit}
+                    for key, limit in routes.items()
+                    if limit is not None
+                },
+                "pools": {
+                    key: {"running": pool_running.get(key, 0), "max_parallel": limit}
+                    for key, limit in pools.items()
+                    if limit is not None
+                },
+            },
+        }
 
     def views(self) -> list[RouteView]:
         if self.dispatcher is not None:
@@ -429,9 +487,10 @@ class Gateway:
         mode: Mode | None = None,
         reviewed_route: str | None = None,
     ) -> Decision:
-        return advise(
-            self.config, self.snapshot(), tier, caller, mode, self.views(), reviewed_route
+        snapshot = (
+            self.snapshot() if self.dispatcher is None else self.dispatcher.routing_snapshot()
         )
+        return advise(self.config, snapshot, tier, caller, mode, self.views(), reviewed_route)
 
     def pool(self, pool_id: str) -> Pool | None:
         return next((pool for pool in self.config.pools if pool.id == pool_id), None)
@@ -452,7 +511,7 @@ class Gateway:
 
 
 class AsyncWaiters:
-    """Bus-to-asyncio bridge for waiting on a job (GET /api/v1/jobs/{id}/wait).
+    """Bus-to-asyncio bridge for job waits.
 
     Only the event loop thread touches the wait registry: notify from the bus thread
     merely schedules the wakeup via call_soon_threadsafe, so no lock is needed.
@@ -483,15 +542,25 @@ class AsyncWaiters:
     @contextlib.contextmanager
     def watch(self, job_id: str) -> Iterator[asyncio.Event]:
         """Registers the wait before the job is read; unregisters on exit, incl. on cancel."""
+        with self.watch_many((job_id,)) as changed:
+            yield changed
+
+    @contextlib.contextmanager
+    def watch_many(self, job_ids: Sequence[str]) -> Iterator[asyncio.Event]:
+        """One shared event wakes a multi-job wait without creating a task per job."""
         changed = asyncio.Event()
-        group = self._waiting.setdefault(job_id, set())
-        group.add(changed)
+        groups = []
+        for job_id in dict.fromkeys(job_ids):
+            group = self._waiting.setdefault(job_id, set())
+            group.add(changed)
+            groups.append((job_id, group))
         try:
             yield changed
         finally:
-            group.discard(changed)
-            if not group and self._waiting.get(job_id) is group:
-                del self._waiting[job_id]
+            for job_id, group in groups:
+                group.discard(changed)
+                if not group and self._waiting.get(job_id) is group:
+                    del self._waiting[job_id]
 
     def watching(self) -> int:
         return sum(len(group) for group in self._waiting.values())

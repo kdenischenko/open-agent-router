@@ -272,6 +272,11 @@ def test_advice_defaults_to_standard(runner: CliRunner, test_gateway: None) -> N
     assert result.exit_code == 0
     assert "standard" in result.output
     assert "Mode:" not in result.output
+    pool_lines = [line for line in result.output.splitlines() if line.startswith("Pool ")]
+    kimi_lines = [line for line in pool_lines if line.startswith("Pool kimi-code:")]
+    assert len(kimi_lines) == 1
+    assert "5h:" in kimi_lines[0] and "month:" in kimi_lines[0]
+    assert result.output.index("Pool ") < result.output.index("Tier:")
 
 
 class AdviceGateway:
@@ -728,6 +733,22 @@ def test_status_has_no_hint_once_the_pace_window_has_data(
 
     assert not any("calibrate:" in line for line in lines)
     assert "not calibrated" not in lines[0]
+
+
+def test_status_shows_plan_type_and_next_renewal(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch, config, tokens
+) -> None:
+    windows = [_role_window("week", "pace", "manual")]
+    renewal = {"renews_on": "2026-11-20", "days_left": 7, "warning": True}
+
+    lines = _status_lines(
+        runner,
+        monkeypatch,
+        {"windows": windows, "renewal": renewal, "plan_type": "plus"},
+    )
+
+    assert lines[0] == "claude-pro — Claude Pro (plan: plus)"
+    assert "  renewal: 2026-11-20; 7 days left; warning" in lines
 
 
 def test_status_shows_an_exhausted_window_and_the_pool_exclusion(
