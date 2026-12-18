@@ -6,11 +6,15 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-19
+
 ### Added
 
 - Read jobs accept `result_path` (CLI: `--out`): the answer is written to that file atomically
   and `wait_job`, `job_result`, `GET /jobs/{id}` and the CLI return the path, the size
-  (`result_size`) and the first lines (`result_head`); `include_text` returns the full text.
+  (`result_size`) and the first lines (`result_head`); `include_text` returns the full text, as
+  does `--include-text` on `agent-router run`, `wait` and `result`. An existing result file is
+  replaced only with `overwrite` (CLI: `--overwrite`).
 - Routes and pools accept `max_parallel` to cap the attempts that run at once on one route and
   across one pool. A route at its cap is left out with the reason code `at_capacity`, and a job
   with no other route stays queued until a slot frees. `status` prints the running count against
@@ -24,17 +28,100 @@ All notable changes are documented here. The format follows
   window (`windows[].code`).
 - `GET /jobs/by-request-id`, `agent-router result --request-id` and the `request_id` parameter
   of the MCP `job_result` tool return the job stored under the `(caller, request_id)` key of a
-  submit; the lookup submits nothing.
+  submit; the lookup submits nothing. `caller` (CLI: `result --caller`) names the caller of
+  the key.
 - The MCP tool `wait_many` and `POST /jobs/wait` wait until any of up to 50 jobs settles or
   awaits approval and return compact records of the jobs whose state the caller has not seen
   yet. `known` keeps unchanged jobs out of the answer, a call takes one wait slot whatever the
-  number of jobs, and a file result returns its path, size and head without the text.
+  number of jobs, and a file result returns its path, size and head without the text. The MCP
+  tool takes `job_ids` (1 to 50 unique ids) and `timeout_s` (50 seconds by default, capped at
+  100).
 - A terminal write job carries `no_changes`: `true` when every attempt measurably left the files
   and HEAD unchanged, `false` when something changed, `null` when the tree was not measured. A
   timed-out attempt carries `timeout_kind`, `hard` or `idle`.
 - Every attempt of a job runs with a random job-scoped bearer credential in
   `AGENT_ROUTER_JOB_TOKEN`. The CLI and the stdio MCP server prefer it, MCP over HTTP forwards
   it, and `POST /jobs` answers it with `422 nested_job`: a gateway job cannot submit a job.
+- For each attempt of a completed or partial write job in a Git repository, a successful
+  capture saves a binary-safe patch of tracked and non-ignored untracked files. Capture uses a
+  temporary index and stores new Git objects in the job directory, so the caller's index, `HEAD`
+  and refs stay untouched. A failed capture or a patch over 20 MiB leaves the attempt without a
+  patch and records `patch_unavailable` as `capture_failed` or `patch_too_large`. `agent-router
+  revert JOB_ID` reverses the attempts of a job newest-first after checking its saved after-state
+  (`--dry-run` prints the intended paths without changing file bytes); it never resets `HEAD`,
+  checks out commits or updates the index.
+- Every built-in adapter observes the model of an attempt, and the attempt stores
+  `observed_model` and `model_evidence`: `reported` when harness output names the model,
+  `argument` when only the model passed on the command line is known, `unknown` when neither is
+  available. The job page, the API and the verbose MCP job results show them. A review sent with
+  `review_of` carries `same_model`: `true` when the latest attempts of the review and of the
+  reviewed job both name the same model with `reported` evidence. The flag only informs: it
+  changes neither the status, the route exclusions nor the retry queue.
+- `[pools.renewal]` records when a paid plan renews: the first `renews_on` date, a `monthly` or
+  `yearly` period and `warn_before_days`. The next date is rolled forward with month-end clamping.
+  `agent-router status` and the snapshot show the next renewal, the days left and the warning
+  state. At the threshold the gateway publishes `pool.renewal_warning` once per renewal cycle,
+  including across restarts.
+- `structured_findings` on a review job (CLI: `--structured-findings`; MCP: the
+  `structured_findings` parameter) adds a findings-block format to that review's prompt. A
+  successful result that ends in one schema-valid `agent-router-findings` JSON fence is parsed
+  into typed `review_findings` next to the original text. Findings carry the reviewer-reported
+  file and command evidence (commands are never run); findings without evidence are marked
+  `unverified`, and only evidence-backed blockers count as `blockers`. A missing or invalid fence
+  changes neither the status nor the counts.
+- `agent-router restart --drain [--timeout SPAN]` restarts the gateway without ending running
+  attempts: new attempts are paused while submissions and queued jobs stay, the running attempts
+  finish, the old process exits and a replacement starts with the same gateway home and port (or
+  `server.restart_command`). On timeout the drain ends and the same gateway resumes without a
+  replacement. The command reports `gateway restarted` only after the replacement answers
+  `/healthz`.
+- A review sent with `kind = "review"` and no `review_of` infers its author: the gateway reads the
+  tracked paths of `git diff HEAD` in the job's repository and takes the finished write jobs of
+  that repository whose changed files intersect them. Exactly one distinct configured model group
+  and pool pair among them produces the usual author exclusion — skipped by a pinned route and
+  dropped when it would leave no route — and the pair is stored with the job. `agent-router advice
+  --kind review --cwd PATH` and the `kind` and `cwd` parameters of the MCP `advice` tool show the
+  inferred decision without submitting a job.
+- A pool with `kind = "local"` represents local capacity: it may omit `unit` and windows, carries
+  no limit, and a route on it is available without usage data with the choice reason
+  `local_pool`. Any timeout of a local attempt, an idle stop or a hang included, takes that route
+  out of automatic rotation for `tasks.model_unavailable_cooldown_s`; caller-pinned and
+  human-approved routes may still run. The attempt keeps its `timeout` outcome. Diagnostics,
+  `agent-router status`, `advice` and the settings page treat such a pool as configured.
+- `agent-router run --resume-of <job-id>` (MCP: `resume_of` on `submit_job`) continues the
+  harness session of a completed job with the same `--cwd` and `--caller`. The follow-up is
+  pinned to the route of the attempt that succeeded; `--route` may only repeat it. An unknown,
+  unfinished or incompatible target is rejected with `bad_resume_of`, and a target whose route is
+  no longer in the config with `bad_route`. Codex and Kimi Code support this native one-shot
+  resume; a route without it ends with `resume_unavailable`.
+- `agent-router autostart install` registers a per-user Windows Task Scheduler task
+  (`agent-router-<SID>`) triggered at sign-in. It needs no administrator rights and stores no
+  password. The task records the absolute `agent-router` executable and the gateway home and
+  starts `serve` through a hidden launcher only when nothing listens on the configured port.
+  `status` prints `installed`, `absent` or `stale`; `remove` deletes only the task and the
+  launcher of this installation.
+- `isolation = "worktree"` on a write job (CLI: `--worktree`) runs it in a fresh git worktree on
+  its own branch `agent-router/<job-id>` created from the caller's `HEAD`, so jobs on one
+  repository run in parallel while the caller's tree and `HEAD` stay unchanged. The job result
+  and the job page show the branch, the worktree path and the base commit. A worktree is a fresh
+  checkout — no caller changes, ignored files or virtual environment — and the output stays
+  uncommitted there; `agent-router worktree remove JOB_ID` discards that output and removes the
+  worktree, and `--delete-branch` also deletes the branch.
+- Adapters report a typed refusal on the run outcome and the attempt result: `content_refused`
+  or `model_unavailable`. An adapter sets it only from a provider's typed code, never from free
+  text. A `model_unavailable` refusal stores an availability mark for the route and its exact
+  model in the job store: automatic routing and `advice` leave that route out with
+  `model_unavailable_cooldown` until the mark expires, caller-pinned and human-approved routes
+  may still run, and the mark survives a restart.
+- A completed job carries the agent's own `work_state`: `completed`, `needs_input`, `incomplete`
+  or `unverified`, with `work_state_inputs` (what a `needs_input` or `incomplete` report asks for)
+  and `work_state_provenance`. Unless `structured_findings` is set, the prompt of every harness
+  asks for this report as a strict footer on the last non-empty line of the answer; such a report
+  has provenance `footer_unverified`, the agent's statement and not independent proof. A missing
+  or malformed report stores `unverified` and never fails the job; a structured review is asked
+  to end with its findings fence and reports `unverified`. `work_state` never changes `status` or
+  the CLI exit codes; the fields are shown on the job page and returned by the verbose MCP
+  `job_result`.
 
 ### Changed
 
@@ -46,6 +133,13 @@ All notable changes are documented here. The format follows
 - The installation guide documents a local OpenAI-compatible router as the classifier backend:
   a shadow-mode example, the strict JSON schema of the request and how a non-conforming server
   shows up in the recorded votes.
+- `docs/FEATURES.md` is the ledger of the existing gateway features with their status and the
+  caveat that keeps each one from done. A change that alters a listed feature updates its row in
+  the same commit; the row goes only when no caveat is left.
+- The store schema moves to version 18: it adds attempt containment (14), the revert capture flag
+  (15), the observed model of an attempt and its evidence (16), the harness session id of an
+  attempt (17) and persistent model availability marks (18). A database of 0.7.0 is migrated when
+  the gateway opens it.
 
 ### Fixed
 
@@ -55,12 +149,29 @@ All notable changes are documented here. The format follows
 - Restart recovery no longer counts an absent harness process as a clean result. Launch
   containment is stored per attempt and checked during recovery: a descendant that cannot be
   confirmed is recorded with `orphan_process` and `changes_unknown`, and a write job that cannot
-  be confirmed ends as partial. The store schema moves to version 14.
+  be confirmed ends as partial.
 - The idle limit counts from the launch of the harness process: a slow launch no longer stops
   a harness as idle before it has done anything. The hard cap still starts before the launch.
 - `usage refresh` waits up to 65 seconds per pool instead of the 5-second default of the
   client and no longer reports a slow read as `gateway unavailable`. `GatewayClient.post`
   takes a per-request timeout, and a read timeout raises `GatewayReadTimeout`.
+- A provider failure that carries a 5xx status — `HTTP 503`, a bare number set off by punctuation
+  or a line break, `503 Service Unavailable` — or a service message such as `service unavailable`
+  or `unavailable service` is an ordinary `error` even next to subscription wording, so a
+  transient outage does not block a subscription pool as a `limit`. Typed exhaustion stays a
+  `limit`. A number glued to other characters or followed by other words (`127.0.0.1:502`,
+  `502 tokens`) is not a status.
+- The usage offset that a resumed session keeps from its launch until its result is parsed is
+  released whenever the attempt ends, parsed or not, so a cancelled resumed job leaves nothing
+  behind. A harness that fails while its result is parsed ends with `executor_error`, as on any
+  job.
+- A Task Scheduler call of `agent-router autostart` that has not answered after 30 seconds ends
+  `install`, `status` or `remove` with an operation error instead of waiting forever.
+- Edge cases of an isolated write job: the compact record of `wait_many` carries the four
+  isolation keys that `wait_job` and `job_result` carry; a job directory that the checkout does
+  not track is created empty in the fresh worktree; a path that `HEAD` holds as a file is refused
+  when the job is submitted; `worktree remove --delete-branch` succeeds when the branch is already
+  gone.
 
 ### Security
 
@@ -425,7 +536,8 @@ Alpha for Windows.
 - Experimental Linux and macOS support; Windows-only autostart.
 - Troubleshooting guide for common gateway, harness, limit and approval failures.
 
-[Unreleased]: https://github.com/kdenischenko/open-agent-router/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/kdenischenko/open-agent-router/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/kdenischenko/open-agent-router/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/kdenischenko/open-agent-router/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/kdenischenko/open-agent-router/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/kdenischenko/open-agent-router/compare/v0.4.0...v0.5.0
