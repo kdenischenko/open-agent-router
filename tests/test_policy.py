@@ -379,6 +379,11 @@ def test_pool_without_data_goes_last():
     assert ids(decision) == ["ahead", "nodata-best", "nodata"]
     assert decision.chosen[1].reason == "no data, calibrate"
     assert decision.chosen[2].reason == "no data, calibrate"
+    assert [item.code for item in decision.chosen] == [
+        "ahead_of_pace",
+        "usage_unknown",
+        "usage_unknown",
+    ]
 
 
 def test_known_pace_outranks_local_pool_at_equal_priority():
@@ -389,6 +394,13 @@ def test_known_pace_outranks_local_pool_at_equal_priority():
 
     assert ids(decision) == ["subscription", "local"]
     assert decision.chosen[1].reason == "local, available"
+
+
+def test_local_pool_has_its_own_reason_code():
+    decision = decide(REQ, snapshot(local_status("local")), views(route("local", "local")))
+
+    assert decision.chosen[0].reason == "local, available"
+    assert decision.chosen[0].code == "local_pool"
 
 
 def test_lower_priority_local_route_is_preferred_for_cheap_jobs():

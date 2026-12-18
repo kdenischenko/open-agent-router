@@ -137,9 +137,12 @@ def usage_findings(config: Config) -> list[DoctorFinding]:
     findings: list[DoctorFinding] = []
     for pool in config.pools:
         if pool.usage.source is None:
-            # a pool that never mentions usage stays quiet unless [usage] opted into reads
-            if config.usage_mode(pool.id) == "auto" and (
-                pool.usage.mode == "auto" or config.usage.present
+            # a pool that never mentions usage stays quiet unless [usage] opted into reads;
+            # a local pool has no usage source by design, whatever the mode
+            if (
+                pool.kind != "local"
+                and config.usage_mode(pool.id) == "auto"
+                and (pool.usage.mode == "auto" or config.usage.present)
             ):
                 findings.append(
                     DoctorFinding(

@@ -10,7 +10,7 @@
       <h3>{{ pool.title }} <code>{{ pool.id }}</code></h3>
       <dl>
         <dt>Unit</dt>
-        <dd><code>{{ pool.unit }}</code></dd>
+        <dd>{% if pool.unit %}<code>{{ pool.unit }}</code>{% else %}—{% endif %}</dd>
         <dt>Usage source</dt>
         <dd>
           {% if pool.usage %}

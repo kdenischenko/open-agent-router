@@ -714,7 +714,8 @@ Open the file whose path was printed by `init`. At minimum, configure the follow
     is full, automatic selection tries another eligible route. A caller-pinned route waits for
     capacity instead. Executable checks and the existing error/model/local-timeout cooldowns control
     local availability; no separate health-check setup is needed. A windowless local pool has no
-    usage pace, reserve, calibration, or subscription-window accounting.
+    usage pace, reserve, calibration, or subscription-window accounting: `doctor` does not ask for
+    a usage source on a local pool, and `status` shows it without a calibration hint.
 
 For more about pools, model groups, `priority`, and `weight`, see “How to add a subscription or
 harness” in [README](../README.md).
