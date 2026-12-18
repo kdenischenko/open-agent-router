@@ -451,6 +451,7 @@ class JobBody(BaseModel):
     prefer_routes: list[Annotated[StrictStr, Field(min_length=1)]] | None = None
     review_of: Annotated[StrictStr, Field(min_length=1)] | None = None
     request_id: StrictStr | None = None  # format checked later: bad_request_id, not bad_request
+    isolation: StrictStr | None = None
     task_profile: dict[str, Any] | None = None
     result_path: StrictStr | None = None
     overwrite: StrictBool = False
@@ -528,6 +529,7 @@ def submit_job_created(gateway: Gateway, body: JobBody) -> tuple[Job, bool]:
         preferred_routes=tuple(body.prefer_routes or []),
         review_of=body.review_of,
         request_id=body.request_id,
+        isolation=body.isolation,  # type: ignore[arg-type]
         task_profile=task_profile,
         result_path=body.result_path,
         overwrite=body.overwrite,
@@ -557,6 +559,10 @@ def job_json(
         "id": job.id,
         "status": job.status,
         "mode": job.request.mode,
+        "isolation": job.request.isolation,
+        "worktree_path": None if job.worktree_path is None else str(job.worktree_path),
+        "worktree_branch": job.worktree_branch,
+        "base_commit": job.base_commit,
         "tier": job.tier,
         "tier_source": job.tier_source,
         "classifier_tier": job.classifier_tier,

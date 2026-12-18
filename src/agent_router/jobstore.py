@@ -15,6 +15,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol
 
+from agent_router import worktree as git_worktree
 from agent_router.clock import to_utc
 from agent_router.config import ConfigError, StorageSettings
 from agent_router.jobs import (
@@ -111,6 +112,7 @@ class JobStore(Protocol):
         dry_run: bool = False,
         *,
         counter_samples_before: datetime | None = None,
+        worktrees_dir: Path | None = None,
     ) -> (
         tuple[builtins.list[str], builtins.list[Path]]
         | tuple[builtins.list[str], builtins.list[Path], int, int]
@@ -541,6 +543,7 @@ def _job_data(job: Job) -> str:
             "request_id": request.request_id,
             "result_path": request.result_path,
             "overwrite": request.overwrite,
+            "isolation": request.isolation,
             "task_profile": None
             if request.task_profile is None
             else {
@@ -555,6 +558,10 @@ def _job_data(job: Job) -> str:
         "tier_source": job.tier_source,
         "repo_root": None if job.repo_root is None else str(job.repo_root),
         "worktree_project": job.worktree_project,
+        "worktree_path": None if job.worktree_path is None else str(job.worktree_path),
+        "worktree_cwd": None if job.worktree_cwd is None else str(job.worktree_cwd),
+        "worktree_branch": job.worktree_branch,
+        "base_commit": job.base_commit,
         "route": job.route,
         "reason": job.reason,
         "approval_route": job.approval_route,
@@ -606,6 +613,7 @@ def _job(row: Sequence[Any]) -> Job:
             request_id=request.get("request_id"),
             result_path=request.get("result_path"),
             overwrite=request.get("overwrite", False),
+            isolation=request.get("isolation"),
             task_profile=None
             if request.get("task_profile") is None
             else TaskProfile(**request["task_profile"]),
@@ -615,6 +623,10 @@ def _job(row: Sequence[Any]) -> Job:
         tier_source=data["tier_source"],
         repo_root=None if data["repo_root"] is None else Path(data["repo_root"]),
         worktree_project=data.get("worktree_project"),
+        worktree_path=None if data.get("worktree_path") is None else Path(data["worktree_path"]),
+        worktree_cwd=None if data.get("worktree_cwd") is None else Path(data["worktree_cwd"]),
+        worktree_branch=data.get("worktree_branch"),
+        base_commit=data.get("base_commit"),
         route=data["route"],
         reason=data["reason"],
         approval_route=data["approval_route"],
@@ -1063,6 +1075,7 @@ class SqliteJobStore:
         dry_run: bool = False,
         *,
         counter_samples_before: datetime | None = None,
+        worktrees_dir: Path | None = None,
     ) -> (
         tuple[builtins.list[str], builtins.list[Path]]
         | tuple[builtins.list[str], builtins.list[Path], int, int]
@@ -1072,29 +1085,54 @@ class SqliteJobStore:
             "COALESCE(finished_at, created_at) < ? AND status IN"
             " ('completed', 'partial', 'failed', 'declined', 'cancelled')"
         )
-        query = f"SELECT id FROM jobs WHERE {condition} ORDER BY created_at, seq"
-        if dry_run:
-            rows = self._store.connection().execute(query, (moment,)).fetchall()
-            job_ids = [row[0] for row in rows]
-        else:
-            with self._store.transaction() as conn:
-                rows = conn.execute(query, (moment,)).fetchall()
-                job_ids = [row[0] for row in rows]
-                for table in (
-                    "attempts",
-                    "ratings",
-                    "classifier_votes",
-                    "task_profiles",
-                    "optimizer_decisions",
-                ):
-                    conn.execute(
-                        f"DELETE FROM {table} WHERE job_id IN"
-                        " (SELECT id FROM jobs WHERE"
-                        f" {condition})",
-                        (moment,),
+        query = f"SELECT id, data FROM jobs WHERE {condition} ORDER BY created_at, seq"
+        rows = self._store.connection().execute(query, (moment,)).fetchall()
+        job_ids = [row[0] for row in rows]
+        isolated = []
+        for job_id, raw in rows:
+            try:
+                data = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+            if data.get("worktree_path") is not None:
+                isolated.append(
+                    (
+                        job_id,
+                        Path(data["worktree_path"]),
+                        Path(data["repo_root"]),
+                        data.get("worktree_branch"),
                     )
-                conn.execute(f"DELETE FROM jobs WHERE {condition}", (moment,))
+                )
         failed_dirs = []
+        if not dry_run:
+            blocked = set()
+            if worktrees_dir is not None:
+                for job_id, path, root, branch in isolated:
+                    try:
+                        git_worktree.remove_isolated(path, root, branch)
+                    except (OSError, git_worktree.WorktreeError):
+                        blocked.add(job_id)
+                        failed_dirs.append(path)
+            job_ids = [job_id for job_id in job_ids if job_id not in blocked]
+            if job_ids:
+                with self._store.transaction() as conn:
+                    for job_id in job_ids:
+                        for table in (
+                            "attempts",
+                            "ratings",
+                            "classifier_votes",
+                            "task_profiles",
+                            "optimizer_decisions",
+                        ):
+                            conn.execute(
+                                f"DELETE FROM {table} WHERE job_id IN"
+                                f" (SELECT id FROM jobs WHERE {condition} AND id = ?)",
+                                (moment, job_id),
+                            )
+                        conn.execute(
+                            f"DELETE FROM jobs WHERE {condition} AND id = ?",
+                            (moment, job_id),
+                        )
         if not dry_run:
             for job_id in job_ids:
                 directory = Path(jobs_dir) / job_id
@@ -1103,6 +1141,27 @@ class SqliteJobStore:
                         shutil.rmtree(directory, onexc=_remove_readonly)
                 except OSError:
                     failed_dirs.append(directory)
+            if worktrees_dir is not None:
+                with contextlib.suppress(FileNotFoundError):
+                    for staged in sorted(Path(worktrees_dir).iterdir()):
+                        if (
+                            staged.is_symlink()
+                            or not staged.is_dir()
+                            or not staged.name.startswith(".removing-j_")
+                        ):
+                            continue
+                        job_id = staged.name.removeprefix(".removing-")
+                        row = (
+                            self._store.connection()
+                            .execute("SELECT 1 FROM jobs WHERE id = ?", (job_id,))
+                            .fetchone()
+                        )
+                        if row is not None:
+                            continue
+                        try:
+                            git_worktree.remove_staged(staged)
+                        except (OSError, git_worktree.WorktreeError):
+                            failed_dirs.append(staged)
 
         purged_ids = set(job_ids)
         cutoff = moment / 1_000_000

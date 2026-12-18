@@ -138,6 +138,10 @@ _ROUTE = Field(
     "The pin is the whole choice and skips pace, tier and reserve checks. Exhausted windows "
     "still block it, and the route must be eligible to run the job. Omit for automatic routing"
 )
+_ISOLATION = Field(
+    description="Set to worktree for a write job inside git: the gateway creates an "
+    "agent-router/<job-id> branch and runs in a separate worktree, leaving changes uncommitted"
+)
 _JOB_TIMEOUT = Field(
     description="Job hard time limit in seconds; the route timeout_s or tasks.default_timeout_s "
     "applies when it is omitted; the job also stops after tasks.idle_timeout_s without output"
@@ -244,6 +248,7 @@ def build_server(gateway: GatewayClient) -> MCPServer:
         cwd: Annotated[str, _CWD],
         context: Context,
         mode: Annotated[str, _MODE] = "read",
+        isolation: Annotated[str | None, _ISOLATION] = None,
         tier: Annotated[
             str | None, Field(description="Capability tier; omit for gateway classification")
         ] = None,
@@ -263,6 +268,8 @@ def build_server(gateway: GatewayClient) -> MCPServer:
             raise ToolError("review_of requires kind=review")
         caller = _caller(context, caller)
         body: dict[str, Any] = {"prompt": prompt, "cwd": cwd, "mode": mode}
+        if isolation is not None:
+            body["isolation"] = isolation
         if tier is not None:
             body["tier"] = tier
         if caller is not None:
@@ -293,6 +300,9 @@ def build_server(gateway: GatewayClient) -> MCPServer:
         compact = {key: job.get(key) for key in ("id", "status", "route", "text", "error")}
         if "result_path" in job:
             for key in ("result_path", "result_size", "result_head"):
+                compact[key] = job.get(key)
+        if job.get("isolation") is not None:
+            for key in ("isolation", "worktree_path", "worktree_branch", "base_commit"):
                 compact[key] = job.get(key)
         changed_files = job.get("changed_files")
         compact["changed_files"] = list(changed_files[:20]) if changed_files is not None else None

@@ -185,6 +185,7 @@ class TaskSettings:
     model_unavailable_cooldown_s: int = 1800
     max_prompt_chars: int = 200_000
     exit_grace_s: int = 60
+    worktree_dir: Path | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "allowed_roots", tuple(self.allowed_roots))

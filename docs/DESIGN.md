@@ -57,8 +57,9 @@ Flow per dispatcher tick:
 1. Classifier votes and finished attempts are collected; expired pool blocks are lifted.
 2. Queued jobs are considered in creation order while slots are free
    (`tasks.max_parallel`, default 3). A job waiting on the classifier is skipped until
-   `classifier.wait_s` elapses, then its tier is resolved (see Classifier). A write job waits
-   if another job holds the single-writer lock on its repository.
+   `classifier.wait_s` elapses, then its tier is resolved (see Classifier). A non-isolated
+   write job waits if another job holds the single-writer lock on its repository; an isolated
+   write instead takes the lock on its own worktree.
 3. The request is re-validated; rejections (for example `cwd_not_allowed`, `queue_full`)
    finish the job as `failed`. The job directory and its repository root are resolved once at
    intake and reused for the writer lock, the before snapshot, the harness launch and the after
@@ -87,6 +88,38 @@ Flow per dispatcher tick:
    For write jobs on routes with `sandbox_write_roots` enabled, the dispatcher passes the
    job's git directory (if present) and the system temp directory to the adapter, and Codex
    adds each directory to the sandbox with `--add-dir`.
+
+### Isolated write worktrees
+
+A write request may set `isolation = "worktree"` (CLI `--worktree`, MCP `submit_job`
+parameter `isolation`). Other values fail with `bad_isolation`; read mode fails with
+`isolation_requires_write`. Intake resolves the repository, caller `cwd` and worktree parent
+before creating anything. The parent is `tasks.worktree_dir` or `<gateway home>/worktrees`;
+it must resolve outside the caller repository, and the target directory and
+`agent-router/<job-id>` branch must not exist. A Windows worktree `cwd` over 259 characters
+is refused. These validation failures and checkout errors reject the submit with
+`worktree_unavailable` and no job row.
+
+The gateway creates the branch at the caller's current `HEAD`, checks it out in a new linked
+worktree with a checkout-specific 300-second deadline, and stores resolved worktree paths.
+Checkout happens outside the dispatcher lock. The attempt uses the caller's repository-relative
+`cwd` in that worktree; the single-writer key is the worktree rather than the caller repository,
+so independent isolated writes can run concurrently. Before/after snapshots, changed files and
+violations use the isolated tree. The caller's `HEAD`, index and files are not used by the
+attempt. The branch, worktree path and base commit are persisted in the job record, returned by
+the API and shown on the job page. Uncommitted harness output remains in the worktree.
+
+A fresh checkout contains only `HEAD`: no caller changes, ignored files, virtual environment or
+initialized submodule contents are copied. For a project managed with uv, the first `uv run`
+creates and populates a fresh `.venv` in the worktree. `agent-router worktree remove JOB_ID`
+removes a finished job's worktree and uncommitted output while keeping its branch;
+`--delete-branch` also removes the branch. Removal unregisters only that worktree, never a
+repository-wide prune.
+When retention is enabled, purge removes worktrees of eligible terminal jobs and keeps their
+branches. It attempts worktree removal before deleting the job row; failure preserves that row
+as durable retry metadata, and a later purge or explicit remove retries it. Orphaned staged
+directories from interrupted older removals are still swept without deleting a staged directory
+whose job row remains.
 
 A read job with `result_path` uses the ordinary read scheduler and harness mode. On success
 the dispatcher rechecks the destination against the job directory and configured roots,
@@ -794,7 +827,8 @@ Intake validation failures answer `422` with an `error.code` naming what was wro
 with a job credential rejects a nested submission with `nested_job`; it rejects `exclude_pools`
 or `prefer_routes` with `routing_override`, alongside `bad_route`,
 `bad_tier`, `bad_caller` and the other field codes, and a `review_of` without `kind=review` or
-naming an unknown job with `bad_review_of`. `GET /advice` rejects the same two parameters with
+naming an unknown job with `bad_review_of`. Worktree requests add `bad_isolation`,
+`isolation_requires_write` and `worktree_unavailable`. `GET /advice` rejects the same two parameters with
 `routing_override` and reports other invalid query values — an unknown tier, mode or reviewed
 job — as `bad_request`.
 
@@ -805,8 +839,8 @@ and `not_found` for a `404` from the other job and pool endpoints and for unknow
 value is rejected `422 bad_request_id`. The pair (caller or empty string, `request_id`) is the
 idempotency key of the submit, enforced by the UNIQUE index on the `jobs` table — the constraint
 is the source of truth, so two concurrent submits with one key still create one job. The identity
-of a submit is its prompt hash, normalized working directory, mode, tier, kind, route, `timeout_s`,
-`task_profile`, `review_of`, the set of `excluded_pools` (unordered, so a permutation replays) and the tuple of
+of a submit is its prompt hash, normalized working directory, mode, isolation, tier, kind, route,
+`timeout_s`, `task_profile`, `review_of`, the set of `excluded_pools` (unordered, so a permutation replays) and the tuple of
 `preferred_routes` (ordered, so a permutation is a different request). A repeated submit with a
 known key and the same identity returns the existing job with `200` (same `{"job_id", "status"}`
 body, no new job, no announce, no classifier submit), while a new job answers `201`. A key reused
@@ -901,7 +935,7 @@ gateway wait after admission.
 | `classifier_eval.py` | offline evaluation and live-model unloading |
 | `classifier_report.py` | classifier accuracy/latency report |
 | `classifier_votes.py` | vote queue and flag coordination |
-| `cli.py` | `agent-router` root app and the `advice`, `calibrate`, `purge`, `backup`, `export`, `usage`, `classifier`, `profile`, `report`, `doctor` and `mcp` commands |
+| `cli.py` | `agent-router` root app and the `advice`, `calibrate`, `purge`, `backup`, `export`, `usage`, `classifier`, `profile`, `report`, `doctor`, `worktree` and `mcp` commands |
 | `cli_common.py` | Helpers shared by the CLI command modules (config loading, gateway client, quoting) |
 | `cli_gateway.py` | CLI commands `init`, `serve`, `status` and `self-update` with their helpers |
 | `cli_jobs.py` | CLI job commands: `run`, `wait`, `logs`, `result`, `rate`, `cancel`, `revert`, `jobs`, `approve`, `deny`, `unblock` |
@@ -952,7 +986,7 @@ gateway wait after admission.
 | `usage_reader.py` | Scheduled and on-demand reads of usage sources into observations, per-pool read health |
 | `web.py` | Dashboard pages and fragments |
 | `winjob.py` | Windows job objects: every process an attempt starts stops with the attempt |
-| `worktree.py` | Git snapshots, changed-file detection, path sanitizing |
+| `worktree.py` | Git snapshots, changed-file detection, path sanitizing, isolated worktree creation and removal |
 | `adapters/base.py` | Adapter protocol, preamble, outcome settling, limit hints |
 | `adapters/{kimi,claude,opencode,codex,cline,zcode}.py` | Per-harness argv and output parsing |
 | `collectors/claude_statusline.py` | Status-line JSON to observations |

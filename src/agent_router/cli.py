@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import io
 import json
 import math
@@ -22,6 +23,7 @@ from urllib.parse import urlparse
 import typer
 
 from agent_router import __version__, cli_gateway, cli_jobs
+from agent_router import worktree as git_worktree
 from agent_router.adapters.base import login_warning
 from agent_router.backup import (
     BackupTargetError,
@@ -277,6 +279,51 @@ def usage_refresh(
         typer.echo(f"Skipped: {item['pool']} — {item['reason']}")
 
 
+worktree_app = typer.Typer(help="Remove write-job worktrees")
+app.add_typer(worktree_app, name="worktree")
+
+
+@worktree_app.command("remove")
+def worktree_remove(
+    job_id: str = typer.Argument(..., help="Job identifier"),
+    delete_branch: bool = typer.Option(
+        False, "--delete-branch", help="Also delete the job branch after removing the worktree"
+    ),
+) -> None:
+    """Remove a finished isolated job's worktree and keep its branch by default."""
+    home = home_dir()
+    store = None
+    try:
+        config = _config(home)
+        store = open_store(config.storage, home)
+        jobs = open_jobstore(config.storage, home, store)
+        job = jobs.get(job_id)
+        if job is None:
+            typer.echo(f"job not found: {job_id}", err=True)
+            raise typer.Exit(1)
+        if job.status not in TERMINAL:
+            typer.echo(f"job is not finished: {job.status}", err=True)
+            raise typer.Exit(1)
+        if job.worktree_path is None or job.worktree_branch is None or job.repo_root is None:
+            typer.echo(f"job has no isolated worktree: {job_id}", err=True)
+            raise typer.Exit(1)
+        git_worktree.remove_isolated(
+            job.worktree_path,
+            job.repo_root,
+            job.worktree_branch,
+            delete_branch=delete_branch,
+        )
+        typer.echo(f"removed worktree: {job.worktree_path}")
+        if delete_branch:
+            typer.echo(f"deleted branch: {job.worktree_branch}")
+    except (ConfigError, OSError, sqlite3.Error, git_worktree.WorktreeError) as exc:
+        typer.echo(f"worktree removal failed: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    finally:
+        if store is not None:
+            store.close()
+
+
 @app.command()
 def purge(
     dry_run: bool = typer.Option(
@@ -302,25 +349,34 @@ def purge(
             longest = max(durations, key=approx_length)
             counter_samples_before = min(before, shift(now, longest, -2))
         supports_usage = callable(getattr(jobs, "purge_usage", None))
+        worktree_options = (
+            {"worktrees_dir": config.tasks.worktree_dir or home / "worktrees"}
+            if "worktrees_dir" in inspect.signature(jobs.purge).parameters
+            else {}
+        )
         if dry_run and supports_usage:
             result = jobs.purge(
                 before,
                 home / "jobs",
                 dry_run=True,
                 counter_samples_before=counter_samples_before,
+                **worktree_options,
             )
         else:
-            result = jobs.purge(before, home / "jobs", dry_run=True)
+            result = jobs.purge(before, home / "jobs", dry_run=True, **worktree_options)
         purged, failed_dirs = result[:2]
         observation_count, counter_sample_count = result[2:] or (0, 0)
         row_ids = {job_id for job_id in purged if jobs.get(job_id) is not None}
         if not dry_run:
             if supports_usage:
                 result = jobs.purge(
-                    before, home / "jobs", counter_samples_before=counter_samples_before
+                    before,
+                    home / "jobs",
+                    counter_samples_before=counter_samples_before,
+                    **worktree_options,
                 )
             else:
-                result = jobs.purge(before, home / "jobs")
+                result = jobs.purge(before, home / "jobs", **worktree_options)
             purged, failed_dirs = result[:2]
             observation_count, counter_sample_count = result[2:] or (0, 0)
     except (ConfigError, OSError, sqlite3.Error) as exc:

@@ -364,6 +364,35 @@ def test_absolute_task_root_is_accepted(tmp_path: Path, config_module, field: st
     assert getattr(config.tasks, field) == (root,)
 
 
+def test_absolute_worktree_dir_is_accepted(tmp_path: Path, config_module) -> None:
+    worktree_dir = tmp_path / "worktrees"
+    text = VALID_CONFIG + f"\n[tasks]\nworktree_dir = {json.dumps(str(worktree_dir))}\n"
+
+    config = load_text(tmp_path, config_module, text)
+
+    assert config.tasks.worktree_dir == worktree_dir
+
+
+def test_worktree_dir_must_be_absolute(tmp_path: Path, config_module) -> None:
+    text = VALID_CONFIG + '\n[tasks]\nworktree_dir = "worktrees"\n'
+
+    messages = error_messages(tmp_path, config_module, text)
+
+    assert "tasks.worktree_dir: must be an absolute path" in messages
+
+
+def test_worktree_dir_expands_tilde(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, config_module
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    text = VALID_CONFIG + '\n[tasks]\nworktree_dir = "~/worktrees"\n'
+
+    config = load_text(tmp_path, config_module, text)
+
+    assert config.tasks.worktree_dir == tmp_path / "worktrees"
+
+
 @pytest.mark.parametrize("field", ["pool", "backend", "model"])
 @pytest.mark.parametrize("value", [None, ""], ids=["missing", "empty"])
 def test_harness_route_requires_fields(

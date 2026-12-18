@@ -153,7 +153,7 @@ class RecoveryMixin:
                     if checked is not None and not _cwd_matches(job, checked):
                         raise worktree.WorktreeError(_CWD_CHANGED)
                     # Without the in-memory intake path, stay inside the stored repository
-                    cwd = checked or job.repo_root
+                    cwd = checked or job.worktree_cwd or job.repo_root
                     assert cwd is not None
                     files, head_moved = self._changes(cwd, attempt)
                     changed.update(files)
@@ -162,7 +162,7 @@ class RecoveryMixin:
                     unknown = True
                     attempt.log_tail = _measurement_tail(attempt.log_tail, exc)
             if in_git and job.request.mode == "write":
-                capture_cwd = checked or job.repo_root
+                capture_cwd = checked or job.worktree_cwd or job.repo_root
                 try:
                     if capture_cwd is None or not _cwd_matches(job, capture_cwd):
                         raise worktree.WorktreeError(_CWD_CHANGED)

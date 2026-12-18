@@ -56,6 +56,10 @@ def _job_summary(job: dict) -> None:
         f"files changed: {changed}",
         err=True,
     )
+    if job.get("worktree_path"):
+        typer.echo(f"worktree: {job['worktree_path']}", err=True)
+        typer.echo(f"branch: {job.get('worktree_branch') or '—'}", err=True)
+        typer.echo(f"base commit: {job.get('base_commit') or '—'}", err=True)
     error = job.get("error") or {}
     if job["status"] in {"failed", "partial", "declined"} and error.get("code"):
         typer.echo(f"error {error['code']}: {error.get('message') or '—'}", err=True)
@@ -170,6 +174,9 @@ def run(
     out: str | None = typer.Option(None, "--out", help="Save a read job result relative to --cwd"),
     overwrite: bool = typer.Option(False, "--overwrite", help="Replace an existing result file"),
     include_text: bool = typer.Option(False, "--include-text", help="Include the full file result"),
+    worktree: bool = typer.Option(
+        False, "--worktree", help="Run a write job in a new branch and git worktree"
+    ),
     tier: str | None = typer.Option(None, "--tier", help="Job tier: cheap, standard or strong"),
     kind: str | None = typer.Option(
         None, "--kind", help="Job kind: code, review, research or other"
@@ -249,6 +256,8 @@ def run(
         "mode": mode,
         "request_id": uuid.uuid4().hex if request_id is None else request_id,
     }
+    if worktree:
+        body["isolation"] = "worktree"
     for name, value in (
         ("tier", tier),
         ("kind", kind),
@@ -585,7 +594,7 @@ def revert(
                     err=True,
                 )
                 raise typer.Exit(1)
-        cwd = Path(job.request.cwd)
+        cwd = job.worktree_cwd or Path(job.request.cwd)
         for position, attempt in enumerate(reversed(attempts)):
             attempt_dir = home / "jobs" / job_id / f"attempt-{attempt.n}"
             if dry_run and position:

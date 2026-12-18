@@ -37,6 +37,7 @@ from helpers import (
     BASE_URL,
     STORE_FACTORIES,
     bearer,
+    git,
     make_git_repo,
     pid_alive,
     requires_git,
@@ -311,6 +312,10 @@ JOB_FIELDS = {
     "cancel_requested",
     "task_profile",
     "same_model",
+    "isolation",
+    "worktree_path",
+    "worktree_branch",
+    "base_commit",
 }
 
 
@@ -363,6 +368,22 @@ def test_job_json_has_null_classifier_fields_by_default(api, rig) -> None:
     job = api.get(f"/api/v1/jobs/{job_id}", headers=cl(rig)).json()
     assert job["classifier_tier"] is None
     assert job["classifier_confidence"] is None
+
+
+@requires_git
+def test_submit_worktree_isolation_returns_worktree_fields(api, rig) -> None:
+    repo = rig.repo()
+    base = git(repo, "rev-parse", "HEAD").strip()
+
+    job_id = post(api, rig, cwd=repo, mode="write", isolation="worktree")
+    response = api.get(f"/api/v1/jobs/{job_id}", headers=cl(rig))
+
+    assert response.status_code == 200
+    job = response.json()
+    assert job["isolation"] == "worktree"
+    assert job["worktree_branch"] == f"agent-router/{job_id}"
+    assert Path(job["worktree_path"]).is_dir()
+    assert job["base_commit"] == base
 
 
 @requires_git
@@ -500,6 +521,8 @@ def test_job_json_has_no_prompt_and_no_tokens(api, rig) -> None:
         ({"prompt": "   "}, "bad_prompt"),
         ({"prompt": "x" * 200_001}, "bad_prompt"),  # default max_prompt_chars
         ({"kind": "nonsense"}, "bad_kind"),
+        ({"isolation": "copy"}, "bad_isolation"),
+        ({"isolation": "worktree"}, "isolation_requires_write"),
     ],
 )
 def test_bad_request_is_422_with_code(api, rig, body, code) -> None:
