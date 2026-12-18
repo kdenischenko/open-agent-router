@@ -23,7 +23,7 @@ The server exposes exactly these 10 tools:
 | `list_jobs` | List compact jobs: `id`, `status`, `route`, `mode`, `caller`, `created_at`, `finished_at` and `error_code`, optionally filtered by status, with a limit; `verbose=true` returns full job records |
 | `cancel_job` | Cancel a queued or running job |
 | `rate_job` | Rate a result: `good`, `bad` or `partial`, with an optional tier hint; returns only `id`, `status` and `rating` |
-| `advice` | Ask which route a tier, mode or caller would take, optionally excluding pools or preferring routes |
+| `advice` | Ask which route a tier, mode or caller would take, including an explicit or inferred review-author exclusion |
 | `status` | Gateway snapshot: pool limits, spend and blocks (job state is in `list_jobs`) |
 
 Concurrent `wait_job` and `wait_many` calls use dedicated worker slots. On first use in each
@@ -214,7 +214,8 @@ block rather than dropping only that finding.
   `routing_override` error for any value, with or without `route`, because they would make
   the caller's choice look like the gateway's. Pin `route` instead.
 - `kind` marks what the job is for: `code`, `review`, `research` or `other`. A review does
-  not need it set by hand: `review_of` sets `kind=review` itself.
+  not need it set by hand: `review_of` sets `kind=review` itself. The classifier votes only on
+  the tier and never supplies this kind.
 - `task_profile` optionally declares `work`, 0–6 lowercase skill tags and `scope` for shadow
   metrics. It is independent of `kind` and never changes routing; invalid values are rejected.
 - `review_of` is the id of a job whose result the new job reviews; `submit_job` then sends
@@ -222,6 +223,14 @@ block rather than dropping only that finding.
   marks those routes `author of reviewed job`. When nothing else is eligible, the review runs
   on the author's model and the decision note says so. The job id must be known; a pinned
   route is not overridden.
+- With explicit `kind=review` and no `review_of`, the gateway infers an author from the tracked
+  paths in `git diff HEAD` at intake. Candidates are finished write jobs in the same canonical
+  repository root whose stored changed files intersect the diff. Exactly one distinct author
+  model-group/pool pair produces the exclusion; no diff, unavailable Git data, no candidates or
+  several pairs produce none. Reviews of only committed changes therefore have no inferred
+  author. The inferred pair is fixed at intake. An explicit `review_of` wins over inference, and
+  a pinned route wins over both. Pass `kind=review` and `cwd` to `advice` to preview the same
+  decision.
 - `request_id` is the idempotency key of the submit; `submit_job` generates one when it is
   omitted. When the submit's answer is lost because the gateway is unreachable, the tool
   retries up to twice with the same `request_id`, and the gateway returns the existing job

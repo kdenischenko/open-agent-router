@@ -190,6 +190,9 @@ _MODE = Field(
 )
 _TIER = Field(description="Requested capability tier: cheap, standard or strong")
 _ADVICE_REVIEW_OF = Field(description="Job id whose model group and pool the review should avoid")
+_ADVICE_KIND = Field(
+    description="Job kind; review with cwd infers a unique author from the current git diff"
+)
 _RESULT_PATH = Field(
     description="Read job output file relative to cwd: the answer is written there instead "
     "of being returned, and the result carries its path, size and head"
@@ -490,6 +493,8 @@ def build_server(gateway: GatewayClient) -> MCPServer:
         exclude_pools: Annotated[list[str] | None, _ADVICE_ROUTING_OVERRIDE] = None,
         prefer_routes: Annotated[list[str] | None, _ADVICE_ROUTING_OVERRIDE] = None,
         review_of: Annotated[str | None, _ADVICE_REVIEW_OF] = None,
+        kind: Annotated[str | None, _ADVICE_KIND] = None,
+        cwd: Annotated[str | None, _CWD] = None,
     ) -> dict[str, Any]:
         params: dict[str, Any] = {
             "tier": tier,
@@ -502,6 +507,10 @@ def build_server(gateway: GatewayClient) -> MCPServer:
             params["prefer_routes"] = prefer_routes
         if review_of is not None:
             params["review_of"] = review_of
+        if kind is not None:
+            params["kind"] = kind
+        if cwd is not None:
+            params["cwd"] = cwd
         return run(lambda: gateway.get("/api/v1/advice", **params))
 
     @server.tool(description=_STATUS_DESCRIPTION, structured_output=False)

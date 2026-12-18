@@ -320,6 +320,18 @@ def test_advice_sends_review_of() -> None:
     assert params["review_of"] == "j_1"
 
 
+def test_advice_sends_review_kind_and_cwd_for_author_inference() -> None:
+    gateway = FakeGateway()
+
+    result = _call(gateway, "advice", {"kind": "review", "cwd": "C:/work/repo"})
+
+    assert not result.is_error
+    method, path, params = gateway.calls[0]
+    assert (method, path) == ("GET", "/api/v1/advice")
+    assert params["kind"] == "review"
+    assert params["cwd"] == "C:/work/repo"
+
+
 def test_advice_uses_the_mcp_client_as_caller() -> None:
     gateway = FakeGateway()
     server = mcp_server.build_server(gateway)
