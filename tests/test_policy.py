@@ -192,7 +192,9 @@ def test_exhausted_window_without_time():
 def test_reserve_cuts_standard_but_not_strong():
     snap = snapshot(status("a", 0.86, elapsed=0.9, reserve=0.15, reserve_tier="strong"))
     routes = views(route("r", "a"))
-    assert reasons(decide(REQ, snap, routes)) == {"r": "reserve 15% for strong tier jobs"}
+    decision = decide(REQ, snap, routes)
+    assert reasons(decision) == {"r": "reserve 15% for strong tier jobs"}
+    assert decision.excluded[0].code == "reserve"
     assert reasons(decide(RouteRequest(tier="cheap"), snap, routes)) == {
         "r": "reserve 15% for strong tier jobs"
     }
@@ -240,9 +242,23 @@ def test_first_matching_check_gives_the_reason():
         ({}, {}, REQ, snap, "pool closed until 16:00: limit hit"),
         ({}, {}, REQ, snapshot(snap.pools["a"]), "window 5h exhausted until 20:00"),
     ]
-    for route_fields, view_fields, req, snap_now, reason in expected:
+    codes = (
+        "route_disabled",
+        "harness_unavailable",
+        "tier_not_served",
+        "mode_not_supported",
+        "excluded_for_job",
+        "caller_pool",
+        "pool_limit_hit",
+        "window_exhausted",
+    )
+    for (route_fields, view_fields, req, snap_now, reason), code in zip(
+        expected, codes, strict=True
+    ):
         view = RouteView(route("r", "a", **route_fields), **view_fields)
-        assert reasons(decide(req, snap_now, [view])) == {"r": reason}
+        decision = decide(req, snap_now, [view])
+        assert reasons(decision) == {"r": reason}
+        assert decision.excluded[0].code == code
 
 
 def test_review_excludes_author_model_group_and_pool():
@@ -262,6 +278,7 @@ def test_review_excludes_author_model_group_and_pool():
         "r-same-model": "author of reviewed job",
         "r-same-pool": "author of reviewed job",
     }
+    assert {item.code for item in decision.excluded} == {"review_author"}
     assert ids(decision) == ["r-other"]
     assert decision.note is None
 
@@ -301,15 +318,16 @@ def test_review_fallback_keeps_original_decision_when_retry_also_empty():
 def test_reason_for_lagging_and_leading_pool():
     snap = snapshot(status("a", 0.38, elapsed=0.61), status("b", 0.80, elapsed=0.50))
     decision = decide(REQ, snap, views(route("ra", "a"), route("rb", "b")))
+    assert [item.code for item in decision.chosen] == ["behind_pace", "ahead_of_pace"]
     assert [(item.route.id, item.reason) for item in decision.chosen] == [
         (
             "ra",
-            "behind pace by 23 pp (week: 61% of time elapsed, 38% used, 39% left,"
+            "behind pace by 23 pp (week: 61% of time elapsed, 38% used, 39% of time left,"
             " forecast 62% at reset)",
         ),
         (
             "rb",
-            "ahead of pace by 30 pp (week: 50% of time elapsed, 80% used, 50% left,"
+            "ahead of pace by 30 pp (week: 50% of time elapsed, 80% used, 50% of time left,"
             " forecast 160% at reset)",
         ),
     ]
@@ -492,5 +510,6 @@ def test_pool_close_to_its_reset_outranks_a_pool_with_more_time():
 def test_reason_names_the_time_left_in_the_window():
     decision = decide(REQ, snapshot(status("a", 0.86, elapsed=0.97)), views(route("ra", "a")))
     assert decision.chosen[0].reason == (
-        "behind pace by 11 pp (week: 97% of time elapsed, 86% used, 3% left, forecast 89% at reset)"
+        "behind pace by 11 pp (week: 97% of time elapsed, 86% used, 3% of time left,"
+        " forecast 89% at reset)"
     )

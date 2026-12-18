@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from agent_router.auth import (
+    JobCredentials,
     PanelAuth,
     Tokens,
     ensure_tokens,
@@ -63,6 +64,22 @@ def test_tokens_repr_hides_values():
     tokens = Tokens(client="secret-client", admin="secret-admin")
     assert "secret" not in repr(tokens)
     assert "secret" not in str(tokens)
+
+
+def test_job_credentials_are_random_verifiable_and_revocable():
+    credentials = JobCredentials()
+
+    first = credentials.issue("j_parent")
+    second = credentials.issue("j_other")
+
+    assert first != second
+    assert len(first) >= 40
+    assert credentials.job_for(first) == "j_parent"
+    assert credentials.job_for(second) == "j_other"
+    assert credentials.job_for(first + "x") is None
+    credentials.revoke("j_parent")
+    assert credentials.job_for(first) is None
+    assert credentials.job_for(second) == "j_other"
 
 
 def test_role_for_distinguishes_roles():

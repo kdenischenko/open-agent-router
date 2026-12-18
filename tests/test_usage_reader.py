@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -12,12 +14,13 @@ from typer.testing import CliRunner
 
 from agent_router import cli, cli_common, registry
 from agent_router.api import create_app
+from agent_router.client import GatewayClient, GatewayReadTimeout
 from agent_router.ledger import window_state
 from agent_router.service import Gateway
 from agent_router.store import Observation
 from agent_router.usage import UsagePoint, UsageRead, UsageSourceSpec, is_stale
 from agent_router.usage_reader import MIN_REFRESH_S, UnknownPoolError, UsageReader
-from helpers import BASE_URL, bearer, write_config
+from helpers import BASE_URL, bearer, closed_port_url, http_server, write_config
 from test_web_dashboard import csrf_from, login
 from test_web_limits import class_block, element_block
 
@@ -586,9 +589,17 @@ class RecordingGateway:
     def __init__(self, result: dict) -> None:
         self.result = result
         self.calls: list[tuple[str, dict | None]] = []
+        self.timeouts: list[tuple[float, float] | None] = []
 
-    def post(self, path: str, body: dict | None = None) -> dict:
+    def post(
+        self,
+        path: str,
+        body: dict | None = None,
+        *,
+        timeout: tuple[float, float] | None = None,
+    ) -> dict:
         self.calls.append((path, body))
+        self.timeouts.append(timeout)
         return self.result
 
 
@@ -648,8 +659,194 @@ def test_cli_usage_refresh_sends_the_pool(
     result = runner.invoke(cli.app, ["usage", "refresh", "auto-pool"])
 
     assert result.exit_code == 0
-    assert result.output == ""
+    assert result.stdout == ""
+    assert "reading usage: auto-pool (0s)" in result.stderr
     assert gateway.calls == [("/api/v1/usage/refresh", {"pool": "auto-pool"})]
+    assert gateway.timeouts[0] is not None
+    assert gateway.timeouts[0][0] == 5
+    assert gateway.timeouts[0][1] > 60
+
+
+def test_cli_usage_refresh_waits_for_a_slow_read(
+    runner, cli_home, tokens, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    body = b'{"read": [{"pool": "auto-pool", "windows": ["week"]}], "failed": [], "skipped": []}'
+    with http_server(body=body, delay_s=0.1) as (url, seen):
+        monkeypatch.setenv("AGENT_ROUTER_URL", url)
+
+        def factory(base_url: str, token: str) -> GatewayClient:
+            return GatewayClient(base_url, token, timeout=0.05)
+
+        monkeypatch.setattr(cli_common, "make_client", factory)
+        monkeypatch.setattr(cli, "_USAGE_REFRESH_READ_TIMEOUT_S", 1.0, raising=False)
+        result = runner.invoke(cli.app, ["usage", "refresh", "auto-pool"])
+
+    assert result.exit_code == 0
+    assert "Read: auto-pool (week)" in result.output
+    assert "gateway unavailable" not in result.output
+    assert [request.path for request in seen] == ["/api/v1/usage/refresh"]
+
+
+def test_cli_usage_refresh_says_the_read_may_be_running_when_gateway_answers(
+    runner, cli_home, tokens, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gateway = RecordingGateway({"pools": []})
+
+    def post(
+        path: str,
+        body: dict | None = None,
+        *,
+        timeout: tuple[float, float] | None = None,
+    ) -> dict:
+        raise GatewayReadTimeout("gateway read timeout")
+
+    def get(path: str) -> dict:
+        gateway.calls.append((path, None))
+        return {"pools": []}
+
+    monkeypatch.setattr(gateway, "post", post)
+    monkeypatch.setattr(gateway, "get", get, raising=False)
+    monkeypatch.setattr(cli_common, "make_client", lambda base_url, token: gateway)
+
+    result = runner.invoke(cli.app, ["usage", "refresh", "auto-pool"])
+
+    assert result.exit_code == 4
+    assert "usage refresh may still be running" in result.stderr
+    assert "auto-pool" in result.stderr
+    assert "gateway unavailable" not in result.output
+    assert gateway.calls == [("/api/v1/snapshot", None)]
+
+
+def test_cli_usage_refresh_silent_listener_is_gateway_unavailable(
+    runner, cli_home, tokens, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with http_server(silent=True) as (url, _):
+        monkeypatch.setenv("AGENT_ROUTER_URL", url)
+
+        def factory(base_url: str, token: str) -> GatewayClient:
+            return GatewayClient(base_url, token, timeout=0.05)
+
+        monkeypatch.setattr(cli_common, "make_client", factory)
+        monkeypatch.setattr(cli, "_USAGE_REFRESH_READ_TIMEOUT_S", 0.05, raising=False)
+        result = runner.invoke(cli.app, ["usage", "refresh", "auto-pool"])
+
+    assert result.exit_code == 5
+    assert "gateway unavailable" in result.output
+    assert "still running" not in result.output
+
+
+def test_cli_usage_refresh_all_pools_waits_for_two_slow_reads(
+    runner, cli_home, tokens, home, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_config(
+        home,
+        CONFIG_TEXT
+        + """\
+[[pools]]
+id = "second-auto"
+title = "Second Auto Pool"
+unit = "percent"
+
+[[pools.windows]]
+id = "week"
+duration = "7d"
+kind = "fixed"
+role = "pace"
+
+[pools.usage]
+source = "fake-usage"
+windows = { monthly = "week" }
+""",
+    )
+    body = (
+        b'{"read": [{"pool": "auto-pool", "windows": ["week"]}, '
+        b'{"pool": "second-auto", "windows": ["week"]}], "failed": [], "skipped": []}'
+    )
+    with http_server(body=body, delay_s=0.4) as (url, seen):
+        monkeypatch.setenv("AGENT_ROUTER_URL", url)
+
+        def factory(base_url: str, token: str) -> GatewayClient:
+            return GatewayClient(base_url, token, timeout=0.05)
+
+        monkeypatch.setattr(cli_common, "make_client", factory)
+        monkeypatch.setattr(cli, "_USAGE_REFRESH_READ_TIMEOUT_S", 0.3, raising=False)
+        result = runner.invoke(cli.app, ["usage", "refresh"])
+
+    assert result.exit_code == 0
+    assert "Read: auto-pool (week)" in result.output
+    assert "Read: second-auto (week)" in result.output
+    assert [request.path for request in seen] == ["/api/v1/usage/refresh"]
+
+
+def test_cli_usage_refresh_progress_ticks_and_stops_with_the_result(
+    runner, cli_home, tokens, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gateway = cli_gateway_stub(
+        monkeypatch,
+        {"read": [{"pool": "auto-pool", "windows": ["week"]}], "failed": [], "skipped": []},
+        [],
+    )
+    now = [0.0]
+    stopped = threading.Event()
+    waiting = threading.Event()
+
+    class ControlledStop:
+        waits = 0
+
+        def wait(self, interval: float) -> bool:
+            self.waits += 1
+            if self.waits <= 2:
+                now[0] += 2
+                return False
+            waiting.set()
+            return stopped.wait()
+
+        def set(self) -> None:
+            stopped.set()
+
+        def is_set(self) -> bool:
+            return stopped.is_set()
+
+    stop = ControlledStop()
+    monkeypatch.setattr(
+        cli, "threading", SimpleNamespace(Event=lambda: stop, Thread=threading.Thread)
+    )
+    monkeypatch.setattr(cli, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    original_post = gateway.post
+
+    def post(
+        path: str,
+        body: dict | None = None,
+        *,
+        timeout: tuple[float, float] | None = None,
+    ) -> dict:
+        waiting.wait()
+        return original_post(path, body, timeout=timeout)
+
+    monkeypatch.setattr(gateway, "post", post)
+
+    result = runner.invoke(cli.app, ["usage", "refresh", "auto-pool"])
+
+    assert result.exit_code == 0
+    assert result.stderr.splitlines() == [
+        "reading usage: auto-pool (0s)",
+        "reading usage: auto-pool (2s)",
+        "reading usage: auto-pool (4s)",
+    ]
+    assert result.stdout == "Read: auto-pool (week)\n"
+    assert stop.waits == 3
+
+
+def test_cli_usage_refresh_closed_port_is_gateway_unavailable(
+    runner, cli_home, tokens, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AGENT_ROUTER_URL", closed_port_url())
+
+    result = runner.invoke(cli.app, ["usage", "refresh", "auto-pool"])
+
+    assert result.exit_code == 5
+    assert "gateway unavailable" in result.output
+    assert "still running" not in result.output
 
 
 # --- snapshot: figure sources and read health -------------------------------------------

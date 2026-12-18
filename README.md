@@ -13,7 +13,7 @@ OpenCode, Codex, Cline, ZCode — and let a local gateway pick the one with the 
 [![PyPI](https://img.shields.io/pypi/v/open-agent-router.svg)](https://pypi.org/project/open-agent-router/)
 [![CI](https://github.com/kdenischenko/open-agent-router/actions/workflows/ci.yml/badge.svg)](https://github.com/kdenischenko/open-agent-router/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/kdenischenko/open-agent-router/blob/main/LICENSE)
-[![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org)
+[![Python 3.14 or newer](https://img.shields.io/badge/python-3.14%2B-blue.svg)](https://www.python.org)
 [![Windows | Linux | macOS (experimental)](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS%20(experimental)-blue.svg)](https://github.com/kdenischenko/open-agent-router#platforms)
 [![Status: alpha](https://img.shields.io/badge/status-alpha-orange.svg)](https://github.com/kdenischenko/open-agent-router/blob/main/ROADMAP.md)
 
@@ -29,8 +29,9 @@ gateway that keeps your subscriptions busy without surprises:
 - **Subscriptions do not sit idle.** The gateway tracks usage in every limit window and
   prefers the pool that is furthest behind its pace for the time left in the window. When one
   window is far behind its pace, its pool takes every job it can serve until it catches up.
-  This is intended — the under-used subscription is spent first — and `priority` and `weight`
-  in the config change the order.
+  This is intended — the under-used subscription is spent first. Lower `priority` values win
+  before pace is compared, while `weight` adjusts the pace score; both can be set on a route,
+  backend or pool. Quality only breaks ties after priority, usage availability and pace score.
 - **Limits do not surprise you.** A pool that reports a limit is blocked until its reset;
   on a usage limit and on an executor error the job moves to another route. A writing
   attempt that already changed files ends `partial` and is not retried.
@@ -60,7 +61,7 @@ Kimi Code, OpenCode, Codex, Cline or ZCode) and an orchestrator agent that deleg
 
 ## Quick start
 
-You need Python 3.12, [uv](https://docs.astral.sh/uv/), git, and at least one harness CLI
+You need Python 3.14 or newer, [uv](https://docs.astral.sh/uv/), git, and at least one harness CLI
 (Kimi Code, OpenCode, Codex, Cline, Claude Code or ZCode), installed and signed in.
 
 ```bash
@@ -74,8 +75,13 @@ To run the latest `main` instead, install with `uv tool install git+https://gith
 terminal. `serve` keeps running in its terminal; stop it with Ctrl+C.
 
 With the gateway running, `agent-router advice --tier standard` shows which routes can take a
-job. The `opencode-go` limits in the template are placeholders; replace them with your plan
-limits.
+job. The pool summary shows each window's used share, elapsed share, gap to pace and reset time.
+Check it before pinning a route or deciding to exclude pools, once before a batch and again during a
+long batch. If a pinned pool is ahead of pace, prefer a model of the same tier from a pool behind pace
+or keep the pin deliberately. The gateway accepts explicit route pins for manual selection and
+rejects `exclude_pools` with `routing_override`. Use `status` for full window detail.
+
+The `opencode-go` limits in the template are placeholders; replace them with your plan limits.
 
 The `open-agent-router` package installs the `agent-router` command. `init` creates the
 gateway home directory with `config.toml` and two tokens, adds `<directory>` to
@@ -100,6 +106,31 @@ route, elapsed time, the last sign of life and the end of the attempt log — an
 keeps printing new lines until the job ends. The data comes from
 `GET /api/v1/jobs/{id}/progress`.
 
+### Undo a write job
+
+Every completed or partial write job saves a binary-safe patch for each attempt, including
+tracked and untracked files. Capture uses a temporary index and stores new Git objects in the
+job directory; it does not change your index, `HEAD` or refs. A patch is limited to **20 MiB per
+attempt**. If capture fails or the patch is larger, the job keeps its original outcome and the
+attempt records `patch_unavailable` as `capture_failed` or `patch_too_large`. Changed submodule
+gitlinks are not revertible and record `capture_failed`.
+
+```bash
+agent-router revert <job-id> --dry-run
+agent-router revert <job-id>
+```
+
+The dry run prints the intended paths without changing file bytes. The real command reverts
+attempts newest-first and runs Git's reverse-apply check before writing. It refuses if a changed
+file was subsequently edited, deleted or renamed, or if `HEAD` moved after the attempt. An attempt
+that itself moved `HEAD` cannot be reverted: the command never resets `HEAD`, checks out commits
+or updates your index. The command reads the SQLite store directly and is unavailable for plugin
+storage backends.
+
+Patches contain the full before-and-after file content, which can include secrets and other
+sensitive data, under the gateway home's `jobs` directory. The existing `agent-router purge`
+lifecycle removes them together with the job's prompts, results and logs.
+
 ![Terminal: a job on the opencode-cli/glm-5.3 route is submitted with run --no-wait, approved, awaited and rated; status then shows automatic Claude Code, ChatGPT Plus and OpenCode Go usage figures and manual Kimi Code figures](https://raw.githubusercontent.com/kdenischenko/open-agent-router/main/docs/assets/cycle.svg)
 
 Every route in the `init` template has `confirm = true`, so a job waits until you approve it
@@ -113,6 +144,13 @@ when the harness prints nothing to stdout or stderr for `tasks.idle_timeout_s` (
 `0` disables the check). `--timeout` on `run`, or `route.timeout_s`, replaces the hard cap and
 accepts 30 to 14400 seconds inclusive. The idle limit still applies. Claude Code emits JSON
 events while it runs, so the idle limit applies to its jobs too.
+
+In `GET /api/v1/jobs/{id}`, each attempt has `timeout_kind`: `idle` when the idle limit stopped
+it, `hard` when the hard cap stopped it, and `null` for non-timeout and legacy attempts. Terminal
+write jobs have a job-level `no_changes`: `true` when all attempts measurably left files and HEAD
+unchanged, `false` when any attempt changed files or moved HEAD, and `null` when measurement is
+unknown or no attempt was measured. Unknown measurements and surviving harness processes cannot
+report `true`. Read-job results omit `no_changes`.
 
 Kimi Code prints one JSON line per finished message, so it is silent while the model writes a
 long answer or a subagent works. Codex is also silent while the model reasons, and ZCode while a
@@ -309,25 +347,30 @@ option.
 | `status` | Show pool usage, expected pace, lag, forecast at reset, period length and window resets in local time; configured plan renewals and Codex plan-type hints |
 | `advice` | Show matching routes for a tier (and `--mode read` or `write`) and why the others are excluded: the gateway's own choice, the one an automatic job gets; `--review-of JOB_ID` shows the choice for a review of that job |
 | `calibrate POOL WINDOW PERCENT` | Record the usage your subscription shows; `--resets-at` or `--resets-in 10d` sets the reset of a fixed window, a rolling window takes none (admin token) |
-| `usage refresh [POOL]` | Read the usage sources now and record what they report; without a pool every pool with a source outside `manual` mode is read, and a pool read within the last 60 s is skipped (admin token) |
+| `usage refresh [POOL]` | Read the usage sources now and record what they report; without a pool every pool with a source outside `manual` mode is read, and a pool read within the last 60 s is skipped; shows elapsed progress and waits up to 65 s per eligible pool, exiting `4` after a responsive follow-up if the read may still be running (admin token) |
 | `unblock POOL` | Remove a pool block set after a limit hit (admin token) |
 | `run [TEXT]` | Submit a job and wait up to 100 s; `--no-wait` prints the job id, `-` reads the prompt from stdin; without `--route` the gateway alone picks the route, `--route ROUTE` pins it (excluding pools or preferring routes is rejected with `routing_override`: pin a route instead), `--kind KIND` marks the job as `code`, `review`, `research` or `other`, `--work`, repeated `--skill` and `--scope` declare a shadow task profile without changing routing, `--review-of JOB` submits a review kept off the model and pool that wrote the code, `--request-id ID` makes a repeated submit return the existing job |
 | `wait JOB_ID` | Wait for a job and print its result; retries for up to 10 s while the gateway restarts |
 | `logs JOB_ID` | Print the live output of the running attempt (route, elapsed time, last sign of life, tail of the attempt log); `--follow` keeps printing new lines until the job ends |
-| `result JOB_ID` | Print the status and result of a job without waiting; `--verbose` includes all shadow profiles |
+| `result [JOB_ID]` | Print the status and result of a job without waiting. Use `--request-id ID` to look up an existing job by its submit key. `--verbose` includes all shadow profiles |
 | `rate JOB_ID good\|bad\|partial` | Rate a finished job; the last rating wins, a `--note` is stored as hash and length only |
 | `jobs` | List jobs with status, route, tier and creation time, optionally by `--status` |
 | `cancel JOB_ID` | Cancel a queued or running job |
+| `revert JOB_ID` | Reverse a completed or partial write job after checking its saved after-state; `--dry-run` only prints intended paths; patches are capped at 20 MiB per attempt and later edits or `HEAD` movement are refused; requires SQLite storage |
 | `approve JOB_ID` / `deny JOB_ID` | Approve or deny a job that awaits confirmation (admin token) |
 | `doctor` | Check config, store, harnesses and gateway; prints runtime health from recorded data (a classifier whose votes fail) with the time it began failing and a hint; warns when a route's `counter` spend is invisible: the pool counter cannot see its harness, or the pool has no counter; `--live` runs one read job per harness on routes without `confirm` |
 | `export --since DATE` | Export jobs, attempts, ratings, classifier votes and usage as JSON Lines or CSV; texts are replaced by hash and length, CSV cells that a spreadsheet would read as a formula get a leading `'` |
-| `purge` | Delete terminal jobs and old usage history under `storage.retention_days`, with job prompts, results and attempt logs; spend records are kept; `--dry-run` only reports the counts |
+| `purge` | Delete terminal jobs and old usage history under `storage.retention_days`, with job prompts, results, attempt logs and revert patches; spend records are kept; `--dry-run` only reports the counts |
 | `backup [PATH]` | Copy the gateway database consistently while it is being written; without a path writes `<home>/backups/agent-router-<UTC timestamp>.sqlite`, `--keep N` keeps the newest N timestamp-named backups in the target directory |
 | `classifier report` | Show classifier votes, errors and accuracy against ratings; `--json` adds the tier matrix and latency |
 | `classifier eval --models ID,...` | Replay past prompts through offline classifier models |
 | `profile report` | Compare extractor agreement, errors and latency; show shadow work/skill/source distributions and model-family × work outcomes; good ratings exclude technical failures, cells with fewer than 5 jobs are marked; `--json` prints all aggregates |
 | `report optimizer` | Compare recorded shadow cost choices, quota shares, substitutions and observed outcomes; `--json` prints aggregates |
 | `report routes` | Scorecard with one row per route, tier and mode: job and attempt outcomes, rating shares, duration/token/cost medians (estimates marked `~`); rows with at least 5 jobs are ranked by good share, the rest are listed as unranked; `--since DATE` limits the window, `--json` prints the rows |
+
+After a lost submit response, run `agent-router result --request-id ID` to recover the job
+without submitting work. If the submit specified a caller, add `--caller NAME` with that
+same name. A key missing from that caller's namespace returns `not_found`.
 
 SQLite keeps job history forever by default. To bound it, set `retention_days = 30` in `[storage]`,
 then run `agent-router purge`. Age is measured from the job's finish time. Queued, running and
@@ -347,13 +390,31 @@ window never counts the route's spending; `doctor` warns about it and suggests `
 which records every job in the journal instead. A route that inherits `counter` on a pool with no
 counter is invisible in the same way, and `doctor` warns about it too.
 
+### Save read results to a file
+
+```sh
+agent-router run "Summarize the repository" --cwd ./repo --out notes.md
+```
+
+The gateway saves successful read results as UTF-8. Choose a relative path inside the job
+directory with an existing parent directory. Use `--overwrite` to replace an existing file.
+Jobs can run in parallel and the gateway publishes each completed file atomically.
+The gateway accounts for its own publications when measuring overlapping attempts in a Git
+working tree. If the gateway restarts mid-attempt, recovery can report a published result as a
+working-tree change.
+`run`, `wait` and `result` show the path, byte count and a short preview by default for
+file results. Pass `--include-text` to print the full answer.
+
 ## Exit codes
 
 Commands that call the gateway exit `5` when the gateway is unavailable or rejects the
 token, `6` when the request is denied with HTTP 4xx (including a full queue), and `1` on
 other errors. For `run`, `wait` and `result`, once the job state is known: `0` —
 `completed`, `2` — `partial`, `3` — `failed`, `declined` or `cancelled`, `4` — the job is
-not finished yet. `run --no-wait` exits `0` after a successful submit. Local errors
+not finished yet. `run --no-wait` exits `0` after a successful submit. `usage refresh` exits `4`
+when its wait ends and a short follow-up shows that the gateway is responsive, but the read may
+still be running; any read still in progress continues and its recorded result is visible through
+`status` or a later refresh. Local errors
 (configuration, store, reading the prompt, a malformed `--resets-at`) exit `1`; `doctor --live`
 exits `1` unless every probe completes.
 

@@ -9,6 +9,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -52,13 +53,20 @@ def git(cwd: Path, *args: str) -> str:
     return done.stdout.decode("utf-8", "replace")
 
 
+def set_local_identity(path: Path) -> None:
+    """Gives a repository its own author identity, whatever the machine's global config says."""
+    git(path, "config", "user.name", "test")
+    git(path, "config", "user.email", "test@example.com")
+    git(path, "config", "commit.gpgsign", "false")
+
+
 def make_empty_git_repo(path: Path) -> Path:
     """Creates a repository with no commits and a local author identity."""
     path.mkdir(parents=True, exist_ok=True)
     git(path, "init", "-q", "-b", "main")
-    git(path, "config", "user.name", "test")
-    git(path, "config", "user.email", "test@example.com")
-    git(path, "config", "commit.gpgsign", "false")
+    set_local_identity(path)
+    # a detached auto maintenance outlives the commit and holds objects/maintenance.lock
+    git(path, "config", "gc.autoDetach", "false")
     return path
 
 
@@ -152,10 +160,15 @@ class SeenRequest:
 
 @contextmanager
 def http_server(
-    status: int = 200, body: bytes = b"{}", headers: dict[str, str] | None = None
+    status: int = 200,
+    body: bytes = b"{}",
+    headers: dict[str, str] | None = None,
+    delay_s: float = 0.0,
+    silent: bool = False,
 ) -> Iterator[tuple[str, list[SeenRequest]]]:
     """Local HTTP server in a thread: answers every request the same way and records requests."""
     seen: list[SeenRequest] = []
+    release = threading.Event()
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def _answer(self) -> None:
@@ -165,12 +178,19 @@ def http_server(
                     self.command, self.path, dict(self.headers.items()), self.rfile.read(length)
                 )
             )
-            self.send_response(status)
-            for name, value in (headers or {"Content-Type": "application/json"}).items():
-                self.send_header(name, value)
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            if silent:
+                release.wait()
+                return
+            time.sleep(delay_s)
+            try:
+                self.send_response(status)
+                for name, value in (headers or {"Content-Type": "application/json"}).items():
+                    self.send_header(name, value)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            except ConnectionError:
+                pass  # a client whose read deadline expired closes the socket
 
         do_GET = do_POST = _answer
 
@@ -183,6 +203,7 @@ def http_server(
     try:
         yield f"http://127.0.0.1:{server.server_address[1]}", seen
     finally:
+        release.set()
         server.shutdown()
         server.server_close()
 

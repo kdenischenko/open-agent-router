@@ -5,6 +5,7 @@ from __future__ import annotations
 from agent_router.adapters.base import (
     MAX_ARG_CHARS,
     Adapter,
+    ModelObservation,
     RunOutcome,
     looks_like_limit,
     looks_like_model_unavailable,
@@ -14,6 +15,7 @@ from agent_router.adapters.base import (
 __all__ = [
     "MAX_ARG_CHARS",
     "Adapter",
+    "ModelObservation",
     "RunOutcome",
     "looks_like_limit",
     "looks_like_model_unavailable",

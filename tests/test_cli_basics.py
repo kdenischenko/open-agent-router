@@ -272,6 +272,11 @@ def test_advice_defaults_to_standard(runner: CliRunner, test_gateway: None) -> N
     assert result.exit_code == 0
     assert "standard" in result.output
     assert "Mode:" not in result.output
+    pool_lines = [line for line in result.output.splitlines() if line.startswith("Pool ")]
+    kimi_lines = [line for line in pool_lines if line.startswith("Pool kimi-code:")]
+    assert len(kimi_lines) == 1
+    assert "5h:" in kimi_lines[0] and "month:" in kimi_lines[0]
+    assert result.output.index("Pool ") < result.output.index("Tier:")
 
 
 class AdviceGateway:

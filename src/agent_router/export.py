@@ -42,6 +42,7 @@ JOB_CSV_COLUMNS = (
     "finished_at",
     "timeout_s",
     "changed_count",
+    "no_changes",
     "error_chars",
     "repo_name",
     "repo_hash",
@@ -70,6 +71,7 @@ JOB_CSV_COLUMNS = (
     "attempt_head_moved",
     "attempt_changes_unknown",
     "attempt_changed_count",
+    "attempt_timeout_kind",
     "primary_classifier",
     "primary_model",
     "primary_tier",
@@ -163,6 +165,9 @@ def _attempt_record(attempt: Attempt, route_models: Mapping[str, str] | None) ->
         "head_moved": None if result is None else result.head_moved,
         "changes_unknown": None if result is None else result.changes_unknown,
         "changed_count": None if changed is None else len(changed),
+        "timeout_kind": result.timeout_kind
+        if attempt.outcome == "timeout" and result is not None
+        else None,
     }
 
 
@@ -250,6 +255,7 @@ def _job_record(
         "finished_at": _iso(job.finished_at),
         "timeout_s": job.request.timeout_s,
         "changed_count": None if changed is None else len(changed),
+        **({"no_changes": job.no_changes} if job.request.mode == "write" else {}),
         "error_chars": None if job.error_message is None else len(job.error_message),
         "repo": _path_record(data["repo_root"], salt),
         "cwd": _path_record(data["request"]["cwd"], salt),

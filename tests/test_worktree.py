@@ -9,17 +9,28 @@ from pathlib import Path
 import pytest
 
 from agent_router.worktree import (
+    RevertRefusal,
     TreeSnapshot,
     WorktreeError,
+    capture_after,
+    capture_before,
     changed_files,
     committed_files,
     git_dir,
     head,
     repo_root,
+    revert_attempt,
     tree_snapshot,
     without_paths,
 )
-from helpers import break_index, git, make_empty_git_repo, make_git_repo, requires_git
+from helpers import (
+    break_index,
+    git,
+    make_empty_git_repo,
+    make_git_repo,
+    requires_git,
+    set_local_identity,
+)
 
 _BACKSLASH = chr(92)
 _NAME = "someone"
@@ -711,3 +722,264 @@ def test_git_invocation_contract(tmp_path: Path, monkeypatch) -> None:
     assert kwargs["timeout"] == 30
     assert kwargs["env"]["LC_ALL"] == "C"
     assert "shell" not in kwargs
+
+
+@requires_git
+def test_revert_restores_file_kinds_and_raw_bytes_without_touching_index(
+    tmp_path: Path,
+) -> None:
+    repo = make_git_repo(tmp_path / "repo")
+    (repo / ".gitattributes").write_text("* text=auto\n", encoding="ascii")
+    git(repo, "config", "core.autocrlf", "true")
+    before_bytes = {
+        "staged.txt": b"staged before\n",
+        "unstaged.txt": b"unstaged before\n",
+        "deleted.txt": b"delete me\n",
+        "renamed.txt": b"rename me\n",
+        "binary.bin": b"\x00\xffbefore\x00\r\n",
+        "crlf.txt": b"before one\r\nbefore two\r\n",
+        "lf.txt": b"before one\nbefore two\n",
+    }
+    for name, data in before_bytes.items():
+        (repo / name).write_bytes(data)
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "inputs")
+    (repo / "README.md").write_bytes(b"user staged\r\n")
+    git(repo, "add", "README.md")
+    before_bytes["README.md"] = b"user staged\r\n"
+    artifacts = tmp_path / "gateway" / "jobs" / "j_test" / "attempt-1"
+
+    capture_before(repo, artifacts)
+    index_before = (repo / ".git" / "index").read_bytes()
+    head_before = (repo / ".git" / "HEAD").read_bytes()
+    refs_before = {
+        path: path.read_bytes() for path in (repo / ".git" / "refs").rglob("*") if path.is_file()
+    }
+    assert (repo / ".git" / "index").read_bytes() == index_before
+
+    (repo / "staged.txt").write_bytes(b"staged after\n")
+    git(repo, "add", "staged.txt")
+    (repo / "unstaged.txt").write_bytes(b"unstaged after\n")
+    (repo / "deleted.txt").unlink()
+    git(repo, "mv", "renamed.txt", "new-name.txt")
+    (repo / "untracked.txt").write_bytes(b"new file\r\n")
+    (repo / "binary.bin").write_bytes(b"\x00\xfeafter\x80\n\x00")
+    (repo / "crlf.txt").write_bytes(b"after one\r\nafter two\r\n")
+    (repo / "lf.txt").write_bytes(b"after one\nafter two\n")
+    after_index = (repo / ".git" / "index").read_bytes()
+
+    assert capture_after(repo, artifacts) is None
+    assert (repo / ".git" / "index").read_bytes() == after_index
+    assert (repo / ".git" / "HEAD").read_bytes() == head_before
+    assert {
+        path: path.read_bytes() for path in (repo / ".git" / "refs").rglob("*") if path.is_file()
+    } == refs_before
+    assert (artifacts / "revert.patch").stat().st_size > 0
+
+    expected_paths = {
+        "staged.txt",
+        "unstaged.txt",
+        "deleted.txt",
+        "renamed.txt",
+        "new-name.txt",
+        "untracked.txt",
+        "binary.bin",
+        "crlf.txt",
+        "lf.txt",
+    }
+    planned = revert_attempt(repo, artifacts, dry_run=True)
+    assert set(planned) == expected_paths
+    assert (repo / "crlf.txt").read_bytes() == b"after one\r\nafter two\r\n"
+    assert (repo / "untracked.txt").read_bytes() == b"new file\r\n"
+
+    assert revert_attempt(repo, artifacts) == planned
+    for name, data in before_bytes.items():
+        assert (repo / name).read_bytes() == data, name
+    assert not (repo / "new-name.txt").exists()
+    assert not (repo / "untracked.txt").exists()
+    assert (repo / ".git" / "index").read_bytes() == after_index
+    assert (repo / ".git" / "HEAD").read_bytes() == head_before
+    assert not (artifacts / "revert.index").exists()
+
+
+@pytest.mark.parametrize("later_change", ["edit", "delete", "rename", "head"])
+@requires_git
+def test_revert_refuses_later_change_without_modifying_tree(
+    tmp_path: Path, later_change: str
+) -> None:
+    repo = make_git_repo(tmp_path / later_change)
+    artifacts = tmp_path / f"artifacts-{later_change}"
+    capture_before(repo, artifacts)
+    (repo / "README.md").write_bytes(b"attempt after\n")
+    assert capture_after(repo, artifacts) is None
+    if later_change == "edit":
+        (repo / "README.md").write_bytes(b"later user edit\n")
+    elif later_change == "delete":
+        (repo / "README.md").unlink()
+    elif later_change == "rename":
+        (repo / "README.md").rename(repo / "later-name.txt")
+    else:
+        git(repo, "add", "README.md")
+        git(repo, "commit", "-q", "-m", "later commit")
+    current_files = {path: path.read_bytes() for path in repo.iterdir() if path.is_file()}
+    current_head = head(repo)
+
+    with pytest.raises(RevertRefusal):
+        revert_attempt(repo, artifacts)
+
+    assert {path: path.read_bytes() for path in repo.iterdir() if path.is_file()} == current_files
+    assert head(repo) == current_head
+
+
+@requires_git
+def test_patch_over_limit_leaves_no_patch(tmp_path: Path) -> None:
+    repo = make_git_repo(tmp_path / "repo")
+    artifacts = tmp_path / "artifacts"
+    capture_before(repo, artifacts)
+    (repo / "large.txt").write_bytes(b"x" * 4096)
+
+    assert capture_after(repo, artifacts, max_bytes=32) == "patch_too_large"
+
+    assert not (artifacts / "revert.patch").exists()
+    assert not (artifacts / "revert.json").exists()
+    assert list(artifacts.glob("*.tmp")) == []
+
+
+@requires_git
+def test_revert_restores_tracked_symlink_target(tmp_path: Path) -> None:
+    repo = make_git_repo(tmp_path / "repo")
+    (repo / "target.txt").write_bytes(b"target contents\n")
+    (repo / "other.txt").write_bytes(b"other contents\n")
+    try:
+        (repo / "link.txt").symlink_to("target.txt")
+    except OSError:
+        pytest.skip("symbolic links are unavailable")
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "symlink")
+    artifacts = tmp_path / "artifacts"
+    capture_before(repo, artifacts)
+    (repo / "link.txt").unlink()
+    (repo / "link.txt").symlink_to("other.txt")
+    assert capture_after(repo, artifacts) is None
+
+    assert revert_attempt(repo, artifacts) == ["link.txt"]
+
+    assert os.readlink(repo / "link.txt") == "target.txt"
+    assert (repo / "target.txt").read_bytes() == b"target contents\n"
+    assert (repo / "other.txt").read_bytes() == b"other contents\n"
+
+
+@requires_git
+def test_revert_restores_file_replaced_by_plain_directory(tmp_path: Path) -> None:
+    repo = make_git_repo(tmp_path / "repo")
+    original = b"value = 'before'\n"
+    (repo / "module.py").write_bytes(original)
+    git(repo, "add", "module.py")
+    git(repo, "commit", "-q", "-m", "module")
+    artifacts = tmp_path / "artifacts"
+    capture_before(repo, artifacts)
+    (repo / "module.py").unlink()
+    (repo / "module.py").mkdir()
+    (repo / "module.py" / "__init__.py").write_bytes(b"value = 'after'\n")
+
+    assert capture_after(repo, artifacts) is None
+    planned = revert_attempt(repo, artifacts, dry_run=True)
+    assert set(planned) == {"module.py", "module.py/__init__.py"}
+    assert (repo / "module.py").is_dir()
+
+    assert revert_attempt(repo, artifacts) == planned
+
+    assert (repo / "module.py").read_bytes() == original
+
+
+def _repo_with_submodule(tmp_path: Path) -> tuple[Path, Path]:
+    submodule = make_git_repo(tmp_path / "submodule")
+    repo = make_git_repo(tmp_path / "repo")
+    git(
+        repo,
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        str(submodule),
+        "module",
+    )
+    git(repo, "commit", "-q", "-m", "submodule")
+    set_local_identity(repo / "module")  # the clone does not copy the local identity
+    return repo, repo / "module"
+
+
+@requires_git
+def test_capture_allows_unchanged_submodule(tmp_path: Path) -> None:
+    repo, _ = _repo_with_submodule(tmp_path)
+    artifacts = tmp_path / "artifacts"
+
+    capture_before(repo, artifacts)
+
+    assert capture_after(repo, artifacts) is None
+    assert (artifacts / "revert.patch").read_bytes() == b""
+
+
+@requires_git
+def test_capture_explicitly_refuses_changed_gitlink(tmp_path: Path) -> None:
+    repo, submodule = _repo_with_submodule(tmp_path)
+    artifacts = tmp_path / "artifacts"
+    capture_before(repo, artifacts)
+    (submodule / "README.md").write_bytes(b"new submodule commit\n")
+    git(submodule, "add", "README.md")
+    git(submodule, "commit", "-q", "-m", "change")
+
+    with pytest.raises(WorktreeError, match="changed gitlink"):
+        capture_after(repo, artifacts)
+
+
+@requires_git
+def test_revert_ignores_eol_attributes(tmp_path: Path) -> None:
+    repo = make_git_repo(tmp_path / "repo")
+    (repo / ".gitattributes").write_bytes(b"*.txt text eol=crlf\n")
+    (repo / "file.txt").write_bytes(b"before\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "attributes")
+    artifacts = tmp_path / "artifacts"
+    capture_before(repo, artifacts)
+    (repo / "file.txt").write_bytes(b"after\n")
+    assert capture_after(repo, artifacts) is None
+
+    revert_attempt(repo, artifacts)
+
+    assert (repo / "file.txt").read_bytes() == b"before\n"
+
+
+@requires_git
+def test_revert_ignores_clean_filters(tmp_path: Path) -> None:
+    repo = make_git_repo(tmp_path / "repo")
+    git(repo, "config", "filter.test.clean", "git hash-object --stdin")
+    git(repo, "config", "filter.test.required", "true")
+    (repo / ".gitattributes").write_bytes(b"*.txt filter=test\n")
+    (repo / "file.txt").write_bytes(b"before\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "filter")
+    artifacts = tmp_path / "artifacts"
+    capture_before(repo, artifacts)
+    (repo / "file.txt").write_bytes(b"after\n")
+    assert capture_after(repo, artifacts) is None
+
+    revert_attempt(repo, artifacts)
+
+    assert (repo / "file.txt").read_bytes() == b"before\n"
+
+
+@requires_git
+def test_capture_writes_objects_only_to_attempt_directory(tmp_path: Path) -> None:
+    repo = make_git_repo(tmp_path / "repo")
+    (repo / "README.md").write_bytes(b"dirty before\n")
+    objects = repo / ".git" / "objects"
+    before = {path for path in objects.rglob("*") if path.is_file()}
+    artifacts = tmp_path / "artifacts"
+
+    capture_before(repo, artifacts)
+    (repo / "README.md").write_bytes(b"after\n")
+    assert capture_after(repo, artifacts) is None
+
+    assert {path for path in objects.rglob("*") if path.is_file()} == before
+    assert any(path.is_file() for path in (artifacts / "revert-objects").rglob("*"))

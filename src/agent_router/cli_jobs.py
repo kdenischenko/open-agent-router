@@ -1,8 +1,9 @@
-"""Job commands: run, wait, result, rate, cancel, jobs, approve, deny and unblock."""
+"""Job commands: run, wait, logs, result, rate, cancel, revert, jobs, approve, deny and unblock."""
 
 from __future__ import annotations
 
 import json
+import sqlite3
 import sys
 import time
 import uuid
@@ -12,11 +13,14 @@ from typing import Any, NoReturn
 
 import typer
 
-from agent_router.cli_common import _gateway
+from agent_router import worktree
+from agent_router.cli_common import _config, _gateway
 from agent_router.client import GatewayClient, GatewayError, GatewayUnavailable
 from agent_router.clock import format_local
 from agent_router.config import home_dir
 from agent_router.jobs import KINDS, TERMINAL
+from agent_router.jobstore import open_jobstore
+from agent_router.store import open_store
 
 retry_pause = time.sleep  # pause between submit retries; tests monkeypatch it
 
@@ -83,6 +87,10 @@ def _emit_job(job: dict, as_json: bool) -> None:
         typer.echo(json.dumps(job, ensure_ascii=False))
     elif job.get("text"):
         typer.echo(job["text"])
+    elif job.get("result_size") is not None:
+        typer.echo(f"{job['result_path']} ({job['result_size']} bytes)")
+        if job.get("result_head"):
+            typer.echo(job["result_head"])
     status = job["status"]
     if status in {"completed", "partial", "failed", "declined", "cancelled"}:
         _job_summary(job)
@@ -159,6 +167,9 @@ def run(
     text: str | None = typer.Argument(None, help="Job prompt text, or - for standard input"),
     cwd: Path = typer.Option(Path("."), "--cwd", help="Working directory for the job"),
     mode: str = typer.Option("read", "--mode", help="Job mode: read or write"),
+    out: str | None = typer.Option(None, "--out", help="Save a read job result relative to --cwd"),
+    overwrite: bool = typer.Option(False, "--overwrite", help="Replace an existing result file"),
+    include_text: bool = typer.Option(False, "--include-text", help="Include the full file result"),
     tier: str | None = typer.Option(None, "--tier", help="Job tier: cheap, standard or strong"),
     kind: str | None = typer.Option(
         None, "--kind", help="Job kind: code, review, research or other"
@@ -245,9 +256,12 @@ def run(
         ("route", route),
         ("timeout_s", timeout),
         ("review_of", review_of),
+        ("result_path", out),
     ):
         if value is not None:
             body[name] = value
+    if overwrite:
+        body["overwrite"] = True
     if review_of is not None:
         body["kind"] = "review"
     if work is not None or skill or scope is not None:
@@ -266,9 +280,10 @@ def run(
         typer.echo(job_id)
         return
     # a short first wait lets a job that needs approval return at once instead of after 100 s
-    job = _job_request(lambda: client.get(f"/api/v1/jobs/{job_id}/wait", timeout=2))
+    params = {"include_text": "true"} if include_text else {}
+    job = _job_request(lambda: client.get(f"/api/v1/jobs/{job_id}/wait", timeout=2, **params))
     if job["status"] not in TERMINAL and job["status"] != "awaiting_approval":
-        job = _job_request(lambda: client.get(f"/api/v1/jobs/{job_id}/wait", timeout=98))
+        job = _job_request(lambda: client.get(f"/api/v1/jobs/{job_id}/wait", timeout=98, **params))
     _emit_job(job, as_json)
 
 
@@ -278,6 +293,8 @@ def _wait_until(
     timeout_s: float,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
+    *,
+    include_text: bool = False,
 ) -> dict:
     """Poll the job in short requests until it reaches a terminal status or the deadline passes.
 
@@ -293,12 +310,15 @@ def _wait_until(
     down_since: float | None = None
     started = False
     job: dict | None = None
+    params = {"include_text": "true"} if include_text else {}
     while True:
         remaining = timeout_s if not started else deadline - clock()
         if job is not None and remaining <= 0:
             return job
         try:
-            job = client.get(f"/api/v1/jobs/{job_id}/wait", timeout=min(100.0, max(0.0, remaining)))
+            job = client.get(
+                f"/api/v1/jobs/{job_id}/wait", timeout=min(100.0, max(0.0, remaining)), **params
+            )
         except GatewayUnavailable:
             failed_at = clock()
             if down_since is None:
@@ -326,10 +346,11 @@ def wait(
         100, "--timeout", help="How long this command waits, in seconds; the job keeps running"
     ),
     as_json: bool = typer.Option(False, "--json", help="Print JSON instead of text"),
+    include_text: bool = typer.Option(False, "--include-text", help="Include the full file result"),
 ) -> None:
     """Wait for a job and print its result."""
     client = _gateway()
-    job = _job_request(lambda: _wait_until(client, job_id, timeout))
+    job = _job_request(lambda: _wait_until(client, job_id, timeout, include_text=include_text))
     _emit_job(job, as_json)
 
 
@@ -395,13 +416,29 @@ def logs(
 
 
 def result(
-    job_id: str = typer.Argument(..., help="Job identifier"),
+    job_id: str | None = typer.Argument(None, help="Job identifier"),
     as_json: bool = typer.Option(False, "--json", help="Print JSON instead of text"),
     verbose: bool = typer.Option(False, "--verbose", help="Include every shadow profile"),
+    request_id: str | None = typer.Option(None, "--request-id", help="Submit request identifier"),
+    caller: str | None = typer.Option(None, "--caller", help="Caller used for the submit"),
+    include_text: bool = typer.Option(False, "--include-text", help="Include the full file result"),
 ) -> None:
     """Print the status and result of a job without waiting."""
+    if (job_id is None) == (request_id is None):
+        raise typer.BadParameter("provide exactly one of job_id and --request-id")
+    if caller is not None and request_id is None:
+        raise typer.BadParameter("specify --request-id when using --caller")
+
     params = {"verbose": "true"} if verbose else {}
-    job = _job_request(lambda: _gateway().get(f"/api/v1/jobs/{job_id}", **params))
+    if include_text:
+        params["include_text"] = "true"
+    path = f"/api/v1/jobs/{job_id}"
+    if request_id is not None:
+        path = "/api/v1/jobs/by-request-id"
+        params["request_id"] = request_id
+        if caller is not None:
+            params["caller"] = caller
+    job = _job_request(lambda: _gateway().get(path, **params))
     _emit_job(job, as_json)
     if verbose and not as_json:
         for profile in job.get("task_profiles", []):
@@ -514,6 +551,58 @@ def unblock(pool: str = typer.Argument(..., help="Pool identifier")) -> None:
     )
 
 
+def revert(
+    job_id: str = typer.Argument(..., help="Job identifier"),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Show intended paths without changing files"
+    ),
+) -> None:
+    """Reverse a completed or partial write job after checking its saved after-state."""
+    home = home_dir()
+    config = _config(home)
+    if config.storage.backend != "sqlite":
+        typer.echo("revert supports only the sqlite store", err=True)
+        raise typer.Exit(1)
+    store = None
+    try:
+        store = open_store(config.storage, home)
+        jobs_store = open_jobstore(config.storage, home, store)
+        job = jobs_store.get(job_id)
+        if job is None:
+            typer.echo(f"unknown job: {job_id}", err=True)
+            raise typer.Exit(1)
+        if job.request.mode != "write" or job.status not in {"completed", "partial"}:
+            typer.echo("revert requires a completed or partial write job", err=True)
+            raise typer.Exit(1)
+        attempts = jobs_store.attempts(job_id)
+        if not attempts:
+            typer.echo("job has no write attempts to revert", err=True)
+            raise typer.Exit(1)
+        for attempt in attempts:
+            if attempt.patch_unavailable is not None:
+                typer.echo(
+                    f"attempt {attempt.n}: revert unavailable: {attempt.patch_unavailable}",
+                    err=True,
+                )
+                raise typer.Exit(1)
+        cwd = Path(job.request.cwd)
+        for position, attempt in enumerate(reversed(attempts)):
+            attempt_dir = home / "jobs" / job_id / f"attempt-{attempt.n}"
+            if dry_run and position:
+                paths = worktree.attempt_paths(attempt_dir)
+            else:
+                paths = worktree.revert_attempt(cwd, attempt_dir, dry_run=dry_run)
+            typer.echo(f"{'would revert' if dry_run else 'reverted'} attempt {attempt.n}")
+            for path in paths:
+                typer.echo(f"  {path}")
+    except (OSError, sqlite3.Error, worktree.WorktreeError, worktree.RevertRefusal) as exc:
+        typer.echo(f"revert refused: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    finally:
+        if store is not None:
+            store.close()
+
+
 def register(app: typer.Typer) -> None:
     """Register the job commands on the root app."""
     app.command()(run)
@@ -522,6 +611,7 @@ def register(app: typer.Typer) -> None:
     app.command()(result)
     app.command()(rate)
     app.command()(cancel)
+    app.command()(revert)
     app.command()(jobs)
     app.command()(approve)
     app.command()(deny)

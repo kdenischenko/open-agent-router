@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from agent_router.adapters.base import MAX_ARG_CHARS, RunOutcome
+from agent_router.adapters.base import MAX_ARG_CHARS, ModelObservation, RunOutcome
 from agent_router.adapters.zcode import BUILTIN_CONFIG, CORE, ZCodeAdapter
 from agent_router.registry import HARNESS_GROUP, load_harness
 from agent_router.runner import ResolvedExecutable, check_shim_args
@@ -442,6 +442,18 @@ def test_parse_broken_output_is_skipped() -> None:
 
 
 # --- the model actually used ----------------------------------------------------------
+
+
+def test_observe_model_reuses_turn_started_run_selection() -> None:
+    observed = adapter().observe_model(sample("zcode_read_ok.jsonl"), "GLM-5.3-Flash$low")
+
+    assert observed == ModelObservation("GLM-5.3-Flash$low", "reported")
+
+
+def test_observe_model_without_turn_started_is_explicitly_unknown() -> None:
+    stdout = json.dumps({"type": "result", "response": "done"})
+
+    assert adapter().observe_model(stdout, "GLM-5.3-Flash$low") == ModelObservation(None, "unknown")
 
 
 def test_check_model_accepts_the_model_of_the_route() -> None:

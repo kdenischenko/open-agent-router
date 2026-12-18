@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import typer
@@ -594,6 +595,17 @@ def test_run_sends_options_and_absolute_cwd(
     assert gateway.tokens_used == [gateway.client_token]
 
 
+def test_run_saves_read_result(runner: CliRunner, gateway: FakeGateway) -> None:
+    gateway.job.update(text=None, result_path="report.md", result_size=1500, result_head="preview")
+    result = runner.invoke(cli.app, ["run", "prompt", "--out", "report.md", "--overwrite"])
+    assert result.exit_code == 0
+    assert "report.md (1500 bytes)\npreview" in result.stdout
+    body = gateway.calls[0][2]
+    assert isinstance(body, dict)
+    assert body["result_path"] == "report.md"
+    assert body["overwrite"] is True
+
+
 def test_run_sends_task_profile(runner: CliRunner, gateway: FakeGateway) -> None:
     result = runner.invoke(
         cli.app,
@@ -675,6 +687,75 @@ def test_result_reads_job_with_client_token(runner: CliRunner, gateway: FakeGate
     assert result.exit_code == 0
     assert gateway.calls == [("GET", "/api/v1/jobs/job-1", {})]
     assert gateway.tokens_used == [gateway.client_token]
+
+
+def test_client_command_inside_a_job_prefers_its_job_credential(
+    runner: CliRunner, gateway: FakeGateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AGENT_ROUTER_JOB_TOKEN", "job-credential")
+
+    result = runner.invoke(cli.app, ["result", "job-1"])
+
+    assert result.exit_code == 0
+    assert gateway.tokens_used == ["job-credential"]
+
+
+def test_admin_command_inside_a_job_still_requires_the_admin_token(
+    gateway: FakeGateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AGENT_ROUTER_JOB_TOKEN", "job-credential")
+
+    cli_common._gateway(admin=True)
+
+    assert gateway.tokens_used == [gateway.admin_token]
+
+
+def test_nested_job_rejection_reaches_the_cli_user(
+    runner: CliRunner, gateway: FakeGateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AGENT_ROUTER_JOB_TOKEN", "job-credential")
+    gateway.error = GatewayError(
+        422, "nested_job", "gateway jobs cannot submit nested jobs: parent job j_parent"
+    )
+
+    result = runner.invoke(cli.app, ["run", "--no-wait", _RUN_PROMPT])
+
+    assert result.exit_code == 6
+    assert "request denied" in result.stderr
+    assert "parent job j_parent" in result.stderr
+    assert gateway.tokens_used == ["job-credential"]
+
+
+def test_result_reads_by_request_id(runner: CliRunner, gateway: FakeGateway) -> None:
+    result = runner.invoke(
+        cli.app, ["result", "--request-id", "req-1", "--caller", "agent-a", "--verbose", "--json"]
+    )
+
+    assert result.exit_code == 0
+    assert json.loads(result.stdout)["id"] == "job-1"
+    assert gateway.calls == [
+        (
+            "GET",
+            "/api/v1/jobs/by-request-id",
+            {"request_id": "req-1", "caller": "agent-a", "verbose": "true"},
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    "args", [[], ["job-1", "--request-id", "req-1"], ["job-1", "--caller", "x"]]
+)
+def test_result_requires_one_identifier(runner, gateway, args) -> None:
+    result = runner.invoke(cli.app, ["result", *args])
+
+    assert result.exit_code == 2
+    message = (
+        "specify --request-id when using --caller" if "--caller" in args else "provide exactly one"
+    )
+    # a narrow console boxes the error and wraps the message: compare it without colours and borders
+    flat = " ".join(re.sub(r"\x1b\[[0-9;]*m", "", result.output).replace("│", " ").split())
+    assert message in flat
+    assert gateway.calls == []
 
 
 # --- ratings ------------------------------------------------------------------------
@@ -1154,3 +1235,97 @@ def test_run_rejects_an_unknown_kind_locally(runner: CliRunner, gateway: FakeGat
     assert result.exit_code == 1
     assert "bogus" in result.output
     assert gateway.calls == []
+
+
+class RevertJobs:
+    def __init__(self, job, attempts) -> None:
+        self.job = job
+        self.rows = attempts
+
+    def get(self, job_id):
+        return self.job if job_id == self.job.id else None
+
+    def attempts(self, job_id):
+        return self.rows if job_id == self.job.id else []
+
+
+class RevertStore:
+    def close(self) -> None:
+        pass
+
+
+def _revert_client(monkeypatch, job, attempts) -> None:
+    monkeypatch.setattr(cli_jobs, "open_store", lambda *args: RevertStore())
+    monkeypatch.setattr(cli_jobs, "open_jobstore", lambda *args: RevertJobs(job, attempts))
+
+
+def _revert_job(repo: Path, status: str = "completed"):
+    return SimpleNamespace(
+        id="j_revert",
+        status=status,
+        repo_root=repo,
+        request=SimpleNamespace(mode="write", cwd=repo),
+    )
+
+
+@requires_git
+def test_revert_dry_run_then_apply(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, config, home: Path
+) -> None:
+    from agent_router import worktree
+    from helpers import git, make_git_repo
+
+    repo = make_git_repo(tmp_path / "repo")
+    original = (repo / "README.md").read_bytes()
+    artifacts = home / "jobs" / "j_revert" / "attempt-1"
+    worktree.capture_before(repo, artifacts)
+    (repo / "README.md").write_bytes(b"attempt\r\n")
+    (repo / "new.bin").write_bytes(b"\x00\xff\x00")
+    assert worktree.capture_after(repo, artifacts) is None
+    attempt = SimpleNamespace(n=1, patch_unavailable=None)
+    _revert_client(monkeypatch, _revert_job(repo), [attempt])
+
+    dry = runner.invoke(cli.app, ["revert", "j_revert", "--dry-run"])
+
+    assert dry.exit_code == 0, dry.output
+    assert "would revert attempt 1" in dry.stdout
+    assert "README.md" in dry.stdout and "new.bin" in dry.stdout
+    assert (repo / "README.md").read_bytes() == b"attempt\r\n"
+    assert (repo / "new.bin").read_bytes() == b"\x00\xff\x00"
+
+    done = runner.invoke(cli.app, ["revert", "j_revert"])
+
+    assert done.exit_code == 0, done.output
+    assert "reverted attempt 1" in done.stdout
+    assert (repo / "README.md").read_bytes() == original
+    assert not (repo / "new.bin").exists()
+    assert git(repo, "rev-parse", "HEAD").strip()
+
+
+@requires_git
+def test_revert_reports_later_edit_and_unavailable_patch(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, config, home: Path
+) -> None:
+    from agent_router import worktree
+    from helpers import make_git_repo
+
+    repo = make_git_repo(tmp_path / "repo")
+    artifacts = home / "jobs" / "j_revert" / "attempt-1"
+    worktree.capture_before(repo, artifacts)
+    (repo / "README.md").write_bytes(b"attempt\n")
+    assert worktree.capture_after(repo, artifacts) is None
+    (repo / "README.md").write_bytes(b"later edit\n")
+    attempt = SimpleNamespace(n=1, patch_unavailable=None)
+    _revert_client(monkeypatch, _revert_job(repo, "partial"), [attempt])
+
+    refused = runner.invoke(cli.app, ["revert", "j_revert"])
+
+    assert refused.exit_code == 1
+    assert "working tree changed after the attempt" in refused.stderr
+    assert (repo / "README.md").read_bytes() == b"later edit\n"
+
+    attempt.patch_unavailable = "patch_too_large"
+    unavailable = runner.invoke(cli.app, ["revert", "j_revert"])
+
+    assert unavailable.exit_code == 1
+    assert "patch_too_large" in unavailable.stderr

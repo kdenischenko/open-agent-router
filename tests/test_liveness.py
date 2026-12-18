@@ -13,6 +13,18 @@ def test_silence_past_idle_is_idle() -> None:
     assert Liveness(0, 100, 10).verdict(10.0) == "idle"
 
 
+def test_idle_clock_starts_at_launch() -> None:
+    live = Liveness(0, 30, 10, launched=8)
+    assert live.verdict(17.9) == "ok"
+    assert live.verdict(18) == "idle"
+
+
+def test_hard_cap_includes_the_delay_before_launch() -> None:
+    live = Liveness(0, 15, 10, launched=8)
+    assert live.verdict(14.9) == "ok"
+    assert live.verdict(15) == "hard"
+
+
 def test_touch_resets_idle() -> None:
     live = Liveness(0, 100, 10)
     live.touch(8)

@@ -530,6 +530,7 @@ def _port_in_use(port: int) -> bool:
 def status() -> None:
     """Show pool usage, pace and window resets, with configured renewals and plan hints."""
     snapshot = _request(lambda: _gateway().get("/api/v1/snapshot"))
+    concurrency = snapshot.get("concurrency", {})
     for pool in snapshot["pools"]:
         windows = pool["windows"]
         calibrated = any(window.get("source") for window in windows)
@@ -549,6 +550,9 @@ def status() -> None:
             if renewal.get("warning"):
                 line += "; warning"
             typer.echo(line)
+        capacity = concurrency.get("pools", {}).get(pool["id"])
+        if capacity is not None:
+            typer.echo(f"  running jobs: {capacity['running']}/{capacity['max_parallel']}")
         for window in windows:
             typer.echo(_status_window_line(window))
             note = window.get("note")
@@ -564,6 +568,8 @@ def status() -> None:
                 "  calibrate: agent-router calibrate "
                 f"{_shell_arg(pool['id'])} {_shell_arg(target['id'])} <percent>"
             )
+    for route, capacity in concurrency.get("routes", {}).items():
+        typer.echo(f"{route} running jobs: {capacity['running']}/{capacity['max_parallel']}")
 
 
 def _status_window_line(window: dict) -> str:
