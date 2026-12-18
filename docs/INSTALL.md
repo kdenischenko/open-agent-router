@@ -152,8 +152,8 @@ Open the file whose path was printed by `init`. At minimum, configure the follow
    The HTTP API accepts the same opt-in as `"isolation": "worktree"`; the MCP `submit_job`
    tool takes `isolation="worktree"`. At intake the gateway resolves the current `HEAD`,
    creates branch `agent-router/<job-id>` and a worktree under `<gateway home>/worktrees`,
-   and maps a nested job `cwd` to the same relative directory there. Set an absolute
-   `tasks.worktree_dir` to choose another parent:
+   and maps a nested job `cwd` to the same relative directory there, created empty when it is
+   untracked or ignored. Set an absolute `tasks.worktree_dir` to choose another parent:
 
    ```toml
    [tasks]
@@ -176,15 +176,15 @@ Open the file whose path was printed by `init`. At minimum, configure the follow
 
    Remove a finished job's checkout with `agent-router worktree remove JOB_ID`. This
    discards its uncommitted output and keeps the branch; add `--delete-branch` to delete
-   the branch too. Retention cleanup also discards the worktree and its uncommitted output,
-   but only for terminal jobs old enough to be purged when `storage.retention_days` is set;
-   it keeps the branch. A failed removal retains the job row so a later `worktree remove`
-   or `purge` can retry.
+   the branch too. Repeating the command succeeds when the branch is already gone. Retention
+   cleanup also discards the worktree and its uncommitted output, but only for terminal jobs
+   old enough to be purged when `storage.retention_days` is set; it keeps the branch. A failed
+   removal retains the job row so a later `worktree remove` or `purge` can retry.
 
    An unknown isolation value is rejected with `bad_isolation`, isolation on a read job with
    `isolation_requires_write`, and a directory, branch, path-length or git checkout failure
    with `worktree_unavailable`. As with any write job, a directory outside git is rejected
-   with `not_a_git_repo`.
+   with `not_a_git_repo`, and a missing one with `cwd_not_allowed` before any worktree is made.
 
 2. **Routes.** `init` leaves active only the `[[routes]]` whose harness it found in PATH; the
    others are commented out. Uncomment a route after you install its harness, and set
@@ -714,7 +714,8 @@ Open the file whose path was printed by `init`. At minimum, configure the follow
     is full, automatic selection tries another eligible route. A caller-pinned route waits for
     capacity instead. Executable checks and the existing error/model/local-timeout cooldowns control
     local availability; no separate health-check setup is needed. A windowless local pool has no
-    usage pace, reserve, calibration, or subscription-window accounting.
+    usage pace, reserve, calibration, or subscription-window accounting: `doctor` does not ask for
+    a usage source on a local pool, and `status` shows it without a calibration hint.
 
 For more about pools, model groups, `priority`, and `weight`, see “How to add a subscription or
 harness” in [README](../README.md).
@@ -856,7 +857,9 @@ running, and failed usage reads are retried on their normal schedule. `status` p
 `absent` or `stale`; a stale task is disabled or has a different executable, gateway home, launcher
 or security definition. It exits `0` for `installed` or `absent`, and `1` for `stale` or an
 operation error. `remove` deletes only the task and launcher that match this installation. It is
-safe to repeat and refuses a stale task instead of deleting another installation's task.
+safe to repeat and refuses a stale task instead of deleting another installation's task. A Task
+Scheduler call that has not answered after 30 seconds ends `install`, `status` or `remove` with an
+operation error instead of waiting indefinitely.
 
 Harness authentication is per Windows user: sign in to each harness as the same user that owns the
 task. The task inherits that user's persistent environment at sign-in, not variables set only in the

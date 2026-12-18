@@ -52,6 +52,64 @@ def test_create_isolated_preserves_relative_cwd_and_copies_nothing(tmp_path: Pat
 
 
 @requires_git
+def test_create_isolated_creates_an_untracked_cwd_as_an_empty_directory(tmp_path: Path) -> None:
+    repo = make_git_repo(tmp_path / "repo")
+    untracked = repo / "scratch" / "inner"
+    untracked.mkdir(parents=True)
+    (untracked / "local.txt").write_text("caller only\n", encoding="utf-8")
+
+    created = create_isolated(untracked, repo, tmp_path / "worktrees", "j_0123456789ab")
+
+    assert created.cwd == created.path / "scratch" / "inner"
+    assert created.cwd.is_dir()
+    assert list(created.cwd.iterdir()) == []
+    assert git(created.path, "status", "--porcelain").strip() == ""
+    assert (untracked / "local.txt").read_text(encoding="utf-8") == "caller only\n"
+
+
+@requires_git
+def test_create_isolated_requires_an_existing_job_directory(tmp_path: Path) -> None:
+    repo = make_git_repo(tmp_path / "repo")
+
+    with pytest.raises(worktree_module.WorktreeError, match="job directory does not exist"):
+        create_isolated(repo / "missing", repo, tmp_path / "worktrees", "j_0123456789ab")
+
+    assert not (tmp_path / "worktrees").exists()
+    assert git(repo, "branch", "--list", "agent-router/*").strip() == ""
+
+
+@requires_git
+def test_create_isolated_rolls_back_when_the_job_directory_cannot_be_created(
+    tmp_path: Path,
+) -> None:
+    repo = make_git_repo(tmp_path / "repo")
+    job_id = "j_0123456789ab"
+    (repo / "occupied").write_text("a file in HEAD\n", encoding="utf-8")
+    git(repo, "add", "occupied")
+    git(repo, "commit", "-q", "-m", "file where the job asks for a directory")
+    (repo / "occupied").unlink()  # the caller's tree has a directory where HEAD has a file
+    occupied = repo / "occupied" / "nested"
+    occupied.mkdir(parents=True)
+
+    with pytest.raises(worktree_module.WorktreeError, match="job directory could not be created"):
+        create_isolated(occupied, repo, tmp_path / "worktrees", job_id)
+
+    assert not (tmp_path / "worktrees" / job_id).exists()
+    assert git(repo, "branch", "--list", f"agent-router/{job_id}").strip() == ""
+
+
+@requires_git
+def test_remove_isolated_reports_whether_the_branch_was_deleted(tmp_path: Path) -> None:
+    repo = make_git_repo(tmp_path / "repo")
+    created = create_isolated(repo, repo, tmp_path / "worktrees", "j_0123456789ab")
+
+    assert remove_isolated(created.path, repo, created.branch, delete_branch=True) is True
+    assert git(repo, "branch", "--list", created.branch).strip() == ""
+
+    assert remove_isolated(created.path, repo, created.branch, delete_branch=True) is False
+
+
+@requires_git
 def test_remove_isolated_handles_read_only_files_and_preserves_branch(tmp_path: Path) -> None:
     repo = make_git_repo(tmp_path / "repo")
     created = create_isolated(repo, repo, tmp_path / "worktrees", "j_0123456789ab")
@@ -500,6 +558,51 @@ def test_worktree_remove_command_preserves_then_deletes_branch(
 
 
 @requires_git
+def test_worktree_remove_delete_branch_is_idempotent(
+    config, home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AGENT_ROUTER_HOME", str(home))
+    repo = make_git_repo(tmp_path / "repo")
+    created = create_isolated(
+        repo, repo, config.tasks.worktree_dir or home / "worktrees", "j_0123456789ab"
+    )
+    store = open_store(config.storage, home)
+    try:
+        jobs = open_jobstore(config.storage, home, store)
+        jobs.create(
+            Job(
+                id=created.path.name,
+                request=JobRequest("write", repo, "write", isolation="worktree"),
+                status="completed",
+                tier="standard",
+                tier_source="default",
+                repo_root=repo,
+                worktree_path=created.path,
+                worktree_cwd=created.cwd,
+                worktree_branch=created.branch,
+                base_commit=created.base_commit,
+                created_at=NOW,
+                finished_at=NOW,
+            )
+        )
+    finally:
+        store.close()
+    runner = CliRunner()
+
+    first = runner.invoke(cli.app, ["worktree", "remove", created.path.name, "--delete-branch"])
+
+    assert first.exit_code == 0, first.output
+    assert "deleted branch:" in first.output
+    assert git(repo, "branch", "--list", created.branch).strip() == ""
+
+    again = runner.invoke(cli.app, ["worktree", "remove", created.path.name, "--delete-branch"])
+
+    assert again.exit_code == 0, again.output
+    assert "branch already gone:" in again.output
+    assert git(repo, "branch", "--list", created.branch).strip() == ""
+
+
+@requires_git
 def test_failed_create_preserves_preexisting_directory_and_branch(tmp_path: Path) -> None:
     repo = make_git_repo(tmp_path / "repo")
     directory = tmp_path / "worktrees"
@@ -637,6 +740,28 @@ def test_isolated_job_runs_with_junction_spelled_gateway_home(make_rig) -> None:
     assert done.worktree_path == done.worktree_path.resolve()
     assert rig.runner.calls[0].cwd == done.worktree_cwd
     assert tree_snapshot(repo) == before
+
+
+@requires_git
+def test_isolated_job_runs_in_an_untracked_working_directory(make_rig) -> None:  # noqa: F811
+    rig = make_rig()
+    repo = rig.repo()
+    untracked = repo / "untracked" / "inner"
+    untracked.mkdir(parents=True)
+    (untracked / "local.txt").write_text("caller only\n", encoding="utf-8")
+    caller_before = tree_snapshot(repo)
+
+    job = rig.submit(untracked, "write", isolation="worktree")
+    rig.tick(2)
+
+    done = rig.job(job)
+    assert done.status == "completed", done.error_message
+    assert done.worktree_path is not None
+    assert done.worktree_cwd == done.worktree_path / "untracked" / "inner"
+    assert rig.runner.calls[0].cwd == done.worktree_cwd
+    assert done.changed_files == ()
+    assert not (done.worktree_cwd / "local.txt").exists()
+    assert tree_snapshot(repo) == caller_before
 
 
 @requires_git

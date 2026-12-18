@@ -44,6 +44,7 @@ human-readable `reason`. Use the code to decide how to respond.
 | `behind_pace` | Usage is at or below the expected share for the controlling window |
 | `ahead_of_pace` | Usage exceeds the expected share for the controlling window |
 | `usage_unknown` | The pool is eligible and lacks enough usage data to calculate pace |
+| `local_pool` | The route is on a local pool, which has no usage accounting by design |
 | `route_disabled` | The route is disabled |
 | `harness_unavailable` | The configured harness is unavailable |
 | `model_unavailable_cooldown` | The route is cooling down after a model-unavailable report |
@@ -129,8 +130,47 @@ and does not submit another job.
 `text_truncated`, `changed_files`, `changed_files_total`, `changed_files_truncated` and `error`.
 There are at most 50 records. Each record has at most the first 20 changed paths and at most 8 KiB
 of UTF-8 inline result text; the truncation flags say when either was shortened. A file result also
-contains `result_path`, `result_size` and `result_head`, with `text` set to null. It has no `verbose`
-mode.
+contains `result_path`, `result_size` and `result_head`, with `text` set to null. The record of
+an isolated write also includes `isolation`, `worktree_path`, `worktree_branch` and
+`base_commit`. It has no `verbose` mode.
+
+### Agent-reported work state
+
+The full record returned with `verbose=true` includes `work_state`, `work_state_provenance` and
+`work_state_inputs` for a job that completed; the dashboard job page shows the same persisted
+values after a restart. The possible work states are:
+
+- `completed`: the agent says the requested work is done
+- `needs_input`: it needs a decision, credential or other input before it can continue
+- `incomplete`: some requested work remains
+- `unverified`: no valid report was obtained
+
+For `needs_input` and `incomplete`, `work_state_inputs` carries the requested inputs as a short
+list. The prompt of every harness asks for the report as a strict JSON footer on the last
+non-empty line of the answer:
+
+```text
+AGENT_ROUTER_WORK_STATE={"state":"needs_input","inputs":["provide the API credential"]}
+```
+
+Exactly the keys `state` and `inputs` are required. The state must be one of the four values
+above; `inputs` is a JSON array of at most 16 non-empty strings, each at most 500 characters.
+A valid footer has `work_state_provenance: footer_unverified`, because it is the agent's statement
+rather than independent verification. `typed` is reserved for a typed channel of a harness that
+can be verified; no built-in harness offers one, so it is not produced today. A missing,
+misplaced or malformed report, including on a write job, produces `work_state: unverified`, an
+empty input list and null provenance. It does not create a job error. A structured review ends
+with its findings fence instead of the footer and therefore reports `unverified`.
+
+The fields are recorded for jobs that completed. A job with any other terminal status —
+`partial`, `failed`, `declined` or `cancelled` — or one that is not finished yet returns
+`work_state` and `work_state_provenance` as null and an empty `work_state_inputs`.
+
+This axis does not change the job `status` or any CLI exit code: a job that asks for input can
+still have status `completed` after harness exit code 0. Compact `job_result`, `wait_job` and
+`wait_many` responses omit work state; request the verbose full record to read it. The optimizer
+does not implicitly label `needs_input` or `incomplete` jobs good, while a manual `good` rating
+continues to override the automatic label.
 
 ## Structured review findings
 

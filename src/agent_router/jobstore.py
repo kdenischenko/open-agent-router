@@ -16,6 +16,11 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from agent_router import worktree as git_worktree
+from agent_router.adapters.base import (
+    WORK_STATE_INPUT_MAX_CHARS,
+    WORK_STATE_INPUTS_MAX,
+    WORK_STATES,
+)
 from agent_router.clock import to_utc
 from agent_router.config import ConfigError, StorageSettings
 from agent_router.jobs import (
@@ -506,6 +511,9 @@ def _result_data(result: AttemptResult | None) -> str | None:
             "timeout_kind": result.timeout_kind,
             "resumed": result.resumed,
             "resume_failed": result.resume_failed,
+            "work_state": result.work_state,
+            "work_state_inputs": list(result.work_state_inputs),
+            "work_state_provenance": result.work_state_provenance,
         },
         ensure_ascii=False,
     )
@@ -544,6 +552,22 @@ def _attempt_result(raw: str | None) -> AttemptResult | None:
             return None
         if not all(isinstance(data[key], (str, type(None))) for key in ("text", "error")):
             return None
+        work_state = data.get("work_state", "unverified")
+        provenance = data.get("work_state_provenance")
+        inputs = data.get("work_state_inputs", [])
+        if work_state not in WORK_STATES or provenance not in (None, "typed", "footer_unverified"):
+            return None
+        if (
+            not isinstance(inputs, list)
+            or len(inputs) > WORK_STATE_INPUTS_MAX
+            or not all(
+                isinstance(item, str)
+                and bool(item.strip())
+                and len(item) <= WORK_STATE_INPUT_MAX_CHARS
+                for item in inputs
+            )
+        ):
+            return None
         return AttemptResult(
             outcome=outcome,
             text=data["text"],
@@ -559,6 +583,9 @@ def _attempt_result(raw: str | None) -> AttemptResult | None:
             timeout_kind=timeout_kind if outcome == "timeout" else None,
             resumed=data.get("resumed", False) is True,
             resume_failed=data.get("resume_failed", False) is True,
+            work_state=work_state,
+            work_state_inputs=tuple(inputs),
+            work_state_provenance=provenance,
         )
     except (json.JSONDecodeError, KeyError, TypeError, ValueError, OverflowError):
         return None
@@ -630,6 +657,9 @@ def _job_data(job: Job) -> str:
         "excluded_pools": sorted(job.excluded_pools),
         "cancel_requested": job.cancel_requested,
         "text": job.text,
+        "work_state": job.work_state,
+        "work_state_inputs": list(job.work_state_inputs),
+        "work_state_provenance": job.work_state_provenance,
         "result_size": job.result_size,
         "result_head": job.result_head,
         "review_findings": review_findings_to_data(job.review_findings),
@@ -701,6 +731,9 @@ def _job(row: Sequence[Any]) -> Job:
         excluded_pools=frozenset(data["excluded_pools"]),
         cancel_requested=bool(data["cancel_requested"]),
         text=data["text"],
+        work_state=data.get("work_state"),
+        work_state_inputs=tuple(data.get("work_state_inputs", [])),
+        work_state_provenance=data.get("work_state_provenance"),
         result_size=data.get("result_size"),
         result_head=data.get("result_head"),
         review_findings=review_findings_from_data(data.get("review_findings")),
@@ -1011,7 +1044,8 @@ class SqliteJobStore:
             "(SELECT work FROM task_profiles WHERE job_id=j.id "
             f"ORDER BY {_PROFILE_ORDER} LIMIT 1), "
             "(SELECT value FROM ratings WHERE job_id=j.id ORDER BY id DESC LIMIT 1), "
-            "a.route,a.pool,a.outcome,a.tokens_in,a.tokens_out,a.n "
+            "a.route,a.pool,a.outcome,a.tokens_in,a.tokens_out,a.n, "
+            "json_extract(j.data,'$.work_state') "
             "FROM jobs j LEFT JOIN attempts a ON a.job_id=j.id WHERE j.finished_at IS NOT NULL"
         )
         params = []

@@ -485,8 +485,8 @@ class Dispatcher(RecoveryMixin):
         """Submit a job; returns the job and whether it was created by this call.
 
         A request_id makes the submit idempotent: a repeated request returns the existing job
-        only when its prompt, directory, mode, tier, kind, route, timeout, excluded pools,
-        preferred routes, review target, resume target, result file options and
+        only when its prompt, directory, mode, isolation, tier, kind, route, timeout, excluded
+        pools, preferred routes, review target, resume target, result file options and
         structured-findings option all match.
         """
         existing = self._request_replay(req)
@@ -1281,6 +1281,18 @@ class Dispatcher(RecoveryMixin):
             attempt.patch_unavailable = "capture_failed"
             log.exception("attempt patch capture failed: %s", job.id)
 
+    def _release_session(self, route: Route, job: Job) -> None:
+        """Tell the adapter that the attempt on this resume session is over, parsed or not.
+
+        An adapter may keep a mark for the session from `build` until it parses the output. An
+        attempt that ends without a parse, such as a cancelled one, would leave the mark behind.
+        """
+        if job.resume_session_id is None:
+            return
+        release = getattr(self.harnesses[route.backend or ""].adapter, "release_session", None)
+        if release is not None:
+            release(job.resume_session_id)
+
     def _attempt(
         self,
         job: Job,
@@ -1331,11 +1343,15 @@ class Dispatcher(RecoveryMixin):
                 survived=attempt.pid is not None and not self._reap(attempt),
             )
         except Exception as exc:
+            # a runner or parser failure is an executor fault on a resumed job too: it says
+            # nothing about the session, so the result is not a failed resume
             result = AttemptResult(
                 "error",
                 error=_safe_error(f"attempt failed: {type(exc).__name__}: {exc}", cwd),
                 survived=attempt.pid is not None and not self._reap(attempt),
             )
+        finally:
+            self._release_session(route, job)
         if in_git:  # the harness may have changed the tree even on a launch/parsing failure
             if not _cwd_matches(job, cwd):
                 result = replace(
@@ -1534,6 +1550,9 @@ class Dispatcher(RecoveryMixin):
                 refusal=parsed.refusal,
                 resumed=resumed,
                 resume_failed=resume_failed,
+                work_state=parsed.work_state,
+                work_state_inputs=parsed.work_state_inputs,
+                work_state_provenance=parsed.work_state_provenance,
             )
         return result, done.duration_s, tail, tokens
 
@@ -1703,6 +1722,9 @@ class Dispatcher(RecoveryMixin):
                     self._fail(job, "result_write_failed", "could not save the job result")
                     return
                 job.text = result.text
+            job.work_state = result.work_state
+            job.work_state_inputs = result.work_state_inputs
+            job.work_state_provenance = result.work_state_provenance
             job.error_code = None
             job.error_message = None
             self._move(job, "completed")

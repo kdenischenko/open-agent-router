@@ -1,4 +1,4 @@
-"""Shared helpers for harness adapters: run outcome, preamble, and limit detection."""
+"""Shared helpers for harness adapters: outcomes, work-state reports, preambles and limits."""
 
 from __future__ import annotations
 
@@ -45,6 +45,11 @@ _RULES = (
     "- Do not start long-running background processes.",
     "- When finished, reply with a concise final report of what you did or found.",
 )
+_FOOTER_RULE = (
+    '- End the final answer with AGENT_ROUTER_WORK_STATE={"state":"completed","inputs":[]} '
+    "as the last non-empty line; state is completed, needs_input, incomplete or unverified, "
+    "and inputs lists what the agent needs."
+)
 _READ_RULE = "- This is a read-only task: do not create, modify, or delete any files."
 _STRUCTURED_FINDINGS_RULES = (
     "- End this review with exactly one `agent-router-findings` JSON fence and no prose after it.",
@@ -71,9 +76,13 @@ _PROVIDER_RATE_LIMIT_SIGNS = re.compile(
     r"rate[ _-]?limit|too many requests|(?<!\d)429(?!\d)",
     re.IGNORECASE,
 )
+# a bare 5xx status must stand on its own, set off by punctuation or the end of a line: a number
+# glued to a port, a stack frame, an identifier or a count (`127.0.0.1:502`, `main.js:502:11`,
+# `req_502abc`, `502 tokens`) is not a status
 _PROVIDER_SERVER_ERROR_SIGNS = re.compile(
     r"\bHTTP[ /]?5\d{2}\b|internal[ _-]?server[ _-]?error|bad[ _-]?gateway|"
-    r"service[ _-]?unavailable|gateway[ _-]?timeout",
+    r"service[ _-]?unavailable|unavailable[ _-]?service|gateway[ _-]?timeout|"
+    r"(?<![\w,.:\-/])5\d{2}(?!\.\d)(?=\s*(?:[^\w\s]|\n|$))",
     re.IGNORECASE,
 )
 _MODEL_UNAVAILABLE_SIGNS = re.compile(r"provider\.no-route|model unavailable", re.IGNORECASE)
@@ -83,6 +92,63 @@ _RESET_AT = re.compile(
 
 
 ModelEvidence = Literal["reported", "argument", "unknown"]
+WorkState = Literal["completed", "needs_input", "incomplete", "unverified"]
+# how a work state arrived: `typed` from a `work_report` an adapter passed to settle (none of the
+# built-in adapters does), `footer_unverified` from the footer line of the answer text; None when
+# no valid report was obtained
+WorkStateProvenance = Literal["typed", "footer_unverified"]
+WORK_STATES: tuple[WorkState, ...] = ("completed", "needs_input", "incomplete", "unverified")
+WORK_STATE_PREFIX = "AGENT_ROUTER_WORK_STATE="
+WORK_STATE_INPUTS_MAX = 16
+WORK_STATE_INPUT_MAX_CHARS = 500
+MISSING_WORK_REPORT = object()
+
+
+def _work_report(value: object) -> tuple[WorkState, tuple[str, ...]] | None:
+    """A self-report with exactly the two wire fields and a bounded list of input names."""
+    if not isinstance(value, dict) or set(value) != {"state", "inputs"}:
+        return None
+    state = value["state"]
+    inputs = value["inputs"]
+    if (
+        state not in WORK_STATES
+        or not isinstance(inputs, list)
+        or len(inputs) > WORK_STATE_INPUTS_MAX
+    ):
+        return None
+    if not all(
+        isinstance(item, str) and item.strip() and len(item) <= WORK_STATE_INPUT_MAX_CHARS
+        for item in inputs
+    ):
+        return None
+    return state, tuple(inputs)
+
+
+def _footer_work_report(text: str) -> tuple[WorkState, tuple[str, ...]] | None:
+    line = _last_line(text)
+    if not line.startswith(WORK_STATE_PREFIX):
+        return None
+    try:
+        value = json.loads(line[len(WORK_STATE_PREFIX) :])
+    except ValueError:
+        return None
+    return _work_report(value)
+
+
+def _work_state(
+    text: str, work_report: object
+) -> tuple[WorkState, tuple[str, ...], WorkStateProvenance | None]:
+    if work_report is not MISSING_WORK_REPORT:
+        report = _work_report(work_report)
+        if report is None:
+            return "unverified", (), None
+        state, inputs = report
+        return state, inputs, "typed"
+    report = _footer_work_report(text)
+    if report is None:
+        return "unverified", (), None
+    state, inputs = report
+    return state, inputs, "footer_unverified"
 
 
 @dataclass(frozen=True)
@@ -114,6 +180,9 @@ class RunOutcome:
     model_unavailable: bool = False  # the route's model is gone, not a job or quota failure
     content_rejected: bool = False  # the provider refused the request on content grounds
     refusal: Refusal | None = None  # typed provider refusal; never inferred from free text
+    work_state: WorkState = "unverified"
+    work_state_inputs: tuple[str, ...] = ()
+    work_state_provenance: WorkStateProvenance | None = None
 
     def __post_init__(self) -> None:
         refusal = self.refusal
@@ -164,6 +233,10 @@ class Adapter(Protocol):
     # and may reject it; the dispatcher calls it with the route's model, for a harness that can
     # run another model than the one asked for
 
+    # optional: `release_session(session_id)` runs when the attempt launched with
+    # `resume_session=session_id` has ended, whether or not its output was parsed; an adapter
+    # that keeps a mark for the session from `build` until `parse` drops it there
+
     # optional: `version_command(exe) -> (argv, env)` prints the harness version where
     # `<exe> --version` would not; `doctor` runs it instead of the default command
 
@@ -175,6 +248,10 @@ def with_preamble(prompt: str, mode: Mode, *, structured_findings: bool = False)
     """Prompt prefixed with executor rules and any opt-in response format."""
     lines = ["[agent-router] You are executing a delegated task for an orchestrator.", "Rules:"]
     lines.extend(_RULES)
+    if not structured_findings:
+        # the fence of a structured review has to end its answer, and is parsed only when it
+        # does: a footer after it would void the findings, so such a review carries no work state
+        lines.append(_FOOTER_RULE)
     if mode == "read":
         lines.append(_READ_RULE)
     if structured_findings:
@@ -291,6 +368,7 @@ def settle(
     limit_reset_at: datetime | None = None,
     model_unavailable_hint: bool = False,
     content_rejected_hint: bool = False,
+    work_report: object = MISSING_WORK_REPORT,
     refusal_hint: Refusal | None = None,
 ) -> RunOutcome:
     """Shared outcome resolution order.
@@ -298,12 +376,19 @@ def settle(
     Zero exit code with non-empty text is ok unless a typed refusal was reported. A typed refusal
     is an error before limit heuristics, and typed subscription exhaustion (`limit_hint`) is a
     limit before provider-error heuristics. Otherwise a provider server error reported by an
-    adapter (`provider_server_error_hint`), an HTTP 5xx status, or a service message is an error.
-    Without one, subscription-limit signs in service messages (`service`, stderr), or a provider
-    rate limit with a reported reset time, produce a limit; a provider rate limit without those
-    signals is an error. The model response text is not checked for limit signs. Error outcomes
-    carry a refusal only when the adapter supplies a typed class (`refusal_hint`, or a legacy typed
+    adapter (`provider_server_error_hint`), a 5xx status in the text, with or without `HTTP` in
+    front of it, or a service message naming a server error is an error. Without one,
+    subscription-limit signs in service messages (`service`, stderr), or a provider rate limit
+    with a reported reset time, produce a limit; a provider rate limit without those signals is
+    an error. The model response text is not checked for limit signs. Error outcomes carry a
+    refusal only when the adapter supplies a typed class (`refusal_hint`, or a legacy typed
     hint); service-message text alone is never classified.
+
+    A valid typed `work_report` takes precedence over the strict footer in the answer text. It is
+    the entry point for a harness whose typed report can be verified; none of the built-in
+    adapters passes one, so every report comes from the footer. Footer-derived values have
+    `footer_unverified` provenance. A missing, misplaced or malformed report yields `unverified`
+    without changing the process outcome.
     """
     common = {
         "tokens_in": tokens_in,
@@ -311,6 +396,12 @@ def settle(
         "cost_usd": cost_usd,
         "session_id": session_id,
     }
+    state, inputs, provenance = _work_state(text, work_report)
+    common.update(
+        work_state=state,
+        work_state_inputs=inputs,
+        work_state_provenance=provenance,
+    )
     refusal = refusal_hint
     if refusal is None and model_unavailable_hint:
         refusal = "model_unavailable"

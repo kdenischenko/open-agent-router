@@ -121,8 +121,9 @@ job result and dashboard page show the branch, worktree path and base commit.
 A worktree is a fresh checkout: it has no caller changes, ignored files, `.venv` or other
 virtual environment, or initialized submodule contents. Output stays uncommitted there.
 `agent-router worktree remove JOB_ID` discards that output and removes the worktree but keeps
-the branch; `--delete-branch` also deletes the branch. When retention is enabled, `purge`
-does the same for old terminal jobs and keeps their branches. See
+the branch; `--delete-branch` also deletes the branch. Repeating the command succeeds when the
+branch is already gone. When retention is enabled, `purge` does the same for old terminal
+jobs and keeps their branches. See
 [docs/INSTALL.md](https://github.com/kdenischenko/open-agent-router/blob/main/docs/INSTALL.md#4-configure-configtoml) for configuration, cleanup retries,
 Windows path limits and the `bad_isolation`, `isolation_requires_write` and
 `worktree_unavailable` errors.
@@ -173,6 +174,28 @@ write jobs have a job-level `no_changes`: `true` when all attempts measurably le
 unchanged, `false` when any attempt changed files or moved HEAD, and `null` when measurement is
 unknown or no attempt was measured. Unknown measurements and surviving harness processes cannot
 report `true`. Read-job results omit `no_changes`.
+
+A job that completed also carries the agent's own `work_state`: `completed`, `needs_input`,
+`incomplete` or `unverified`. `work_state_inputs` is the requested-input list reported with
+`needs_input` or `incomplete`, and `work_state_provenance` says how the report arrived. The prompt
+of every harness asks for this strict footer as the last non-empty line of the answer:
+
+```text
+AGENT_ROUTER_WORK_STATE={"state":"needs_input","inputs":["a decision on the output path"]}
+```
+
+The footer requires exactly `state` and `inputs`; `inputs` contains at most 16 non-empty strings
+of at most 500 characters each. A footer report has provenance `footer_unverified`: it records
+the agent's statement, not independent proof. `typed` is reserved for a typed channel of a
+harness that can be verified; no built-in harness offers one, so it is not produced today. A
+missing, misplaced or malformed report stores `work_state: unverified` with null provenance,
+including on a write job; it is not a job error. The fields are recorded for jobs that completed:
+a job with any other terminal status (`partial`, `failed`, `declined`, `cancelled`) has
+`work_state: null` and an empty `work_state_inputs`, and so does a job that is not finished yet.
+A structured review ends with its findings fence, so it reports `unverified`. The job page and
+verbose MCP `job_result` show these fields. Work state never changes `status` or the CLI exit
+codes, so a job can be `completed` while asking for input. Automatic optimizer labels do not
+treat `needs_input` or `incomplete` as good; a manual `good` rating still overrides that default.
 
 Kimi Code prints one JSON line per finished message, so it is silent while the model writes a
 long answer or a subagent works. Codex is also silent while the model reasons, and ZCode while a

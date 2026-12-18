@@ -114,11 +114,14 @@ attempt. The branch, worktree path and base commit are persisted in the job reco
 the API and shown on the job page. Uncommitted harness output remains in the worktree.
 
 A fresh checkout contains only `HEAD`: no caller changes, ignored files, virtual environment or
-initialized submodule contents are copied. For a project managed with uv, the first `uv run`
-creates and populates a fresh `.venv` in the worktree. `agent-router worktree remove JOB_ID`
-removes a finished job's worktree and uncommitted output while keeping its branch;
-`--delete-branch` also removes the branch. Removal unregisters only that worktree, never a
-repository-wide prune.
+initialized submodule contents are copied. A job directory that is untracked or ignored in the
+caller's tree is created empty in the worktree; one that does not exist is refused at intake with
+`cwd_not_allowed`, as for any job, and one that `HEAD` holds as a file refuses the submit with
+`worktree_unavailable`. For a project managed with uv, the first `uv run` creates and populates a
+fresh `.venv` in the worktree. `agent-router worktree remove JOB_ID` removes a finished job's
+worktree and uncommitted output while keeping its branch; `--delete-branch` also removes the
+branch, and succeeds again when the branch is already gone. Removal unregisters only that
+worktree, never a repository-wide prune.
 When retention is enabled, purge removes worktrees of eligible terminal jobs and keeps their
 branches. It attempts worktree removal before deleting the job row; failure preserves that row
 as durable retry metadata, and a later purge or explicit remove retries it. Orphaned staged
@@ -142,6 +145,34 @@ to a route (`request.route`) is not moved: its error ends as `failed`, as does a
 executable is missing. A write attempt that changed files and then failed ends as `partial` (no
 automatic retry); a clean failure that is not moved to another route (a timeout, a pinned
 route, no route left) ends as `failed`.
+
+Work state: an `ok` outcome says that the harness exited 0 with text, not that the work is
+done, so next to it a run outcome and an attempt result carry the agent's own `work_state` —
+`completed`, `needs_input`, `incomplete` or `unverified` — with `work_state_inputs` (what a
+`needs_input` or `incomplete` report asks for) and `work_state_provenance`. The report channel
+of every harness is a strict footer that the preamble asks for as the last non-empty line of
+the final answer:
+
+```
+AGENT_ROUTER_WORK_STATE={"state":"needs_input","inputs":["a decision on the output path"]}
+```
+
+It has exactly the keys `state` and `inputs`; `inputs` is a JSON array of at most 16 non-empty
+strings of at most 500 characters each. For every adapter the text that reaches `settle` is
+the model's final answer, so the footer can be its last line: Claude's `result` event, Kimi's
+last assistant message, Codex's last agent message, OpenCode's text parts of the messages that
+ended a turn, Cline's `run_result` and ZCode's `result` event or handed-over plan. A valid
+footer has provenance `footer_unverified`: it is the agent's statement, not independent proof.
+An adapter may instead pass a typed `work_report` to `settle`, provenance `typed`, which takes
+precedence over the footer; no built-in adapter does, because none has a typed channel that can
+be verified live. A missing, misplaced or malformed report — on a write job too — stores
+`unverified` with no provenance and is not an error. The report never changes the attempt
+outcome, the job `status` or the CLI exit codes, so a job can be `completed` while asking for
+input. The dispatcher records the three fields on the job only when it completes: a job that
+ends `partial`, `failed` or `cancelled` has no work state. A structured review is asked for its
+findings fence instead of the footer, because the fence is parsed only as the last block of the
+answer, so it reports `unverified`. The fields are persisted in the job record, survive a
+restart, appear in the job JSON and the verbose MCP result, and are shown on the job page.
 
 The run outcome and attempt result carry an optional typed `refusal`: `content_refused`,
 `model_unavailable`, or none. An adapter sets it only from a provider's typed code, never from
@@ -187,9 +218,14 @@ provider-error heuristics. Typed subscription exhaustion — OpenCode's quota er
 credit codes, or Claude's rejected rate-limit window — is a `limit` even when a 429 or 5xx status
 accompanies it. Without a typed exhaustion signal, a structured server error reported by an
 adapter (Claude's 5xx `api_error_status`, `api_error` or `overloaded_error`, and Codex's
-`server_error`), an HTTP 5xx status, or a service message naming an internal server error, bad
-gateway, unavailable service, or gateway timeout is an ordinary `error`, even when it also contains
-subscription wording. Otherwise explicit subscription wording
+`server_error`), a 5xx status in the text, or a service message naming an internal server error,
+bad gateway, `service unavailable` or `unavailable service`, or gateway timeout is an ordinary
+`error`, even when it also contains subscription wording. A 5xx status in the text is `HTTP 503`,
+a bare number set off by punctuation, a line break or the end of the text
+(`provider.http: 502: quota exhausted`), or a bare number followed by one of the reasons above
+(`503 Service Unavailable`). A number glued to what comes before it (`127.0.0.1:502`,
+`main.js:502:11`, `req_502abc`) or followed by other words (`502 tokens`) is not a status.
+Otherwise explicit subscription wording
 (`usage limit`, `quota`, `limit reached`, or `hit your limit`), or provider throttling with a
 reported reset time, is a `limit` and blocks the pool. A provider rate limit without one of those
 signals — HTTP 429, a typed `rate_limit` error, or `rate limit` / `too many requests` — is an
@@ -342,11 +378,11 @@ first), pacing score, `quality` (higher first), and route id. The score is
 `lag * 100 / max(1 - expected, 0.02) + weight` — the window's `urgency` in percentage points,
 plus a `weight` nudge. Levers resolve route → backend → pool default. Routes with no usage
 data get score 0 and sort after routes with data at equal priority. A windowless local pool has
-no pace accounting and its choice reason is `local, available`. Thus a subscription with known
-pace outranks it at equal priority, while a lower numeric local `priority` makes the local route
-win. Priority remains dominant in the other direction too: a behind-pace subscription whose
-priority is lower than the local pool's wins. A typical cheap local route therefore serves only
-`cheap` and has a lower numeric priority than its subscription fallbacks.
+no pace accounting and its choice reason is `local, available` with the code `local_pool`. Thus a
+subscription with known pace outranks it at equal priority, while a lower numeric local `priority`
+makes the local route win. Priority remains dominant in the other direction too: a behind-pace
+subscription whose priority is lower than the local pool's wins. A typical cheap local route
+therefore serves only `cheap` and has a lower numeric priority than its subscription fallbacks.
 
 This intentionally concentrates eligible jobs on an under-used pool until it catches up, even
 when a comfortable pool has a higher-quality route. Tier and mode are hard eligibility checks;
@@ -530,7 +566,8 @@ missing from the environment, prints the warning of the spec's own `check` (for 
 `codex`: a missing CLI or a CLI that is not signed in; for `kimi-code`: a missing CLI or one older
 than 2.8.1), and when a pool is in auto mode without a `source` —
 but only when the pool's own `[pools.usage]` sets `mode = "auto"` or the config has a `[usage]`
-table, so configs that never mention usage stay quiet. The dashboard and `doctor` also warn on
+table, so configs that never mention usage stay quiet. A `kind = "local"` pool is never reported
+this way: it has no usage source by design. The dashboard and `doctor` also warn on
 usage-source drift: one warning per missing mapped field — `usage source <source> no longer reports
 <field>; window <window> falls back to the journal; update agent-router or switch the pool to
 mode = "manual" and calibrate` — and, when `format_changed` is set, `usage source <source> response
@@ -538,9 +575,10 @@ format may have changed; update agent-router or switch the pool to mode = "manua
 `doctor` prefixes both with `Warning: pool <id>: `; the dashboard pool card shows the same texts.
 Pools in manual mode do not show these drift warnings.
 
-Each pool also carries `renewal` and `plan_type` beside its windows. Without `[pools.renewal]`,
-`renewal` is null; otherwise it is `{renews_on, days_left, warning}`. The gateway computes the next
-date from the configured anchor and its monthly or yearly period in the gateway's local timezone.
+Each pool also carries its `kind` (`subscription` or `local`), `renewal` and `plan_type` beside
+its windows. Without `[pools.renewal]`, `renewal` is null; otherwise it is
+`{renews_on, days_left, warning}`. The gateway computes the next date from the configured anchor
+and its monthly or yearly period in the gateway's local timezone.
 Cycles always count from the anchor, clamping to the end of a short month rather than drifting;
 the renewal day is day zero. `warning` is true when `days_left <= warn_before_days`. `plan_type`
 is the latest non-empty plan hint reported by a usage source, currently Codex `planType`, or null.
@@ -624,7 +662,8 @@ leaves the route without a cost estimate.
 
 Input and output medians come from successful attempts with both token counts. The first
 group with enough samples wins, in order of route/tier/mode, route, pool and global history.
-Success uses the latest explicit rating (good = 1), otherwise completion counts as good and partial or failed jobs count as bad.
+Success uses the latest explicit rating (good = 1), otherwise completion counts as good unless
+the agent reported `needs_input` or `incomplete`, and partial or failed jobs count as bad.
 A job with any technical failure (executor error, timeout, limit, no route, gateway restart)
 is left out of the quality estimate, even if a later attempt succeeded. The initial global
 prior is 0.85. Quality and route rates
@@ -787,13 +826,16 @@ confirmation on a resumed attempt ends the job with `resume_unavailable`, withou
 a fresh session. A route without one-shot resume support produces the same terminal outcome before
 launch and without an attempt. Usage limits, timeouts and content refusals keep their normal
 outcomes, including `partial` for a writing attempt with changes. A route excluded before launch
-keeps its normal `no_route` or `declined` outcome.
+keeps its normal `no_route` or `declined` outcome. A harness that fails while its result is
+parsed is an executor fault as on any other job: the job ends with `executor_error` and not with
+`resume_unavailable`.
 
 Every adapter prepends a preamble to the prompt: work only in the given directory, no
 `git commit` / `git push` / history rewriting, no long-running background processes, end with a
-concise report; read mode adds "do not create, modify, or delete any files". Each adapter module
-exposes `HARNESS = HarnessSpec(...)` and registers via the `agent_router.harnesses` entry-point
-group; counters use `agent_router.counters`.
+concise report and the work-state footer line (see Job lifecycle); read mode adds "do not
+create, modify, or delete any files", and a structured review is asked for its findings fence
+instead of the footer. Each adapter module exposes `HARNESS = HarnessSpec(...)` and registers
+via the `agent_router.harnesses` entry-point group; counters use `agent_router.counters`.
 
 ## Storage and API
 
@@ -931,10 +973,11 @@ or `prefer_routes` with `routing_override`, alongside `bad_route`,
 `bad_tier`, `bad_caller` and the other field codes, and a `review_of` without `kind=review` or
 naming an unknown job with `bad_review_of`. `structured_findings` without `kind=review` is
 rejected with `bad_structured_findings`. An unknown, unfinished or incompatible resume target is
-rejected with `bad_resume_of`. Worktree requests add `bad_isolation`,
-`isolation_requires_write` and `worktree_unavailable`. `GET /advice` rejects the same two parameters with
-`routing_override` and reports other invalid query values — an unknown tier, mode or reviewed
-job — as `bad_request`.
+rejected with `bad_resume_of`; a target whose route is no longer in the config is rejected with
+`bad_route`, like any other unknown route. Worktree requests add `bad_isolation`,
+`isolation_requires_write` and `worktree_unavailable`. `GET /advice` rejects the same two
+parameters with `routing_override` and reports other invalid query values — an unknown tier,
+mode or reviewed job — as `bad_request`.
 
 Not-found answers use two codes: `job_not_found` for a `404` from `POST /jobs/{id}/rating`,
 and `not_found` for a `404` from the other job and pool endpoints and for unknown routes.
@@ -1103,7 +1146,7 @@ gateway wait after admission.
 | `web.py` | Dashboard pages and fragments |
 | `winjob.py` | Windows job objects: every process an attempt starts stops with the attempt |
 | `worktree.py` | Git snapshots, changed-file detection, path sanitizing, isolated worktree creation and removal |
-| `adapters/base.py` | Adapter protocol, preamble, outcome settling, limit hints |
+| `adapters/base.py` | Adapter protocol, preamble, work-state footer parsing, outcome settling, limit hints |
 | `adapters/{kimi,claude,opencode,codex,cline,zcode}.py` | Per-harness argv and output parsing |
 | `collectors/claude_statusline.py` | Status-line JSON to observations |
 | `collectors/claude_code_usage.py` | `claude-code` usage source: `/usage` of the Claude Code CLI |

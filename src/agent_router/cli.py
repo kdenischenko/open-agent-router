@@ -320,7 +320,7 @@ def worktree_remove(
         if job.worktree_path is None or job.worktree_branch is None or job.repo_root is None:
             typer.echo(f"job has no isolated worktree: {job_id}", err=True)
             raise typer.Exit(1)
-        git_worktree.remove_isolated(
+        deleted = git_worktree.remove_isolated(
             job.worktree_path,
             job.repo_root,
             job.worktree_branch,
@@ -328,7 +328,10 @@ def worktree_remove(
         )
         typer.echo(f"removed worktree: {job.worktree_path}")
         if delete_branch:
-            typer.echo(f"deleted branch: {job.worktree_branch}")
+            if deleted:
+                typer.echo(f"deleted branch: {job.worktree_branch}")
+            else:
+                typer.echo(f"branch already gone: {job.worktree_branch}")
     except (ConfigError, OSError, sqlite3.Error, git_worktree.WorktreeError) as exc:
         typer.echo(f"worktree removal failed: {exc}", err=True)
         raise typer.Exit(1) from exc

@@ -9,13 +9,16 @@ from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PureWindowsPath
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from agent_router.config import TIERS, Config, Mode, SpendSource, TaskSettings, Tier
 from agent_router.config_model import TIMEOUT_MAX_S, TIMEOUT_MIN_S
 from agent_router.review_findings import ReviewFinding
 from agent_router.task_profile import TaskProfile
 from agent_router.worktree import TreeSnapshot, WorktreeError, repo_root
+
+if TYPE_CHECKING:
+    from agent_router.adapters.base import WorkState, WorkStateProvenance
 
 Status = Literal[
     "queued",
@@ -94,6 +97,9 @@ class Job:
     excluded_pools: frozenset[str] = frozenset()
     cancel_requested: bool = False
     text: str | None = None
+    work_state: WorkState | None = None
+    work_state_inputs: tuple[str, ...] = ()
+    work_state_provenance: WorkStateProvenance | None = None
     review_findings: tuple[ReviewFinding, ...] | None = None
     changed_files: tuple[str, ...] | None = None
     no_changes: bool | None = None
@@ -230,6 +236,9 @@ class AttemptResult:
     timeout_kind: Literal["hard", "idle"] | None = None
     resumed: bool = False  # the harness confirmed the requested native session
     resume_failed: bool = False  # the requested native session could not be resumed
+    work_state: WorkState = "unverified"
+    work_state_inputs: tuple[str, ...] = ()
+    work_state_provenance: WorkStateProvenance | None = None
 
     def __post_init__(self) -> None:
         refusal = self.refusal
