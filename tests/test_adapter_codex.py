@@ -107,6 +107,32 @@ def test_parse_write_ok() -> None:
     )
 
 
+@pytest.mark.parametrize("name", ["codex_read_ok.jsonl", "codex_write_ok.jsonl"])
+def test_parse_reads_the_work_state_footer_of_the_last_agent_message(name: str) -> None:
+    # only the last agent message is the answer: a report in an earlier one does not count
+    report = 'AGENT_ROUTER_WORK_STATE={"state":"needs_input","inputs":["the target file name"]}'
+    answer = "I need the target file name before I can continue.\n" + report
+    earlier = 'AGENT_ROUTER_WORK_STATE={"state":"completed","inputs":[]}'
+    events = [json.loads(line) for line in sample(name).splitlines()]
+    messages = [
+        event["item"]
+        for event in events
+        if event.get("type") == "item.completed" and event["item"]["type"] == "agent_message"
+    ]
+    assert len(messages) > 1  # the sample narrates its work before the final answer
+    for message in messages[:-1]:
+        message["text"] = f"working\n{earlier}"
+    messages[-1]["text"] = answer
+
+    outcome = adapter().parse("\n".join(json.dumps(event) for event in events), "", 0)
+
+    assert outcome.status == "ok"
+    assert outcome.text == answer
+    assert outcome.work_state == "needs_input"
+    assert outcome.work_state_inputs == ("the target file name",)
+    assert outcome.work_state_provenance == "footer_unverified"
+
+
 def test_parse_error_ignores_warning_item() -> None:
     outcome = adapter().parse(sample("codex_error.jsonl"), "", 1)
 

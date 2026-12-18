@@ -18,9 +18,10 @@ from agent_router.adapters import (
     looks_like_limit,
     with_preamble,
 )
-from agent_router.adapters.base import settle
+from agent_router.adapters.base import WORK_STATE_PREFIX, settle
 from agent_router.adapters.kimi import KimiAdapter
 from agent_router.registry import HARNESS_GROUP, load_harness
+from agent_router.review_findings import parse_review_findings
 from agent_router.runner import ResolvedExecutable, check_shim_args
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -71,8 +72,9 @@ def test_preamble_adds_finding_format_only_on_opt_in() -> None:
     structured = with_preamble("review the change", "read", structured_findings=True)
 
     assert "agent-router-findings" not in ordinary
+    (footer,) = [line for line in ordinary.splitlines() if "AGENT_ROUTER_WORK_STATE" in line]
     rules = ordinary.removesuffix("review the change").removesuffix("---\n")
-    assert structured.startswith(rules)
+    assert structured.startswith(rules.replace(footer + "\n", ""))
     assert structured.endswith("---\nreview the change")
     assert "```agent-router-findings" in structured
     assert '"severity"' in structured
@@ -81,6 +83,41 @@ def test_preamble_adds_finding_format_only_on_opt_in() -> None:
     assert '"evidence"' in structured
     assert "repository-relative" in structured
     assert "self_reported" in structured
+
+
+@pytest.mark.parametrize("mode", ["read", "write"])
+def test_preamble_asks_for_the_work_state_footer(mode: str) -> None:
+    # one preamble for every harness, passed as the prompt argument or written to the prompt file
+    preamble = with_preamble("do the thing", mode)
+
+    assert WORK_STATE_PREFIX in preamble
+
+
+def test_structured_review_is_not_asked_for_a_work_state_footer() -> None:
+    # its findings fence has to be the last thing in the answer: a footer after it would void the
+    # findings, a fence after the footer would void the report
+    structured = with_preamble("review the change", "read", structured_findings=True)
+
+    assert "AGENT_ROUTER_WORK_STATE" not in structured
+    assert "no prose after it" in structured
+
+
+def test_structured_review_answer_cannot_carry_both_endings() -> None:
+    # this is why the review preamble asks for the fence alone
+    fence = (
+        "```agent-router-findings\n"
+        '{"findings": [{"severity": "nit", "category": "correctness", "claim": "a claim", '
+        '"evidence": {"files": [], "commands": []}}]}\n'
+        "```\n"
+    )
+    footer = 'AGENT_ROUTER_WORK_STATE={"state":"completed","inputs":[]}'
+    fenced = settle(exit_code=0, text="prose\n" + fence, service=[], stderr="")
+    both = settle(exit_code=0, text="prose\n" + fence + footer, service=[], stderr="")
+
+    assert fenced.work_state == "unverified"
+    assert parse_review_findings(fenced.text) is not None
+    assert both.work_state == "completed"
+    assert parse_review_findings(both.text) is None
 
 
 @pytest.mark.parametrize(
@@ -277,25 +314,6 @@ def test_opencode_argv_uses_standalone_in_read_and_write() -> None:
 
 
 def test_claude_argv_read_and_write() -> None:
-    schema = json.dumps(
-        {
-            "type": "object",
-            "properties": {
-                "state": {
-                    "type": "string",
-                    "enum": ["completed", "needs_input", "incomplete", "unverified"],
-                },
-                "inputs": {
-                    "type": "array",
-                    "maxItems": 16,
-                    "items": {"type": "string", "minLength": 1, "maxLength": 500, "pattern": r"\S"},
-                },
-            },
-            "required": ["state", "inputs"],
-            "additionalProperties": False,
-        },
-        separators=(",", ":"),
-    )
     base = (
         str(EXE.path),
         "-p",
@@ -304,8 +322,6 @@ def test_claude_argv_read_and_write() -> None:
         "--verbose",
         "--model",
         "sonnet",
-        "--json-schema",
-        schema,
     )
     read = claude.build("TEXT", "read", "sonnet", EXE, PROMPT_FILE)
     write = claude.build("TEXT", "write", "sonnet", EXE, PROMPT_FILE)
@@ -313,8 +329,19 @@ def test_claude_argv_read_and_write() -> None:
     assert read.argv == (*base, "--permission-mode", "plan", *isolation)
     assert write.argv == (*base, "--permission-mode", "bypassPermissions", *isolation)
     assert read.stdin_text == "TEXT" and write.stdin_text == "TEXT"
-    shim = claude.build("TEXT", "write", "sonnet", SHIM, PROMPT_FILE)
-    assert "--json-schema" not in shim.argv
+
+
+@pytest.mark.parametrize("name", ["kimi", "opencode", "claude", "cline", "codex", "zcode"])
+@pytest.mark.parametrize("mode", ["read", "write"])
+@pytest.mark.parametrize("exe", [EXE, SHIM], ids=["exe", "shim"])
+def test_no_adapter_requests_a_typed_work_report(
+    name: str, mode: str, exe: ResolvedExecutable, prompt_file: Path
+) -> None:
+    # the strict footer is the report channel of every harness: a typed channel that cannot be
+    # verified live is not requested
+    argv = load_harness(name).adapter.build("TEXT", mode, "provider/model", exe, prompt_file).argv
+
+    assert "--json-schema" not in argv
 
 
 @pytest.fixture
@@ -899,17 +926,18 @@ def test_kimi_recorded_output_reads_the_footer() -> None:
     assert outcome.work_state_provenance == "footer_unverified"
 
 
-def test_claude_typed_work_report_takes_precedence_over_the_footer() -> None:
-    result = json.loads(sample("claude_ok.json"))
-    result["structured_output"] = {
-        "state": "needs_input",
-        "inputs": ["choose between the two output paths"],
-    }
-    result["result"] = (
-        'waiting for a decision\nAGENT_ROUTER_WORK_STATE={"state":"completed","inputs":[]}'
-    )
+def test_typed_work_report_takes_precedence_over_the_footer() -> None:
+    # entry point for a harness whose typed channel can be verified; none of the built-in ones
+    # passes one, so today every report comes from the footer in the answer text
+    text = 'waiting for a decision\nAGENT_ROUTER_WORK_STATE={"state":"completed","inputs":[]}'
 
-    outcome = claude.parse(json.dumps(result), "", 0)
+    outcome = settle(
+        exit_code=0,
+        text=text,
+        service=[],
+        stderr="",
+        work_report={"state": "needs_input", "inputs": ["choose between the two output paths"]},
+    )
 
     assert outcome.status == "ok"
     assert outcome.work_state == "needs_input"
@@ -917,16 +945,98 @@ def test_claude_typed_work_report_takes_precedence_over_the_footer() -> None:
     assert outcome.work_state_provenance == "typed"
 
 
-def test_claude_malformed_typed_work_report_is_unverified() -> None:
+@pytest.mark.parametrize(
+    "report",
+    [
+        {"state": "completed", "inputs": [], "extra": True},
+        {"state": "unknown", "inputs": []},
+        {"state": "completed"},
+        "needs_input",
+    ],
+)
+def test_malformed_typed_work_report_is_unverified(report: object) -> None:
+    # a damaged typed report is not an error and does not fall back to a valid footer
+    text = 'waiting\nAGENT_ROUTER_WORK_STATE={"state":"completed","inputs":[]}'
+
+    outcome = settle(exit_code=0, text=text, service=[], stderr="", work_report=report)
+
+    assert outcome.status == "ok"
+    assert outcome.work_state == "unverified"
+    assert outcome.work_state_inputs == ()
+    assert outcome.work_state_provenance is None
+
+
+def test_claude_recorded_stream_reads_the_footer() -> None:
+    # the answer is the result event's `result`, not the assistant text streamed before it
+    report = 'AGENT_ROUTER_WORK_STATE={"state":"needs_input","inputs":["the output directory"]}'
+    answer = "I need the output directory.\n" + report
+    streamed_report = 'AGENT_ROUTER_WORK_STATE={"state":"completed","inputs":[]}'
+    lines = []
+    for line in sample("claude_stream_write.jsonl").splitlines():
+        event = json.loads(line)
+        message = event.get("message")
+        if event.get("type") == "assistant" and isinstance(message, dict):
+            for block in message.get("content") or []:
+                if block.get("type") == "text":
+                    block["text"] += "\n" + streamed_report
+        elif event.get("type") == "result":
+            event["result"] = answer
+        lines.append(json.dumps(event))
+
+    outcome = claude.parse("\n".join(lines), "", 0)
+
+    assert outcome.status == "ok"
+    assert outcome.text == answer
+    assert outcome.work_state == "needs_input"
+    assert outcome.work_state_inputs == ("the output directory",)
+    assert outcome.work_state_provenance == "footer_unverified"
+
+
+@pytest.mark.parametrize("typed", [{"state": "completed", "inputs": []}, {"state": "bogus"}])
+def test_claude_ignores_a_structured_output_field(typed: object) -> None:
+    # no adapter asks for a typed report, so the result event's structured output is never read
     result = json.loads(sample("claude_ok.json"))
-    result["structured_output"] = {"state": "completed", "inputs": [], "extra": True}
-    result["result"] = 'AGENT_ROUTER_WORK_STATE={"state":"completed","inputs":[]}'
+    result["structured_output"] = typed
+    result["result"] = (
+        'waiting\nAGENT_ROUTER_WORK_STATE={"state":"needs_input","inputs":["a decision"]}'
+    )
 
     outcome = claude.parse(json.dumps(result), "", 0)
 
     assert outcome.status == "ok"
-    assert outcome.work_state == "unverified"
-    assert outcome.work_state_provenance is None
+    assert outcome.work_state == "needs_input"
+    assert outcome.work_state_inputs == ("a decision",)
+    assert outcome.work_state_provenance == "footer_unverified"
+
+
+@pytest.mark.parametrize("own_part", [False, True], ids=["same-part", "own-part"])
+def test_opencode_recorded_output_reads_the_footer(own_part: bool) -> None:
+    # text of a message that led to a tool call is not part of the answer
+    report = 'AGENT_ROUTER_WORK_STATE={"state":"needs_input","inputs":["the target file name"]}'
+    answer = "I need the target file name before I can continue."
+    leading_report = 'AGENT_ROUTER_WORK_STATE={"state":"completed","inputs":[]}'
+    lines = []
+    for line in sample("opencode_multi_step.jsonl").splitlines():
+        event = json.loads(line)
+        if event.get("type") == "text" and event["part"]["messageID"] == "msg_<id1>":
+            event["part"]["text"] += "\n" + leading_report
+        elif event.get("type") == "text" and event["part"]["messageID"] == "msg_<id2>":
+            event["part"]["text"] = f"{answer}\n{report}" if not own_part else answer
+            lines.append(json.dumps(event))
+            if own_part:  # a message streams its text in several parts
+                event["part"]["id"] = "prt_<id2>"
+                event["part"]["text"] = report
+                lines.append(json.dumps(event))
+            continue
+        lines.append(line)
+
+    outcome = opencode.parse("\n".join(lines), "", 0)
+
+    assert outcome.status == "ok"
+    assert outcome.text == f"{answer}\n{report}"
+    assert outcome.work_state == "needs_input"
+    assert outcome.work_state_inputs == ("the target file name",)
+    assert outcome.work_state_provenance == "footer_unverified"
 
 
 def test_opencode_limit_is_not_model_unavailable() -> None:

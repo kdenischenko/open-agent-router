@@ -44,9 +44,11 @@ _RULES = (
     "- Do not run `git commit`, `git push`, or any command that rewrites git history.",
     "- Do not start long-running background processes.",
     "- When finished, reply with a concise final report of what you did or found.",
+)
+_FOOTER_RULE = (
     '- End the final answer with AGENT_ROUTER_WORK_STATE={"state":"completed","inputs":[]} '
     "as the last non-empty line; state is completed, needs_input, incomplete or unverified, "
-    "and inputs lists what the agent needs.",
+    "and inputs lists what the agent needs."
 )
 _READ_RULE = "- This is a read-only task: do not create, modify, or delete any files."
 _STRUCTURED_FINDINGS_RULES = (
@@ -87,6 +89,9 @@ _RESET_AT = re.compile(
 
 ModelEvidence = Literal["reported", "argument", "unknown"]
 WorkState = Literal["completed", "needs_input", "incomplete", "unverified"]
+# how a work state arrived: `typed` from a `work_report` an adapter passed to settle (none of the
+# built-in adapters does), `footer_unverified` from the footer line of the answer text; None when
+# no valid report was obtained
 WorkStateProvenance = Literal["typed", "footer_unverified"]
 WORK_STATES: tuple[WorkState, ...] = ("completed", "needs_input", "incomplete", "unverified")
 WORK_STATE_PREFIX = "AGENT_ROUTER_WORK_STATE="
@@ -235,6 +240,10 @@ def with_preamble(prompt: str, mode: Mode, *, structured_findings: bool = False)
     """Prompt prefixed with executor rules and any opt-in response format."""
     lines = ["[agent-router] You are executing a delegated task for an orchestrator.", "Rules:"]
     lines.extend(_RULES)
+    if not structured_findings:
+        # the fence of a structured review has to end its answer, and is parsed only when it
+        # does: a footer after it would void the findings, so such a review carries no work state
+        lines.append(_FOOTER_RULE)
     if mode == "read":
         lines.append(_READ_RULE)
     if structured_findings:
@@ -366,9 +375,11 @@ def settle(
     carry a refusal only when the adapter supplies a typed class (`refusal_hint`, or a legacy typed
     hint); service-message text alone is never classified.
 
-    A valid typed `work_report` takes precedence over the strict footer in the answer text.
-    Footer-derived values have `footer_unverified` provenance. A missing, misplaced or malformed
-    report yields `unverified` without changing the process outcome.
+    A valid typed `work_report` takes precedence over the strict footer in the answer text. It is
+    the entry point for a harness whose typed report can be verified; none of the built-in
+    adapters passes one, so every report comes from the footer. Footer-derived values have
+    `footer_unverified` provenance. A missing, misplaced or malformed report yields `unverified`
+    without changing the process outcome.
     """
     common = {
         "tokens_in": tokens_in,

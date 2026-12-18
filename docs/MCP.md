@@ -135,8 +135,8 @@ mode.
 ### Agent-reported work state
 
 The full record returned with `verbose=true` includes `work_state`, `work_state_provenance` and
-`work_state_inputs`; the dashboard job page shows the same persisted values after a restart.
-The possible work states are:
+`work_state_inputs` for a job that completed; the dashboard job page shows the same persisted
+values after a restart. The possible work states are:
 
 - `completed`: the agent says the requested work is done
 - `needs_input`: it needs a decision, credential or other input before it can continue
@@ -144,10 +144,8 @@ The possible work states are:
 - `unverified`: no valid report was obtained
 
 For `needs_input` and `incomplete`, `work_state_inputs` carries the requested inputs as a short
-list. A schema-constrained adapter report has `work_state_provenance: typed` and takes precedence
-over the footer. The Claude Code adapter requests this channel with `--json-schema` for a direct
-executable and reads its `structured_output` result field. Shim launches and other output use the
-last non-empty answer line as a strict JSON footer:
+list. The prompt of every harness asks for the report as a strict JSON footer on the last
+non-empty line of the answer:
 
 ```text
 AGENT_ROUTER_WORK_STATE={"state":"needs_input","inputs":["provide the API credential"]}
@@ -156,9 +154,15 @@ AGENT_ROUTER_WORK_STATE={"state":"needs_input","inputs":["provide the API creden
 Exactly the keys `state` and `inputs` are required. The state must be one of the four values
 above; `inputs` is a JSON array of at most 16 non-empty strings, each at most 500 characters.
 A valid footer has `work_state_provenance: footer_unverified`, because it is the agent's statement
-rather than independent verification. A missing, misplaced or malformed report, including on a
-write job, produces `work_state: unverified`, an empty input list and null provenance. It does
-not create a job error.
+rather than independent verification. `typed` is reserved for a typed channel of a harness that
+can be verified; no built-in harness offers one, so it is not produced today. A missing,
+misplaced or malformed report, including on a write job, produces `work_state: unverified`, an
+empty input list and null provenance. It does not create a job error. A structured review ends
+with its findings fence instead of the footer and therefore reports `unverified`.
+
+The fields are recorded for jobs that completed. A job with any other terminal status —
+`partial`, `failed`, `declined` or `cancelled` — or one that is not finished yet returns
+`work_state` and `work_state_provenance` as null and an empty `work_state_inputs`.
 
 This axis does not change the job `status` or any CLI exit code: a job that asks for input can
 still have status `completed` after harness exit code 0. Compact `job_result`, `wait_job` and

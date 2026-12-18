@@ -127,6 +127,30 @@ def test_parse_ok_fixture() -> None:
     assert outcome.session_id == "conv_0001"
 
 
+def test_parse_reads_the_work_state_footer_of_the_run_result() -> None:
+    # text streamed before the run result is not the answer: a report in it does not count
+    report = 'AGENT_ROUTER_WORK_STATE={"state":"needs_input","inputs":["the API credential"]}'
+    answer = "I need the API credential before I can continue.\n" + report
+    streamed_report = 'AGENT_ROUTER_WORK_STATE={"state":"completed","inputs":[]}'
+    events = [json.loads(line) for line in sample("cline_ok.jsonl").splitlines()]
+    streamed = 0
+    for event in events:
+        if event.get("type") == "agent_event" and event["event"].get("contentType") == "text":
+            event["event"]["text"] = "finished\n" + streamed_report
+            streamed += 1
+        elif event.get("type") == "run_result":
+            event["text"] = answer
+    assert streamed  # the sample streams its text before the run result
+
+    outcome = adapter().parse("\n".join(json.dumps(event) for event in events), "", 0)
+
+    assert outcome.status == "ok"
+    assert outcome.text == answer
+    assert outcome.work_state == "needs_input"
+    assert outcome.work_state_inputs == ("the API credential",)
+    assert outcome.work_state_provenance == "footer_unverified"
+
+
 def test_observe_model_reads_provider_and_id_from_run_result() -> None:
     observed = adapter().observe_model(sample("cline_ok.jsonl"), MODEL)
 
