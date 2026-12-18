@@ -825,27 +825,21 @@ With the Linux `systemd --user` example below, the clean old-process exit does n
 is not the unit's tracked main process. Keep this distinction in mind when using `systemctl` to
 inspect or stop it; a custom launcher is required if the replacement must be supervised by systemd.
 
-**Start automatically when you sign in to Windows without a console window.** Administrator rights
-are not required. Create `start-hidden.vbs` in the gateway home directory:
-
-```vb
-Set sh = CreateObject("WScript.Shell")
-' change if `uv tool dir --bin` prints another directory
-exePath = sh.ExpandEnvironmentStrings("%USERPROFILE%") & "\.local\bin\agent-router.exe"
-home = sh.ExpandEnvironmentStrings("%AGENT_ROUTER_HOME%")
-If home = "%AGENT_ROUTER_HOME%" Then home = sh.ExpandEnvironmentStrings("%LOCALAPPDATA%") & "\agent-router\agent-router"
-sh.Environment("Process")("AGENT_ROUTER_HOME") = home
-sh.Run """" & exePath & """ serve", 0, False
-```
-
-Then put it in your Startup folder and run it now (`<gateway home directory>` is the path printed by
-`init`):
+**Start automatically when you sign in to Windows without a console window.** Install, check and
+remove the per-user Task Scheduler task with:
 
 ```powershell
-$src = "<gateway home directory>\start-hidden.vbs"
-Copy-Item $src "$([Environment]::GetFolderPath('Startup'))\agent-router.vbs" -Force
-wscript.exe $src
+agent-router autostart install
+agent-router autostart status
+agent-router autostart remove
 ```
+
+`install` needs no administrator rights and stores no password. It creates one task named
+`agent-router-<SID>`, using the current user's SID, triggered when that user signs in with an
+interactive user token and least privilege. The task records the absolute `agent-router` executable path and gateway home
+directory and starts through a hidden launcher. Run `install` again after moving either path or
+changing `AGENT_ROUTER_HOME`; it replaces the task definition. The logon task is independent of any
+agent or terminal session.
 
 > **If you install through an agent in a desktop app** (Claude Desktop and other MSIX packages):
 > Windows redirects everything the agent creates in `AppData` to
@@ -853,8 +847,27 @@ wscript.exe $src
 > autostart will not find it. Before `init`, choose a directory outside `AppData` and set it
 > permanently: `setx AGENT_ROUTER_HOME "$HOME\.agent-router"`, then open a new terminal.
 
-To stop the gateway, end the `agent-router.exe` process. To remove autostart, delete
-`agent-router.vbs` from the Startup folder.
+At sign-in the launcher checks `server.port` on `127.0.0.1` and starts `serve` only if nothing is
+listening there. It starts immediately, including while the machine is offline: it does not wait for
+the network or check harness sign-ins. A failed automatic update leaves the installed gateway
+running, and failed usage reads are retried on their normal schedule. `status` prints `installed`,
+`absent` or `stale`; a stale task is disabled or has a different executable, gateway home, launcher
+or security definition. It exits `0` for `installed` or `absent`, and `1` for `stale` or an
+operation error. `remove` deletes only the task and launcher that match this installation. It is
+safe to repeat and refuses a stale task instead of deleting another installation's task.
+
+Harness authentication is per Windows user: sign in to each harness as the same user that owns the
+task. The task inherits that user's persistent environment at sign-in, not variables set only in the
+terminal where you ran `install`. Set required usage-source API keys, webhook variables and other
+harness variables for that user before signing in. `AGENT_ROUTER_HOME` is the exception: `install`
+records its current absolute value in the launcher. The ZCode credential variables have additional
+restrictions described in [ZCode](#11-zcode-zai-glm-coding-plan); in particular, do not set its
+credential secret at user or machine level.
+
+Open a new terminal after changing persistent user variables, then run `agent-router doctor` to
+validate the harness sign-ins, executable paths and environment variables for that user. Keep the
+MSIX warning above in mind when choosing `AGENT_ROUTER_HOME`. To stop the gateway, end the
+`agent-router.exe` process.
 
 **Read the gateway log.** On every platform, `serve` writes to `serve.log` in the gateway home
 directory, next to `config.toml`. Startup errors, gateway messages, and Uvicorn output also
