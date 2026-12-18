@@ -227,6 +227,7 @@ def web_router(deps: Gateway) -> APIRouter:
         if sid is not None and nav is not None:
             if "health" not in context:
                 context["health"] = _health_summary(page_health())
+            context["drain"] = deps.drain_state()
             context.setdefault("now", deps.clock.now())
             context.setdefault("local", local)
         return TEMPLATES.TemplateResponse(request, template, context, status_code=status_code)

@@ -30,6 +30,7 @@ from agent_router.jobs import (
 )
 from agent_router.policy import PoolBlock
 from agent_router.projects import job_project
+from agent_router.review_findings import review_findings_from_data, review_findings_to_data
 from agent_router.route_report import AttemptSample, JobSample
 from agent_router.spend import SpendBucket, SpendEntry, SpendTotal
 from agent_router.store import STORAGE_GROUP, SqliteStore, Store, from_us, plugin_call, to_us
@@ -84,6 +85,10 @@ class JobStore(Protocol):
         ...
 
     def update(self, job: Job) -> None: ...
+
+    def finished_write_jobs(self) -> builtins.list[Job]:
+        """Finished write jobs with a route and at least one recorded changed file."""
+        ...
 
     def list(self, status: Status | None = None, limit: int = 50) -> builtins.list[Job]:
         """Jobs, newest first."""
@@ -538,6 +543,7 @@ def _job_data(job: Job) -> str:
             "excluded_pools": sorted(request.excluded_pools),
             "preferred_routes": list(request.preferred_routes),
             "review_of": request.review_of,
+            "structured_findings": request.structured_findings,
             "request_id": request.request_id,
             "result_path": request.result_path,
             "overwrite": request.overwrite,
@@ -567,6 +573,7 @@ def _job_data(job: Job) -> str:
         "text": job.text,
         "result_size": job.result_size,
         "result_head": job.result_head,
+        "review_findings": review_findings_to_data(job.review_findings),
         "changed_files": None if job.changed_files is None else list(job.changed_files),
         "violations": list(job.violations),
         "error_code": job.error_code,
@@ -578,6 +585,8 @@ def _job_data(job: Job) -> str:
         "prompt_sha256": job.prompt_sha256,
         "prompt_chars": job.prompt_chars,
         "tier_pending": job.tier_pending,
+        "inferred_model_group": job.inferred_model_group,
+        "inferred_pool": job.inferred_pool,
     }
     if request.mode == "write":
         data["no_changes"] = job.no_changes
@@ -603,6 +612,7 @@ def _job(row: Sequence[Any]) -> Job:
             excluded_pools=frozenset(request.get("excluded_pools", [])),
             preferred_routes=tuple(request.get("preferred_routes", [])),
             review_of=request.get("review_of"),
+            structured_findings=bool(request.get("structured_findings", False)),
             request_id=request.get("request_id"),
             result_path=request.get("result_path"),
             overwrite=request.get("overwrite", False),
@@ -627,6 +637,7 @@ def _job(row: Sequence[Any]) -> Job:
         text=data["text"],
         result_size=data.get("result_size"),
         result_head=data.get("result_head"),
+        review_findings=review_findings_from_data(data.get("review_findings")),
         changed_files=None if changed is None else tuple(changed),
         no_changes=data.get("no_changes"),
         violations=tuple(data["violations"]),
@@ -641,6 +652,8 @@ def _job(row: Sequence[Any]) -> Job:
         prompt_sha256=data.get("prompt_sha256"),
         prompt_chars=data.get("prompt_chars"),
         tier_pending=bool(data.get("tier_pending", False)),
+        inferred_model_group=data.get("inferred_model_group"),
+        inferred_pool=data.get("inferred_pool"),
     )
 
 
@@ -979,6 +992,16 @@ class SqliteJobStore:
             )
             if done.rowcount != 1:
                 raise KeyError(job.id)
+
+    def finished_write_jobs(self) -> builtins.list[Job]:
+        rows = self._store.connection().execute(
+            f"SELECT {self._JOB_COLUMNS} FROM jobs WHERE finished_at IS NOT NULL"
+            " AND json_extract(data, '$.request.mode') = 'write'"
+            " AND json_extract(data, '$.route') IS NOT NULL"
+            " AND json_array_length(json_extract(data, '$.changed_files')) > 0"
+            " ORDER BY created_at DESC, seq DESC"
+        )
+        return [_job(row) for row in rows.fetchall()]
 
     def list(self, status: Status | None = None, limit: int = 50) -> builtins.list[Job]:
         conn = self._store.connection()

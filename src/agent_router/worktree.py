@@ -398,6 +398,13 @@ def changed_files(before: TreeSnapshot, after: TreeSnapshot) -> list[str]:
     )
 
 
+def uncommitted_files(cwd: Path) -> list[str]:
+    """Tracked paths in the working tree and index diff against HEAD."""
+    root = _require_root(cwd, "diff")
+    output = _git(root, "diff", "--name-only", "-z", "HEAD", "--", errors="surrogateescape")
+    return [_shown_name(path) for path in output.split("\0") if path]
+
+
 def committed_files(cwd: Path, head_before: str | None, head_after: str) -> list[str]:
     """Files of the commits between two HEADs; without `head_before`, the whole first-commit
     tree."""

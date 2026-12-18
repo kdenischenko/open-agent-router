@@ -97,7 +97,7 @@ A route with `confirm = true` pauses the job in `awaiting_approval` until a huma
 `request denied: …`
 
 - The working directory is outside `tasks.allowed_roots` or inside `tasks.denied_roots`. Allow it
-  with `agent-router init --allowed-root <directory>` and restart `agent-router serve`.
+  with `agent-router init --allowed-root <directory>` and run `agent-router restart --drain`.
 - `queue is full, try again later`: wait for running jobs to finish.
 
 ## Usage sources do not refresh
@@ -113,7 +113,7 @@ A route with `confirm = true` pauses the job in `awaiting_approval` until a huma
 - Set it for that user — for an autostarted gateway it must be visible to the process started
   by `autostart.vbs`, not only to your terminal. In PowerShell:
   `[Environment]::SetEnvironmentVariable("OPENCODE_GO_API_KEY", "<key>", "User")`, then sign out
-  and back in, and restart `agent-router serve`.
+  and back in, and run `agent-router restart --drain`.
 
 **`Warning: pool <id>: usage source claude-code: the Claude Code CLI is not signed in; run claude
 auth login`** (or `cannot find the Claude Code CLI …`)

@@ -15,6 +15,7 @@ from agent_router.config import ConfigError, StorageSettings
 from agent_router.jobs import Attempt, AttemptResult, Job, JobRequest, Rating
 from agent_router.jobstore import GatewayUsage, SqliteJobStore, open_jobstore
 from agent_router.policy import PoolBlock
+from agent_router.review_findings import Evidence, FileEvidence, ReviewFinding
 from agent_router.store import CounterSample, Observation, SqliteStore, to_us
 
 T0 = datetime(2026, 11, 13, 9, 0, tzinfo=UTC)
@@ -106,6 +107,7 @@ def test_job_roundtrip_with_all_fields(jobstore) -> None:
             excluded_pools=frozenset({"claude-pro"}),
             preferred_routes=("kimi/k3", "opencode/big"),
             review_of="j_author",
+            structured_findings=True,
         ),
         status="awaiting_approval",
         tier="strong",
@@ -121,6 +123,17 @@ def test_job_roundtrip_with_all_fields(jobstore) -> None:
         excluded_pools=frozenset({"claude-pro"}),
         cancel_requested=True,
         text="итог работы",  # non-ascii on purpose
+        review_findings=(
+            ReviewFinding(
+                severity="blocker",
+                category="correctness",
+                claim="ошибка разбора",  # non-ascii on purpose
+                evidence=Evidence(
+                    files=(FileEvidence("src/файл один.py", "3-8"),),  # non-ascii on purpose
+                ),
+                status="reported",
+            ),
+        ),
         changed_files=("src/файл один.py", "README.md"),  # non-ascii on purpose
         no_changes=False,
         violations=("head_moved",),
@@ -132,6 +145,8 @@ def test_job_roundtrip_with_all_fields(jobstore) -> None:
         same_model=True,
         created_at=T0,
         finished_at=T0 + timedelta(minutes=5, microseconds=7),
+        inferred_model_group="mk-author",
+        inferred_pool="pool-a",
     )
     jobstore.create(job)
     assert jobstore.get(job.id) == job

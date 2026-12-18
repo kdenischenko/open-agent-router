@@ -205,7 +205,7 @@ class GatewayClient:
         path: str,
         body: dict | None = None,
         *,
-        timeout: tuple[float, float] | None = None,
+        timeout: tuple[float, float | None] | None = None,
     ) -> dict:
         if timeout is None and path.endswith("/wait"):
             wait_s = (body or {}).get("timeout")

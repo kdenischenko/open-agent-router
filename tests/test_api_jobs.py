@@ -26,11 +26,12 @@ from fastapi.testclient import TestClient
 
 from agent_router import api as api_module
 from agent_router.adapters import RunOutcome
-from agent_router.api import create_app
+from agent_router.api import create_app, job_json
 from agent_router.events import EventBus
 from agent_router.jobs import TERMINAL, Attempt, AttemptResult, Job, JobRequest
 from agent_router.jobstore import open_jobstore
 from agent_router.policy import PoolBlock
+from agent_router.review_findings import parse_review_findings
 from agent_router.runner import Invocation, ProcessResult
 from agent_router.service import AsyncWaiters, build_dispatcher, worker_loop
 from helpers import (
@@ -301,6 +302,7 @@ JOB_FIELDS = {
     "approval",
     "attempts",
     "text",
+    "review_findings",
     "changed_files",
     "violations",
     "error",
@@ -372,6 +374,54 @@ def test_job_json_has_prompt_hash_and_chars(api, rig) -> None:
     job = api.get(f"/api/v1/jobs/{job_id}", headers=cl(rig)).json()
     assert job["prompt_chars"] == len(body["prompt"])
     assert job["prompt_sha256"] == hashlib.sha256(body["prompt"].encode("utf-8")).hexdigest()
+
+
+def test_job_json_returns_findings_and_evidence_counts(tmp_path) -> None:
+    findings = parse_review_findings(
+        "```agent-router-findings\n"
+        '{"findings": ['
+        '{"severity":"blocker","category":"correctness","claim":"bad input",'
+        '"evidence":{"files":[{"path":"src/a.py"}],"commands":[]}},'
+        '{"severity":"blocker","category":"test_gap","claim":"no test",'
+        '"evidence":{"files":[],"commands":[]}}'
+        "]}\n```"
+    )
+    job = Job(
+        id="j_findings",
+        request=JobRequest("review", tmp_path, kind="review", structured_findings=True),
+        status="completed",
+        tier="standard",
+        tier_source="default",
+        repo_root=None,
+        text="review text",
+        review_findings=findings,
+    )
+
+    data = job_json(job, [])
+
+    assert data["text"] == "review text"
+    assert data["review_findings"] == [
+        {
+            "severity": "blocker",
+            "category": "correctness",
+            "claim": "bad input",
+            "evidence": {
+                "files": [{"path": "src/a.py", "lines": None}],
+                "commands": [],
+            },
+            "status": "reported",
+        },
+        {
+            "severity": "blocker",
+            "category": "test_gap",
+            "claim": "no test",
+            "evidence": {"files": [], "commands": []},
+            "status": "unverified",
+        },
+    ]
+    assert data["blockers"] == 1
+    assert data["with_evidence"] == 1
+    assert data["without_evidence"] == 1
 
 
 @requires_git
@@ -500,6 +550,7 @@ def test_job_json_has_no_prompt_and_no_tokens(api, rig) -> None:
         ({"prompt": "   "}, "bad_prompt"),
         ({"prompt": "x" * 200_001}, "bad_prompt"),  # default max_prompt_chars
         ({"kind": "nonsense"}, "bad_kind"),
+        ({"kind": "review", "structured_findings": 1}, "bad_request"),
     ],
 )
 def test_bad_request_is_422_with_code(api, rig, body, code) -> None:
@@ -633,6 +684,29 @@ def test_review_of_is_accepted_and_stored(api, rig) -> None:
     assert job.request.review_of == author
 
 
+@requires_git
+def test_structured_findings_is_accepted_and_stored_for_a_review(api, rig) -> None:
+    review = post(api, rig, kind="review", structured_findings=True)
+
+    job = rig.jobs.get(review)
+    assert job is not None
+    assert job.request.structured_findings is True
+
+
+def test_structured_findings_requires_review_kind(api, rig) -> None:
+    response = api.post(
+        "/api/v1/jobs",
+        json=rig.body(kind="code", structured_findings=True),
+        headers=cl(rig),
+    )
+
+    assert response.status_code == 422
+    assert response.json()["error"] == {
+        "code": "bad_structured_findings",
+        "message": "structured_findings requires kind=review",
+    }
+
+
 @pytest.mark.parametrize("fields", [{"review_of": "j_x"}, {"kind": "code", "review_of": "j_x"}])
 def test_review_of_requires_review_kind(api, rig, fields) -> None:
     response = api.post("/api/v1/jobs", json=rig.body(**fields), headers=cl(rig))
@@ -713,6 +787,42 @@ def test_advice_excludes_author_route_of_the_reviewed_job(make_rig) -> None:
             ("fake/main", "author of reviewed job")
         ]
         assert [item["route"] for item in body["chosen"]] == ["fake/second"]
+
+
+@requires_git
+def test_inferred_review_author_matches_advice_and_dispatch(make_rig) -> None:
+    rig = make_rig(two_routes=True)
+    with TestClient(rig.app, base_url=BASE_URL) as api:
+        repo = rig.repo()
+        author = run_job(
+            api,
+            rig,
+            scenario="write README.md",
+            cwd=repo,
+            mode="write",
+            route="fake/main",
+        )
+        assert author["changed_files"] == ["README.md"]
+
+        review = run_job(api, rig, cwd=repo, kind="review")
+        response = api.get(
+            "/api/v1/advice",
+            params={"kind": "review", "cwd": str(repo)},
+            headers=cl(rig),
+        )
+
+        assert review["route"] == "fake/second"
+        assert response.status_code == 200
+        body = response.json()
+        assert [item["route"] for item in body["chosen"]] == ["fake/second"]
+        assert [(item["route"], item["reason"], item["code"]) for item in body["excluded"]] == [
+            ("fake/main", "author of reviewed job", "review_author")
+        ]
+        stored = rig.jobs.attempts(review["id"])[0]
+        assert stored.decision is not None
+        assert [
+            {"route": item["route"], "reason": item["reason"]} for item in body["excluded"]
+        ] == stored.decision["excluded"]
 
 
 @requires_git
@@ -2172,6 +2282,18 @@ def test_repeated_request_id_returns_the_same_job(api, rig) -> None:
 
 
 @requires_git
+def test_repeated_structured_review_request_id_returns_the_same_job(api, rig) -> None:
+    fields = {"kind": "review", "structured_findings": True, "request_id": "req-review"}
+
+    first = submit_body(api, rig, **fields)
+    again = submit_body(api, rig, **fields)
+
+    assert first.status_code == 201, first.text
+    assert again.status_code == 200, again.text
+    assert again.json()["job_id"] == first.json()["job_id"]
+
+
+@requires_git
 def test_different_request_ids_never_merge(api, rig) -> None:
     responses = [
         submit_body(api, rig, request_id="req-1"),
@@ -2222,6 +2344,7 @@ def test_request_id_is_scoped_per_caller(api, rig) -> None:
         {"exclude_pools": ["pool-a"]},
         {"prefer_routes": ["fake/main"]},
         {"review_of": "j_missing"},
+        {"structured_findings": True},
     ],
     ids=[
         "prompt",
@@ -2234,6 +2357,7 @@ def test_request_id_is_scoped_per_caller(api, rig) -> None:
         "exclude_pools",
         "prefer_routes",
         "review_of",
+        "structured_findings",
     ],
 )
 def test_conflicting_reuse_of_a_request_id_is_rejected(api, rig, change) -> None:

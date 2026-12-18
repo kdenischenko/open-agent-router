@@ -13,6 +13,7 @@ from typing import Literal
 
 from agent_router.config import TIERS, Config, Mode, SpendSource, TaskSettings, Tier
 from agent_router.config_model import TIMEOUT_MAX_S, TIMEOUT_MIN_S
+from agent_router.review_findings import ReviewFinding
 from agent_router.task_profile import TaskProfile
 from agent_router.worktree import TreeSnapshot, WorktreeError, repo_root
 
@@ -64,6 +65,7 @@ class JobRequest:
     excluded_pools: frozenset[str] = frozenset()
     preferred_routes: tuple[str, ...] = ()  # routes tried first, in order; others may still run
     review_of: str | None = None  # id of the job this review job looks at; requires kind=review
+    structured_findings: bool = False  # request and parse the final findings block in a review
     # idempotency key of the caller: a repeated submit with the same key gets the existing job
     request_id: str | None = None
     task_profile: TaskProfile | None = None
@@ -89,6 +91,7 @@ class Job:
     excluded_pools: frozenset[str] = frozenset()
     cancel_requested: bool = False
     text: str | None = None
+    review_findings: tuple[ReviewFinding, ...] | None = None
     changed_files: tuple[str, ...] | None = None
     no_changes: bool | None = None
     violations: tuple[str, ...] = ()
@@ -106,6 +109,8 @@ class Job:
     result_size: int | None = None
     result_head: str | None = None
     worktree_project: str | None = None
+    inferred_model_group: str | None = None
+    inferred_pool: str | None = None
 
 
 @dataclass(frozen=True)
@@ -414,6 +419,8 @@ def validate_request_directory(req: JobRequest, config: Config) -> CheckedDirect
         raise RequestRejected("bad_kind", f"unknown job kind: {req.kind}")
     if req.review_of is not None and req.kind != "review":
         raise RequestRejected("bad_review_of", "review_of requires kind=review")
+    if req.structured_findings and req.kind != "review":
+        raise RequestRejected("bad_structured_findings", "structured_findings requires kind=review")
     if req.caller is not None and req.caller not in config.callers:
         raise RequestRejected("bad_caller", f"unknown caller: {req.caller}")
     if req.request_id is not None and not REQUEST_ID_PATTERN.fullmatch(req.request_id):
