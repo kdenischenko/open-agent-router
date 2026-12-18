@@ -113,6 +113,7 @@ class Pool:
     usage: PoolUsage = field(default_factory=PoolUsage)
     renewal: PoolRenewal | None = None
     max_parallel: int | None = None
+    kind: Literal["subscription", "local"] = "subscription"
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "windows", tuple(self.windows))

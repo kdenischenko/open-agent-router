@@ -264,6 +264,9 @@ def route(
     confirm: bool = False,
     backend: str = "fake",
     model_key: str | None = None,
+    max_parallel: int | None = None,
+    priority: int | None = None,
+    pool_kind: str = "subscription",
 ) -> dict:
     return {
         "id": id,
@@ -274,6 +277,9 @@ def route(
         "confirm": confirm,
         "backend": backend,
         "model_key": model_key,
+        "max_parallel": max_parallel,
+        "priority": priority,
+        "pool_kind": pool_kind,
     }
 
 
@@ -297,24 +303,30 @@ def config_text(root: Path, routes, tasks: dict, pool_limits) -> str:
     lines += [f'agent-{pool[-1]} = "{pool}"' for pool in pools if pool in ("pool-a", "pool-b")]
     lines.append("")
     for pool in pools:
-        lines += ["[[pools]]", f'id = "{pool}"', f'title = "{pool}"', 'unit = "percent"']
+        pool_kind = next(item["pool_kind"] for item in routes if item["pool"] == pool)
+        lines += ["[[pools]]", f'id = "{pool}"', f'title = "{pool}"']
+        if pool_kind == "local":
+            lines.append('kind = "local"')
+        else:
+            lines.append('unit = "percent"')
         if pool in pool_limits:
             lines.append(f"max_parallel = {pool_limits[pool]}")
         if pool == "pool-a":
             lines += ["reserve = 0.15", 'reserve_tier = "strong"']
-        lines += [
-            "  [[pools.windows]]",
-            '  id = "5h"',
-            '  duration = "5h"',
-            '  kind = "rolling"',
-            '  role = "guard"',
-            "  [[pools.windows]]",
-            '  id = "week"',
-            '  duration = "7d"',
-            '  kind = "fixed"',
-            '  role = "pace"',
-            "",
-        ]
+        if pool_kind == "subscription":
+            lines += [
+                "  [[pools.windows]]",
+                '  id = "5h"',
+                '  duration = "5h"',
+                '  kind = "rolling"',
+                '  role = "guard"',
+                "  [[pools.windows]]",
+                '  id = "week"',
+                '  duration = "7d"',
+                '  kind = "fixed"',
+                '  role = "pace"',
+            ]
+        lines.append("")
     for item in routes:
         lines += [
             "[[routes]]",
@@ -325,10 +337,12 @@ def config_text(root: Path, routes, tasks: dict, pool_limits) -> str:
         ]
         if item.get("model_key") is not None:
             lines.append(f'model_key = "{item["model_key"]}"')
+        if item.get("max_parallel") is not None:
+            lines.append(f"max_parallel = {item['max_parallel']}")
+        if item.get("priority") is not None:
+            lines.append(f"priority = {item['priority']}")
         if item.get("sandbox_write_roots"):
             lines.append("sandbox_write_roots = true")
-        if "max_parallel" in item:
-            lines.append(f"max_parallel = {item['max_parallel']}")
         lines += [
             f"tiers = {json.dumps(item['tiers'])}",
             f"quality = {item['quality']}",
@@ -1502,6 +1516,110 @@ def test_max_parallel_is_respected(make_rig) -> None:
     executor.run_all()
     rig.tick()
     assert [rig.status(job) for job in jobs] == ["completed"] * 2 + ["running"] * 2 + ["queued"]
+
+
+@requires_git
+def test_route_capacity_falls_back_and_preserves_writer_lock(make_rig) -> None:
+    executor = ManualExecutor()
+    rig = make_rig(executor, routes=LOCAL_TWO_ROUTES)
+    repo = rig.repo()
+    first = rig.submit(repo, "write", tier="cheap")
+    waiting = rig.submit(repo, "write", tier="cheap")
+    other = rig.submit(rig.repo("other"), "write", tier="cheap")
+
+    rig.tick()
+
+    assert [rig.status(job) for job in (first, waiting, other)] == [
+        "running",
+        "queued",
+        "running",
+    ]
+    assert rig.job(first).route == "local/main"
+    assert rig.job(other).route == "b/main"
+    decision = rig.attempts(other)[0].decision
+    assert decision is not None
+    assert decision["chosen"]["route"] == "b/main"
+    assert [item["route"] for item in decision["candidates"]] == ["b/main"]
+    assert {"route": "local/main", "reason": "route concurrency limit reached (1/1)"} in decision[
+        "excluded"
+    ]
+    executor.run_all()
+    rig.tick()
+    assert rig.status(first) == "completed"
+    assert rig.status(other) == "completed"
+    assert (rig.status(waiting), rig.job(waiting).route) == ("running", "local/main")
+
+
+@requires_git
+def test_advice_and_dispatch_use_same_capacity_fallback(make_rig, tokens) -> None:
+    from agent_router.service import Gateway
+
+    rig = make_rig(ManualExecutor(), routes=LOCAL_TWO_ROUTES)
+    busy = rig.submit(rig.plain("busy"), tier="cheap")
+    fallback = rig.submit(rig.plain("fallback"), tier="cheap")
+    rig.tick()
+    assert (rig.status(busy), rig.job(busy).route) == ("running", "local/main")
+    assert (rig.status(fallback), rig.job(fallback).route) == ("running", "b/main")
+
+    gateway = Gateway(
+        rig.config,
+        rig.store,
+        rig.clock,
+        tokens,
+        home=rig.home,
+        tz=rig.dispatcher.tz,
+        bus=rig.bus,
+        dispatcher=rig.dispatcher,
+    )
+    decision = gateway.advise("cheap", None)
+
+    assert [choice.route.id for choice in decision.chosen] == ["b/main"]
+    excluded = {item.route.id: item.reason for item in decision.excluded}
+    assert excluded["local/main"] == "route concurrency limit reached (1/1)"
+
+
+@requires_git
+def test_only_route_at_capacity_waits_instead_of_failing(make_rig) -> None:
+    executor = ManualExecutor()
+    routes = (
+        route(
+            "local/main",
+            "pool-local",
+            5,
+            tiers=("cheap",),
+            max_parallel=1,
+            pool_kind="local",
+        ),
+    )
+    rig = make_rig(executor, routes=routes)
+    first = rig.submit(rig.plain(), tier="cheap")
+    second = rig.submit(rig.plain(), tier="cheap")
+
+    rig.tick()
+
+    assert rig.status(first) == "running"
+    assert (rig.status(second), rig.job(second).error_code) == ("queued", None)
+    executor.run_all()
+    rig.tick()
+    assert rig.status(first) == "completed"
+    assert (rig.status(second), rig.job(second).route) == ("running", "local/main")
+
+
+@requires_git
+def test_pinned_route_at_capacity_waits_without_fallback(make_rig) -> None:
+    executor = ManualExecutor()
+    rig = make_rig(executor, routes=LOCAL_TWO_ROUTES)
+    first = rig.submit(rig.plain(), tier="cheap")
+    pinned = rig.submit(rig.plain(), tier="cheap", route="local/main")
+
+    rig.tick()
+
+    assert rig.status(first) == "running"
+    assert (rig.status(pinned), rig.job(pinned).error_code) == ("queued", None)
+    executor.run_all()
+    rig.tick()
+    assert rig.status(first) == "completed"
+    assert (rig.status(pinned), rig.job(pinned).route) == ("running", "local/main")
 
 
 @requires_git
@@ -4178,6 +4296,18 @@ def test_no_route_without_caller_pool_has_no_hint(make_rig) -> None:
 # --- executor error: fallback and route health ------------------------------------------
 
 TWO_ROUTES = (route("a/main", "pool-a", 5), route("b/main", "pool-b", 4))
+LOCAL_TWO_ROUTES = (
+    route(
+        "local/main",
+        "pool-local",
+        5,
+        tiers=("cheap", "standard"),
+        max_parallel=1,
+        priority=-10,
+        pool_kind="local",
+    ),
+    route("b/main", "pool-b", 4, tiers=("cheap", "standard")),
+)
 
 
 @pytest.mark.parametrize(
@@ -4582,6 +4712,33 @@ def test_pinned_route_runs_despite_error_streak(make_rig) -> None:
 
 
 @requires_git
+def test_local_route_error_streak_cools_down_and_falls_back(make_rig) -> None:
+    from agent_router.service import advise
+
+    rig = make_rig(routes=LOCAL_TWO_ROUTES)
+    rig.runner.add(Step("error:one", exit_code=2), Step("error:two", exit_code=2))
+    for _ in range(2):
+        rig.submit(rig.plain(), route="local/main")
+        rig.tick(3)
+    until = rig.clock.now() + timedelta(seconds=dispatcher_module.ROUTE_ERROR_COOLDOWN_S)
+
+    marked = views_of(rig)["local/main"]
+    assert not marked.available
+    assert marked.unavailable_reason == (
+        f"2 errors in a row, retry after {format_local(until, rig.dispatcher.tz)}"
+    )
+    decision = advise(
+        rig.config, rig.dispatcher.snapshot(), "standard", None, views=rig.dispatcher.views()
+    )
+    excluded = {item.route.id: item.reason for item in decision.excluded}
+    assert excluded["local/main"].startswith("harness unavailable: 2 errors in a row")
+
+    fallback = rig.submit(rig.plain())
+    rig.tick(3)
+    assert (rig.status(fallback), rig.job(fallback).route) == ("completed", "b/main")
+
+
+@requires_git
 def test_ok_between_errors_resets_streak(make_rig) -> None:
     rig = make_rig(routes=TWO_ROUTES)
     rig.runner.add(
@@ -4739,6 +4896,91 @@ def test_advice_shows_model_unavailable_reason(make_rig) -> None:
     assert excluded["a/main"].startswith("harness unavailable: model unavailable, retry after ")
     assert decision.excluded[0].code == "model_unavailable_cooldown"
     assert [choice.route.id for choice in decision.chosen] == ["b/main"]
+
+
+@requires_git
+def test_local_model_unavailable_cools_down_and_falls_back(make_rig) -> None:
+    from agent_router.service import advise
+
+    rig = make_rig(routes=LOCAL_TWO_ROUTES, model_unavailable_cooldown_s=600)
+    rig.runner.add(Step("nomodel", exit_code=2))
+    job = rig.submit(rig.plain())
+    rig.tick(3)
+    until = rig.clock.now() + timedelta(seconds=600)
+
+    done = rig.job(job)
+    assert (done.status, done.route) == ("completed", "b/main")
+    assert [attempt.route for attempt in rig.attempts(job)] == ["local/main", "b/main"]
+    marked = views_of(rig)["local/main"]
+    assert not marked.available
+    assert marked.unavailable_reason == (
+        f"model unavailable, retry after {format_local(until, rig.dispatcher.tz)}"
+    )
+    decision = advise(
+        rig.config, rig.dispatcher.snapshot(), "standard", None, views=rig.dispatcher.views()
+    )
+    excluded = {item.route.id: item.reason for item in decision.excluded}
+    assert excluded["local/main"].startswith("harness unavailable: model unavailable")
+
+    rig.clock.advance(timedelta(seconds=601))
+    assert views_of(rig)["local/main"].available
+
+
+@requires_git
+def test_local_timeouts_cool_down_and_fall_back(make_rig) -> None:
+    rig = make_rig(routes=LOCAL_TWO_ROUTES, model_unavailable_cooldown_s=600)
+    for cycle in range(2):
+        if cycle:
+            rig.clock.advance(timedelta(seconds=601))
+            assert views_of(rig)["local/main"].available
+        rig.runner.add(Step("", exit_code=None, timed_out=True))
+        stuck = rig.submit(rig.plain(f"stuck-{cycle}"))
+        rig.tick(2)
+        done = rig.job(stuck)
+        assert (done.status, done.error_code, done.route) == ("failed", "timeout", "local/main")
+        assert [attempt.route for attempt in rig.attempts(stuck)] == ["local/main"]
+        until = rig.clock.now() + timedelta(seconds=600)
+
+        fallback = rig.submit(rig.plain(f"fallback-{cycle}"))
+        rig.tick(2)
+        done = rig.job(fallback)
+        assert (done.status, done.route) == ("completed", "b/main")
+        assert [attempt.route for attempt in rig.attempts(fallback)] == ["b/main"]
+        marked = views_of(rig)["local/main"]
+        assert not marked.available
+        assert marked.unavailable_reason == (
+            f"local route timed out, retry after {format_local(until, rig.dispatcher.tz)}"
+        )
+
+
+@requires_git
+def test_missing_local_executable_falls_back_with_advice_reason(make_rig) -> None:
+    from agent_router.service import advise
+
+    routes = (
+        route(
+            "local/main",
+            "pool-local",
+            5,
+            tiers=("cheap", "standard"),
+            backend="fake2",
+            priority=-10,
+            pool_kind="local",
+        ),
+        route("b/main", "pool-b", 4),
+    )
+    rig = make_rig(routes=routes)
+    rig.missing.add("fake2")
+
+    job = rig.submit(rig.plain())
+    rig.tick(3)
+
+    assert (rig.status(job), rig.job(job).route) == ("completed", "b/main")
+    decision = advise(
+        rig.config, rig.dispatcher.snapshot(), "standard", None, views=rig.dispatcher.views()
+    )
+    excluded = {item.route.id: item.reason for item in decision.excluded}
+    assert excluded["local/main"] == "harness unavailable: executable not found: fake2"
 
 
 # --- live progress of a running attempt -------------------------------------------------------
