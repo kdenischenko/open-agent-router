@@ -423,6 +423,11 @@ class Gateway:
             return self.dispatcher.snapshot()
         return self.cache.get()
 
+    def drain_state(self) -> dict[str, Any]:
+        if self.dispatcher is None:
+            return {"status": "ok", "running_jobs": []}
+        return self.dispatcher.drain_state()
+
     def snapshot_view(self) -> dict[str, Any]:
         """Snapshot as JSON; while the snapshot object is unchanged (no events), the store
         is not read.
@@ -430,8 +435,9 @@ class Gateway:
         The counter and gateway spend change only together with a bus event, and an event
         rebuilds the snapshot. Usage read state changes only together with a bus event
         too (a read publishes usage.read or usage.read_failed), so it is safe to gather
-        here. Active attempt counts are read separately on every call. The result can share
-        data with the cache and should be treated as read-only.
+        here. Active attempt counts are read separately on every call, and drain state is added
+        to a fresh outer dict because it changes independently of quota snapshots. The
+        cached pool dict is shared: do not modify it, and treat the result as read-only.
         """
         snapshot = self.snapshot()
         with self._view_lock:
@@ -445,7 +451,7 @@ class Gateway:
                     snapshot,
                     snapshot_json(snapshot, self.store, self.jobs, self.config, states),
                 )
-            view = self._view[1]
+            view = self._view[1] | self.drain_state()
         routes = {route.id: route.max_parallel for route in self.config.routes}
         pools = {pool.id: pool.max_parallel for pool in self.config.pools}
         if not any(routes.values()) and not any(pools.values()):

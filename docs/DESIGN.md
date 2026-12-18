@@ -171,6 +171,30 @@ is flagged because its numeric ID could have been reused. Descendants that leave
 outside this check. Recovery records `orphan_process` and `changes_unknown` when it cannot
 confirm cleanup, including launches without recorded containment or without a Windows Job Object.
 
+Graceful restart is a separate path from shutdown and recovery. `POST /api/v1/restart` requires the
+admin token and a true `drain` field. Starting a drain is serialized with dispatcher scheduling:
+once it takes effect, ticks collect finished attempts but do not start new ones. Submission and
+classification continue, queued jobs stay queued, and running attempts receive no cancel signal.
+A condition wakes the restart request after the last active attempt is collected. The optional
+`timeout_s` bounds this wait; on expiry the request clears the drain flag, returns the remaining
+running job ids, and ordinary scheduling resumes without a replacement process.
+
+While draining, the snapshot and advice add `status: draining` and `running_jobs`; `/healthz` uses
+the same status and adds those ids, and the dashboard shows a banner with links to the jobs. The
+ordinary status is `ok`. After an empty drain, the restart response carries `status: drained`, the
+old PID, effective gateway home and replacement argument list. Its background task raises the same
+interrupt as Ctrl+C only after the response is sent, so Uvicorn shuts down without cancelling an
+attempt (none remains). The external `agent-router restart --drain` command waits for that PID to
+exit; process death releases `serve.lock`, and only then does it start the replacement.
+
+The gateway never re-executes itself. The replacement command is the configured
+`server.restart_command` argument list, or the running installation's entry point, followed by
+`serve` and the original command-line `--port` override if there was one. The starter passes the
+effective home in `AGENT_ROUTER_HOME`, detaches into a new session on POSIX, and uses a detached,
+new process group without a console window on Windows. The new dispatcher performs ordinary
+recovery and picks up queued jobs. A launch failure is reported by the external command because
+the old process has already exited.
+
 Violations recorded on the job: `head_moved` (git HEAD changed during the attempt),
 `read_mode_files_changed`, `changes_unknown` (post-attempt tree measurement failed or restart
 recovery could not confirm process cleanup), `orphan_process` (a harness or descendant survived
@@ -742,8 +766,9 @@ routes; only `127.0.0.1`/`localhost` Host headers are accepted):
   up to 50 jobs and accepts known states for delta responses), `GET /jobs/{id}/progress` (live
   attempt state), `POST /jobs/{id}/cancel`, `POST /jobs/{id}/rating`.
 - Admin: `POST /observations` (calibration), `POST /jobs/{id}/approve`, `POST /jobs/{id}/deny`,
-  `POST /pools/{id}/unblock`.
-- `GET /healthz` is unauthenticated. Its `status` only says that the process answers;
+  `POST /pools/{id}/unblock`, `POST /restart` (drain and process handoff).
+- `GET /healthz` is unauthenticated. Its `status` says that the process answers (`ok`, or
+  `draining` during a graceful restart); `running_jobs` is added while draining.
   `checks_failing` counts the health checks in `fail`, without describing them. It reads the
   background monitor's last result, so it costs no store query; without that result it computes
   the checks, and when they cannot be computed `checks_failing` is null while `status` stays `ok`.
@@ -913,7 +938,7 @@ gateway wait after admission.
 | `classifier_votes.py` | vote queue and flag coordination |
 | `cli.py` | `agent-router` root app and the `advice`, `calibrate`, `purge`, `backup`, `export`, `usage`, `classifier`, `profile`, `report`, `doctor` and `mcp` commands |
 | `cli_common.py` | Helpers shared by the CLI command modules (config loading, gateway client, quoting) |
-| `cli_gateway.py` | CLI commands `init`, `serve`, `status` and `self-update` with their helpers |
+| `cli_gateway.py` | CLI commands `init`, `serve`, `restart`, `status` and `self-update` with their helpers |
 | `cli_jobs.py` | CLI job commands: `run`, `wait`, `logs`, `result`, `rate`, `cancel`, `revert`, `jobs`, `approve`, `deny`, `unblock` |
 | `client.py` | Minimal stdlib HTTP client used by the CLI |
 | `clock.py` | Clock protocol (system/fake), UTC helpers, local-time formatting |
@@ -944,6 +969,7 @@ gateway wait after admission.
 | `projects.py` | Project name and worktree label for the Jobs list and project filter |
 | `registry.py` | Harness/counter specs, backend resolution, config validation |
 | `renewal.py` | Anchored monthly/yearly renewal dates and persistent once-per-cycle warnings |
+| `restart.py` | Old-PID wait and detached replacement process start for a drained gateway |
 | `review_findings.py` | Opt-in review-block schema, typed findings, evidence status and counts |
 | `route_report.py` | Route scorecard core: rows per route, tier and mode from jobs, attempts, ratings and config quality |
 | `runner.py` | Child-process execution, log capture, timeouts, process-tree kill |

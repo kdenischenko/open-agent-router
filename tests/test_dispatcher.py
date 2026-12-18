@@ -2599,6 +2599,82 @@ def test_cancel_after_completion_keeps_terminal_status(make_rig) -> None:
     assert done.status == "completed" and not done.cancel_requested
 
 
+# --- drain, vanished directory and shutdown ------------------------------------------------
+
+
+def test_drain_waits_for_running_attempt_without_starting_another(make_rig) -> None:
+    executor = concurrent.futures.ThreadPoolExecutor(max_workers=2)
+    release = threading.Event()
+    step = Step(release=release)
+    rig = make_rig(executor, max_parallel=1)
+    rig.runner.add(step, Step())
+    running = rig.submit(rig.plain("running"))
+    queued = rig.submit(rig.plain("queued"))
+    try:
+        rig.tick()
+        assert step.started.wait(5)
+        assert rig.dispatcher.begin_drain() is True
+        accepted = rig.submit(rig.plain("accepted-during-drain"))
+        drained: list[bool] = []
+        waiter = threading.Thread(
+            target=lambda: drained.append(rig.dispatcher.wait_for_drain(None))
+        )
+        waiter.start()
+
+        rig.tick()
+
+        assert waiter.is_alive()
+        assert rig.status(running) == "running"
+        assert rig.status(queued) == "queued"
+        assert rig.status(accepted) == "queued"
+        assert len(rig.runner.calls) == 1
+        assert not rig.runner.calls[0].cancel.is_set()
+        assert rig.dispatcher.drain_state() == {
+            "status": "draining",
+            "running_jobs": [running.id],
+        }
+
+        release.set()
+        future = rig.dispatcher._active[running.id].future
+        assert future is not None
+        future.result(timeout=5)
+        rig.tick()
+        waiter.join(5)
+
+        assert drained == [True]
+        assert rig.status(running) == "completed"
+        assert rig.status(queued) == "queued"
+        assert rig.status(accepted) == "queued"
+        assert len(rig.runner.calls) == 1
+    finally:
+        release.set()
+        executor.shutdown(wait=True, cancel_futures=True)
+
+
+def test_drain_timeout_cancellation_resumes_queued_attempts(make_rig) -> None:
+    executor = ManualExecutor()
+    rig = make_rig(executor, max_parallel=1)
+    rig.runner.add(Step(), Step())
+    first = rig.submit(rig.plain("first"))
+    second = rig.submit(rig.plain("second"))
+    rig.tick()
+    rig.dispatcher.begin_drain()
+
+    assert rig.dispatcher.wait_for_drain(0) is False
+    rig.tick()
+    assert rig.status(second) == "queued"
+
+    rig.dispatcher.cancel_drain()
+    executor.run_all()
+    rig.tick()
+    executor.run_all()
+    rig.tick()
+
+    assert rig.status(first) == "completed"
+    assert rig.status(second) == "completed"
+    assert rig.dispatcher.drain_state() == {"status": "ok", "running_jobs": []}
+
+
 # --- vanished directory and shutdown ------------------------------------------------------
 
 

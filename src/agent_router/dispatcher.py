@@ -204,6 +204,8 @@ class Dispatcher(RecoveryMixin):
             except Exception:
                 log.exception("optimizer history unavailable")
         self._stopped = False
+        self._draining = False
+        self._drain_condition = threading.Condition()
         self._views_lock = threading.Lock()
         self._views: list[RouteView] | None = None
         self._views_at: datetime | None = None
@@ -677,7 +679,7 @@ class Dispatcher(RecoveryMixin):
             for job in self.jobs.list("awaiting_approval", limit=self.config.tasks.max_queued):
                 if job.approval_deadline is not None and job.approval_deadline <= now:
                     self._guard(f"approval:{job.id}", lambda job=job: self._expire(job))
-            if not self._stopped:
+            if not self._stopped and not self._draining:
                 self._start_queued()
 
     def _collect_profiles(self) -> None:
@@ -763,8 +765,8 @@ class Dispatcher(RecoveryMixin):
         return self.config.tasks.max_parallel - len(self._active_snapshot())
 
     def _start_queued(self) -> None:
-        if self._stopped or self._free_slots() <= 0:
-            return  # stopped or no free slots: the queue is not read at all
+        if self._stopped or self._draining or self._free_slots() <= 0:
+            return  # stopped, draining or no free slots: the queue is not read at all
         after: str | None = None
         while not self._stopped and self._free_slots() > 0:
             page = self.jobs.queued(QUEUE_PAGE, after=after)
@@ -1378,6 +1380,8 @@ class Dispatcher(RecoveryMixin):
         with self._active_lock:
             self._active.pop(active.job_id, None)
             self._live.pop(active.job_id, None)
+        with self._drain_condition:
+            self._drain_condition.notify_all()
         self.credentials.revoke(active.job_id)
         self._clear_guard_failures(active.job_id)
         if active.repo is not None and self._writers.get(active.repo) == active.job_id:
@@ -1672,7 +1676,40 @@ class Dispatcher(RecoveryMixin):
         block = self.jobs.add_block(PoolBlock(pool, until, LIMIT_REASON), job_id)
         self.bus.publish("pool.blocked", {"pool": pool, "until": block.until.isoformat()})
 
-    # --- gateway start and shutdown ----------------------------------------------------
+    # --- gateway drain and shutdown ----------------------------------------------------
+
+    def begin_drain(self) -> bool:
+        """Pause new attempt starts; false when a drain or shutdown is already under way."""
+        with self._lock:
+            if self._stopped or self._draining:
+                return False
+            self._draining = True
+            return True
+
+    def cancel_drain(self) -> None:
+        """Resume ordinary scheduling after a drain that did not hand off the gateway."""
+        with self._lock:
+            self._draining = False
+        with self._drain_condition:
+            self._drain_condition.notify_all()
+
+    def drain_state(self) -> dict[str, Any]:
+        """Gateway scheduling state and the attempts a drain is still waiting for."""
+        running = sorted(active.job_id for active in self._active_snapshot())
+        return {"status": "draining" if self._draining else "ok", "running_jobs": running}
+
+    def wait_for_drain(self, timeout_s: float | None) -> bool:
+        """Wait until every running attempt is collected, without cancelling any attempt."""
+        deadline = None if timeout_s is None else time.monotonic() + timeout_s
+        with self._drain_condition:
+            while self._draining:
+                if not self._active_snapshot():
+                    return True
+                remaining = None if deadline is None else deadline - time.monotonic()
+                if remaining is not None and remaining <= 0:
+                    return False
+                self._drain_condition.wait(remaining)
+            return False
 
     def shutdown(self, wait_s: float | None = None) -> None:
         """Cancel attempts, wait for the overall deadline, and seal worker-thread writes."""

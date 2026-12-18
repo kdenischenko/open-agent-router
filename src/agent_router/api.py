@@ -8,15 +8,17 @@ import functools
 import hashlib
 import json
 import logging
+import os
 import sqlite3
 import threading
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import Annotated, Any
 
 from anyio import CapacityLimiter, to_thread
-from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -348,6 +350,15 @@ class UsageRefreshBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     pool: StrictStr | None = None
+
+
+class RestartBody(BaseModel):
+    """POST /api/v1/restart body: drain attempts, with an optional wait bound."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    drain: bool
+    timeout_s: StrictFloat | StrictInt | None = Field(default=None, ge=0)
 
 
 def calibrate(gateway: Gateway, body: ObservationBody) -> dict[str, Any]:
@@ -783,7 +794,11 @@ def collect_health(gateway: Gateway) -> list[health.HealthCheck]:
     )
 
 
-def api_router(gateway: Gateway) -> APIRouter:
+def api_router(
+    gateway: Gateway,
+    restart_command: Sequence[str],
+    exit_after_drain: Callable[[], None] | None,
+) -> APIRouter:
     router = APIRouter(prefix="/api/v1")
     client = Depends(require(gateway, "client"))
     admin = Depends(require(gateway, "admin"))
@@ -855,7 +870,7 @@ def api_router(gateway: Gateway) -> APIRouter:
         return {
             "pool_summary": advice_pool_summary(snapshot),
             **decision_json(tier, decision, mode),  # type: ignore[arg-type]
-        }
+        } | gateway.drain_state()
 
     @router.get("/health")
     def get_health(role: Identity = client) -> dict[str, Any]:
@@ -1120,6 +1135,43 @@ def api_router(gateway: Gateway) -> APIRouter:
             "blocked_until": None if blocked_by is None else _iso(status.blocked_until),
         }
 
+    @router.post("/restart")
+    async def post_restart(
+        body: RestartBody, background_tasks: BackgroundTasks, request: Request, role: Role = admin
+    ) -> dict[str, Any]:
+        if not body.drain:
+            raise ApiError(422, "bad_request", "drain must be true")
+        dispatcher = tasks()
+        if not await run_in_threadpool(dispatcher.begin_drain):
+            raise ApiError(409, "restart_in_progress", "a gateway restart is already draining")
+        if exit_after_drain is None:
+            await run_in_threadpool(dispatcher.cancel_drain)
+            raise ApiError(503, "restart_unavailable", "gateway restart requires an exit callback")
+        deadline = None if body.timeout_s is None else time.monotonic() + body.timeout_s
+        while True:
+            wait_s = 0.1
+            if deadline is not None:
+                wait_s = min(wait_s, max(0.0, deadline - time.monotonic()))
+            drained = await run_in_threadpool(dispatcher.wait_for_drain, wait_s)
+            if await request.is_disconnected():
+                drained = False
+                break
+            if drained:
+                break
+            if deadline is not None and time.monotonic() >= deadline:
+                break
+        if drained:
+            background_tasks.add_task(exit_after_drain)
+        else:
+            await run_in_threadpool(dispatcher.cancel_drain)
+        return {
+            "status": "drained" if drained else "ok",
+            "running_jobs": dispatcher.drain_state()["running_jobs"],
+            "pid": os.getpid(),
+            "home": str(gateway.home),
+            "command": list(restart_command),
+        }
+
     return router
 
 
@@ -1134,6 +1186,8 @@ def create_app(
     bus: EventBus | None = None,
     dispatcher: Any = None,
     background: bool = True,
+    restart_command: Sequence[str] | None = None,
+    exit_after_drain: Callable[[], None] | None = None,
 ) -> FastAPI:
     if bus is None:
         bus = dispatcher.bus if dispatcher is not None else EventBus(clock)
@@ -1290,9 +1344,19 @@ def create_app(
             except Exception:  # liveness must answer even when the store does not
                 checks = None
         failing = None if checks is None else sum(1 for c in checks if c.status == "fail")
-        return {"status": "ok", "version": __version__, "checks_failing": failing}
+        drain = gateway.drain_state()
+        result: dict[str, Any] = {
+            "status": drain["status"],
+            "version": __version__,
+            "checks_failing": failing,
+        }
+        if drain["status"] == "draining":
+            result["running_jobs"] = drain["running_jobs"]
+        return result
 
-    app.include_router(api_router(gateway))
+    app.include_router(
+        api_router(gateway, restart_command or ("agent-router", "serve"), exit_after_drain)
+    )
     # Local import breaks the cycle: web uses the model and calibration function from api.
     from agent_router.web import web_router
 

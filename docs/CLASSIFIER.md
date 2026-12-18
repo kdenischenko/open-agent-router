@@ -60,7 +60,7 @@ anyway.
 - `agent-router doctor` shows for a remote model only whether the variable is set.
 
 Set the variable for the process that runs the gateway (for the Windows autostart task, in the
-user environment), then restart the gateway.
+user environment), then run `agent-router restart --drain`.
 
 ## Examples
 
