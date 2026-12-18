@@ -111,7 +111,7 @@ A route with `confirm = true` pauses the job in `awaiting_approval` until a huma
   for `opencode-go`) is missing from the environment of the user that runs `agent-router serve`.
   `doctor` checks presence only, never the value.
 - Set it for that user — for an autostarted gateway it must be visible to the process started
-  by `start-hidden.vbs`, not only to your terminal. In PowerShell:
+  by `autostart.vbs`, not only to your terminal. In PowerShell:
   `[Environment]::SetEnvironmentVariable("OPENCODE_GO_API_KEY", "<key>", "User")`, then sign out
   and back in, and restart `agent-router serve`.
 

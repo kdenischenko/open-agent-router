@@ -895,6 +895,7 @@ gateway wait after admission.
 | `activity.py` | Signs of life of a silent harness: CPU time of the process tree and files changed in the working tree |
 | `api.py` | FastAPI app: routes, token checks, host guard, lifespan wiring |
 | `auth.py` | Token files, job credentials, dashboard session cookies, CSRF tokens |
+| `autostart.py` | Per-user Windows Task Scheduler registration, hidden launcher validation and detached gateway startup at sign-in |
 | `backup.py` | Consistent SQLite backups, target checks against the live database, retention of timestamped copies |
 | `classifier.py` | facade re-exporting the classifier modules; tier resolution and dashboard snapshot |
 | `classifier_backends.py` | systemone/ollama/openai backend clients, prompts and answer parsing |
@@ -903,7 +904,7 @@ gateway wait after admission.
 | `classifier_votes.py` | vote queue and flag coordination |
 | `cli.py` | `agent-router` root app and the `advice`, `calibrate`, `purge`, `backup`, `export`, `usage`, `classifier`, `profile`, `report`, `doctor` and `mcp` commands |
 | `cli_common.py` | Helpers shared by the CLI command modules (config loading, gateway client, quoting) |
-| `cli_gateway.py` | CLI commands `init`, `serve`, `status` and `self-update` with their helpers |
+| `cli_gateway.py` | CLI commands `init`, `serve`, `status`, `self-update` and `autostart` with their helpers |
 | `cli_jobs.py` | CLI job commands: `run`, `wait`, `logs`, `result`, `rate`, `cancel`, `revert`, `jobs`, `approve`, `deny`, `unblock` |
 | `client.py` | Minimal stdlib HTTP client used by the CLI |
 | `clock.py` | Clock protocol (system/fake), UTC helpers, local-time formatting |

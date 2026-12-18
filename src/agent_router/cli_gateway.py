@@ -15,7 +15,7 @@ from pathlib import Path
 
 import typer
 
-from agent_router import __version__, selfupdate
+from agent_router import __version__, autostart, selfupdate
 from agent_router.adapters.base import login_warning
 from agent_router.auth import TokenFileError, ensure_tokens
 from agent_router.cli_common import (
@@ -45,6 +45,8 @@ from agent_router.runner import resolve_executable
 from agent_router.serve_logging import MESSAGES, open_serve_log, serve_logging
 from agent_router.store import open_store
 
+_autostart_app = typer.Typer(no_args_is_help=True, help="Manage gateway startup at Windows sign-in")
+
 
 def register(app: typer.Typer) -> None:
     """Register the gateway lifecycle commands on the root app."""
@@ -52,6 +54,60 @@ def register(app: typer.Typer) -> None:
     app.command()(serve)
     app.command()(status)
     app.command("self-update")(self_update)
+    app.add_typer(_autostart_app, name="autostart")
+
+
+def _autostart_executable() -> Path:
+    return autostart.executable_path()
+
+
+def _autostart_error(exc: autostart.AutostartError) -> None:
+    typer.echo(str(exc), err=True)
+    raise typer.Exit(1) from exc
+
+
+@_autostart_app.command("install")
+def autostart_install() -> None:
+    """Start the gateway at sign-in with a per-user scheduled task."""
+    try:
+        autostart.install(home_dir(), _autostart_executable())
+    except autostart.AutostartError as exc:
+        _autostart_error(exc)
+    typer.echo("autostart: installed")
+
+
+@_autostart_app.command("status")
+def autostart_status() -> None:
+    """Show whether the scheduled task is installed, absent or stale."""
+    try:
+        state = autostart.status(home_dir(), _autostart_executable())
+    except autostart.AutostartError as exc:
+        _autostart_error(exc)
+    typer.echo(f"autostart: {state}")
+    if state == "stale":
+        raise typer.Exit(1)
+
+
+@_autostart_app.command("remove")
+def autostart_remove() -> None:
+    """Remove the scheduled task owned by this gateway installation."""
+    try:
+        removed = autostart.remove(home_dir(), _autostart_executable())
+    except autostart.AutostartError as exc:
+        _autostart_error(exc)
+    typer.echo(f"autostart: {'removed' if removed else 'absent'}")
+
+
+@_autostart_app.command("run", hidden=True)
+def autostart_run() -> None:
+    """Start serve when the configured port is not already listening."""
+    home = home_dir()
+    try:
+        executable = _autostart_executable()
+        config = _config(home)
+        autostart.start_gateway(home, executable, config.port)
+    except autostart.AutostartError as exc:
+        _autostart_error(exc)
 
 
 def _found_harnesses() -> list[str]:
