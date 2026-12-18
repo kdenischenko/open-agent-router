@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import itertools
 import time
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
@@ -59,6 +60,11 @@ def status(id, used=None, elapsed=0.5, guard=None, **pool_fields):
     if guard is not None:
         states.append(guard_state(id, guard))
     return pool_status(make_pool(id, **pool_fields), states, NOW)
+
+
+def local_status(id):
+    pool = replace(make_pool(id), kind="local", windows=())
+    return pool_status(pool, (), NOW)
 
 
 def route(
@@ -373,6 +379,40 @@ def test_pool_without_data_goes_last():
     assert ids(decision) == ["ahead", "nodata-best", "nodata"]
     assert decision.chosen[1].reason == "no data, calibrate"
     assert decision.chosen[2].reason == "no data, calibrate"
+
+
+def test_known_pace_outranks_local_pool_at_equal_priority():
+    snap = snapshot(status("subscription", 0.1), local_status("local"))
+    routes = views(route("subscription", "subscription"), route("local", "local", quality=5))
+
+    decision = decide(REQ, snap, routes)
+
+    assert ids(decision) == ["subscription", "local"]
+    assert decision.chosen[1].reason == "local, available"
+
+
+def test_lower_priority_local_route_is_preferred_for_cheap_jobs():
+    snap = snapshot(status("subscription", 0.1), local_status("local"))
+    routes = [
+        RouteView(route("subscription", "subscription", tiers=("cheap",))),
+        RouteView(route("local", "local", tiers=("cheap",)), priority=-10),
+    ]
+
+    decision = decide(RouteRequest(tier="cheap"), snap, routes)
+
+    assert ids(decision) == ["local", "subscription"]
+
+
+def test_behind_subscription_with_lower_priority_outranks_local_pool():
+    snap = snapshot(status("subscription", 0.1), local_status("local"))
+    routes = [
+        RouteView(route("local", "local", tiers=("cheap",))),
+        RouteView(route("subscription", "subscription", tiers=("cheap",)), priority=-1),
+    ]
+
+    decision = decide(RouteRequest(tier="cheap"), snap, routes)
+
+    assert ids(decision) == ["subscription", "local"]
 
 
 def test_pool_missing_from_snapshot_counts_as_no_data():

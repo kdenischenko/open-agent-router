@@ -160,6 +160,17 @@ def test_purge_dry_run_then_deletes_old_terminal_jobs_and_related_data(
     assert spend_before.requests == 1
 
 
+def test_purge_deletes_job_with_corrupt_stored_data(jobstore, store, tmp_path: Path) -> None:
+    old = make_job("j_corrupt", "completed", NOW - timedelta(days=40), NOW - timedelta(days=31))
+    jobstore.create(old)
+    with store.transaction() as conn:
+        conn.execute("UPDATE jobs SET data = 'not json' WHERE id = ?", (old.id,))
+
+    assert jobstore.purge(CUTOFF, tmp_path / "jobs") == ([old.id], [])
+
+    assert jobstore.get(old.id) is None
+
+
 @requires_git
 def test_purge_removes_readonly_capture_objects(jobstore, tmp_path: Path) -> None:
     old = make_job(

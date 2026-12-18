@@ -12,12 +12,13 @@ from datetime import datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from agent_router import registry
+from agent_router import registry, worktree
 from agent_router.auth import JobCredentials, PanelAuth, Tokens
 from agent_router.classifier import snapshot_classifier
 from agent_router.clock import Clock, to_utc
 from agent_router.config import Config, ConfigError, Mode, Pool, Tier, UsageSettings
 from agent_router.events import Event, EventBus
+from agent_router.jobs import directory_key
 from agent_router.jobstore import JobStore, migrate_jobs_schema
 from agent_router.ledger import window_state
 from agent_router.pacing import PoolStatus, WindowPace, pool_status
@@ -30,6 +31,7 @@ from agent_router.policy import (
     Snapshot,
     decide,
 )
+from agent_router.renewal import renewal_state
 from agent_router.runner import LocalRunner
 from agent_router.settings_store import SqliteSettings
 from agent_router.spend import SpendReader
@@ -138,6 +140,32 @@ def review_targets(config: Config, route_id: str | None) -> tuple[str | None, st
     return route.model_group, route.pool
 
 
+def inferred_review_targets(
+    config: Config, jobs: JobStore, repo_root: Path | None
+) -> tuple[str | None, str | None]:
+    """The one author pair named by finished writes intersecting the uncommitted diff."""
+    if repo_root is None:
+        return None, None
+    try:
+        paths = set(worktree.uncommitted_files(repo_root))
+    except worktree.WorktreeError:
+        return None, None
+    if not paths:
+        return None, None
+    repository = directory_key(repo_root)
+    targets = {
+        review_targets(config, candidate.route)
+        for candidate in jobs.finished_write_jobs()
+        if candidate.repo_root is not None
+        and directory_key(candidate.repo_root) == repository
+        and paths.intersection(candidate.changed_files or ())
+    }
+    targets.discard((None, None))
+    if len(targets) != 1:
+        return None, None
+    return targets.pop()
+
+
 def advise(
     config: Config,
     snapshot: Snapshot,
@@ -146,6 +174,8 @@ def advise(
     mode: Mode | None = None,
     views: Sequence[RouteView] | None = None,
     reviewed_route: str | None = None,
+    inferred_model_group: str | None = None,
+    inferred_pool: str | None = None,
 ) -> Decision:
     """Advice on where to send; without a mode, routes of either mode match.
 
@@ -153,7 +183,11 @@ def advise(
     reviewed: its model group and pool are excluded.
     """
     caller_pool = config.callers.get(caller) if caller else None
-    model_group, pool = review_targets(config, reviewed_route)
+    model_group, pool = (
+        review_targets(config, reviewed_route)
+        if reviewed_route is not None
+        else (inferred_model_group, inferred_pool)
+    )
     request = RouteRequest(
         tier=tier,
         mode=mode,
@@ -249,6 +283,17 @@ def _usage_json(
     }
 
 
+def _renewal_json(pool: Pool, now: datetime, tz: tzinfo | None) -> dict[str, Any] | None:
+    if pool.renewal is None:
+        return None
+    state = renewal_state(pool.renewal, now, tz)
+    return {
+        "renews_on": state.renews_on.isoformat(),
+        "days_left": state.days_left,
+        "warning": state.warning,
+    }
+
+
 def _via_gateway(jobs: JobStore, status: PoolStatus) -> dict[str, Any]:
     """Pool spend via the gateway since the latest observation of any of its windows."""
     seen = [pace.state.observed_at for pace in status.windows if pace.state.observed_at]
@@ -278,6 +323,7 @@ def snapshot_json(
         block = snapshot.blocks.get(pool.id)
         sampled = store.last_counter(pool.id) if pool.counter else None
         observation_source = _pool_observation_source(pool)
+        usage_state = None if usage_states is None else usage_states.get(pool.id)
         pools.append(
             {
                 "id": pool.id,
@@ -298,6 +344,8 @@ def snapshot_json(
                     _window_json(pace, snapshot.now, observation_source) for pace in status.windows
                 ],
                 "usage": _usage_json(pool, config, usage_states, snapshot.now),
+                "renewal": _renewal_json(pool, snapshot.now, snapshot.tz),
+                "plan_type": None if usage_state is None else usage_state.plan_type,
             }
         )
     result = {"now": _iso(snapshot.now), "pools": pools}
@@ -408,6 +456,11 @@ class Gateway:
             return self.dispatcher.snapshot()
         return self.cache.get()
 
+    def drain_state(self) -> dict[str, Any]:
+        if self.dispatcher is None:
+            return {"status": "ok", "running_jobs": []}
+        return self.dispatcher.drain_state()
+
     def snapshot_view(self) -> dict[str, Any]:
         """Snapshot as JSON; while the snapshot object is unchanged (no events), the store
         is not read.
@@ -415,8 +468,9 @@ class Gateway:
         The counter and gateway spend change only together with a bus event, and an event
         rebuilds the snapshot. Usage read state changes only together with a bus event
         too (a read publishes usage.read or usage.read_failed), so it is safe to gather
-        here. Active attempt counts are read separately on every call. The result can share
-        data with the cache and should be treated as read-only.
+        here. Active attempt counts are read separately on every call, and drain state is added
+        to a fresh outer dict because it changes independently of quota snapshots. The
+        cached pool dict is shared: do not modify it, and treat the result as read-only.
         """
         snapshot = self.snapshot()
         with self._view_lock:
@@ -430,7 +484,7 @@ class Gateway:
                     snapshot,
                     snapshot_json(snapshot, self.store, self.jobs, self.config, states),
                 )
-            view = self._view[1]
+            view = self._view[1] | self.drain_state()
         routes = {route.id: route.max_parallel for route in self.config.routes}
         pools = {pool.id: pool.max_parallel for pool in self.config.pools}
         if not any(routes.values()) and not any(pools.values()):

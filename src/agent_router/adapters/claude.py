@@ -91,6 +91,9 @@ def _limit_reset(rate_limit: dict[str, Any]) -> datetime | None:
 class ClaudeAdapter:
     name = "claude"
     reports_progress = True
+    supports_resume = False
+    supports_model_report = False
+    supports_work_state = False
 
     def build(
         self,
@@ -101,6 +104,7 @@ class ClaudeAdapter:
         prompt_file: Path,
         *,
         sandbox_write_roots: tuple[Path, ...] = (),
+        resume_session: str | None = None,
     ) -> Invocation:
         schema = [] if exe.is_shim else ["--json-schema", _WORK_STATE_SCHEMA]
         argv = [
@@ -118,6 +122,8 @@ class ClaudeAdapter:
             "project",
             "--strict-mcp-config",
         ]
+        if resume_session is not None:
+            argv += ["--resume", resume_session]
         return Invocation(tuple(argv), stdin_text=text)
 
     def parse(self, stdout: str, stderr: str, exit_code: int | None) -> RunOutcome:
@@ -132,13 +138,18 @@ class ClaudeAdapter:
         cost = result.get("total_cost_usd")
         session = result.get("session_id")
         rate_limit = _last_rate_limit(events)
-        limit_hint = (
-            result.get("api_error_status") == 429
-            or result.get("api_error_type") == "rate_limit_error"
-            or rate_limit.get("status") == "rejected"
+        api_error_status = result.get("api_error_status")
+        provider_rate_limit_hint = (
+            api_error_status == 429 or result.get("api_error_type") == "rate_limit_error"
         )
+        provider_server_error_hint = (
+            isinstance(api_error_status, (int, float))
+            and not isinstance(api_error_status, bool)
+            and api_error_status >= 500
+        ) or result.get("api_error_type") in {"api_error", "overloaded_error"}
+        limit_hint = rate_limit.get("status") == "rejected"
         harness_error: str | None = None
-        if failed or limit_hint:
+        if failed or limit_hint or provider_rate_limit_hint or provider_server_error_hint:
             # with is_error, the result field holds the harness's message, not the model's reply
             harness_error = answer.strip() or str(result.get("subtype") or "harness error")
             service.append(harness_error)
@@ -148,11 +159,16 @@ class ClaudeAdapter:
             else None
         )
         return settle(
-            exit_code=1 if limit_hint and exit_code == 0 else exit_code,
+            exit_code=1
+            if (limit_hint or provider_rate_limit_hint or provider_server_error_hint)
+            and exit_code == 0
+            else exit_code,
             text="" if failed else answer,
             service=service,
             stderr=stderr,
             limit_hint=limit_hint,
+            provider_rate_limit_hint=provider_rate_limit_hint,
+            provider_server_error_hint=provider_server_error_hint,
             harness_error=harness_error,
             tokens_in=tokens_in,
             tokens_out=as_int(usage.get("output_tokens")) if "output_tokens" in usage else None,

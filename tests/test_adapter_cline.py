@@ -180,7 +180,7 @@ def test_parse_top_level_error_line() -> None:
 def test_parse_limit() -> None:
     outcome = adapter().parse(sample("cline_limit.txt"), "", 1)
     assert outcome.status == "limit"
-    assert "429" in (outcome.error or "")
+    assert outcome.error == "429 Too Many Requests: usage limit reached, resets in 2h"
 
 
 def test_parse_empty() -> None:
@@ -189,10 +189,13 @@ def test_parse_empty() -> None:
     assert outcome.error == EMPTY_OUTPUT
 
 
-def test_parse_plain_text_failure_keeps_stderr_and_limit() -> None:
+def test_parse_plain_text_failure_distinguishes_provider_and_subscription_limits() -> None:
     # without JSON and a non-zero exit code the diagnosis comes from stderr, not "empty output"
-    limit = adapter().parse("", "429 Too Many Requests: usage limit reached", 1)
+    rate_limit = adapter().parse("", "429 Too Many Requests", 1)
+    assert rate_limit.status == "error"
+    limit = adapter().parse("", "429 Too Many Requests: usage limit reached, resets in 2h", 1)
     assert limit.status == "limit"
+    assert limit.error == "429 Too Many Requests: usage limit reached, resets in 2h"
     failure = adapter().parse("", "boom: connection refused", 1)
     assert failure.status == "error"
     assert failure.error == "boom: connection refused"

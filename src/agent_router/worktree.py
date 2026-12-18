@@ -1,15 +1,18 @@
-"""Git working tree snapshots and checked patches without changing repository state."""
+"""Git snapshots, checked patches, and isolated worktree creation and removal."""
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import ntpath
 import os
 import posixpath
 import re
+import shutil
 import stat
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
 
 from agent_router.config import home_dir
@@ -17,6 +20,8 @@ from agent_router.config import home_dir
 TreeSnapshot = dict[str, tuple[str, int, int]]
 
 _TIMEOUT_S = 30
+_CHECKOUT_TIMEOUT_S = 300
+_WINDOWS_CWD_MAX = 259
 PATCH_LIMIT_BYTES = 20 * 1024 * 1024
 _BEFORE_NAME = "revert-before.json"
 _PATCH_NAME = "revert.patch"
@@ -80,6 +85,7 @@ def _run(
     *args: str,
     data: bytes | None = None,
     extra_env: dict[str, str] | None = None,
+    timeout: float = _TIMEOUT_S,
 ) -> subprocess.CompletedProcess[bytes]:
     env = dict(os.environ, LC_ALL="C")
     if extra_env is not None:
@@ -87,7 +93,7 @@ def _run(
     kwargs: dict[str, object] = {
         "cwd": cwd,
         "capture_output": True,
-        "timeout": _TIMEOUT_S,
+        "timeout": timeout,
         "env": env,
     }
     if data is None:
@@ -95,9 +101,11 @@ def _run(
     else:
         kwargs["input"] = data
     try:
-        return subprocess.run(["git", "-c", "core.quotepath=off", *args], **kwargs)
+        return subprocess.run(
+            ["git", "-c", "core.quotepath=off", "-c", "core.longpaths=true", *args], **kwargs
+        )
     except subprocess.TimeoutExpired as exc:
-        raise WorktreeError(f"git {args[0]}: no response within {_TIMEOUT_S} s") from exc
+        raise WorktreeError(f"git {args[0]}: no response within {timeout:g} s") from exc
     except (OSError, subprocess.SubprocessError) as exc:
         # the OS exception text may contain the job directory path — only the type is kept
         raise WorktreeError(f"git {args[0]}: failed to start ({type(exc).__name__})") from exc
@@ -256,8 +264,9 @@ def _failure(cwd: Path, command: str, done: subprocess.CompletedProcess[bytes]) 
     return WorktreeError(f"git {command}: exit code {done.returncode}: {detail}")
 
 
-def _git(cwd: Path, *args: str, errors: str = "replace") -> str:
-    done = _run(cwd, *args)
+def _git(cwd: Path, *args: str, errors: str = "replace", timeout: float | None = None) -> str:
+    options = {} if timeout is None else {"timeout": timeout}
+    done = _run(cwd, *args, **options)
     if done.returncode != 0:
         raise _failure(cwd, args[0], done)
     return done.stdout.decode("utf-8", errors)
@@ -358,6 +367,177 @@ def head(cwd: Path) -> str | None:
     raise _failure(cwd, "rev-parse", done)
 
 
+@dataclass(frozen=True)
+class IsolatedWorktree:
+    path: Path
+    cwd: Path
+    branch: str
+    base_commit: str
+
+
+def _fs_path(path: Path) -> str:
+    text = str(path)
+    if os.name == "nt" and path.is_absolute() and not text.startswith("\\\\?\\"):
+        if text.startswith(("\\\\", "//")):
+            return "\\\\?\\UNC\\" + text[2:].replace("/", "\\")
+        return "\\\\?\\" + text
+    return text
+
+
+_rmtree = shutil.rmtree
+
+
+def _remove_readonly(func, path: str, exc: BaseException) -> None:
+    if isinstance(exc, PermissionError):
+        os.chmod(path, stat.S_IWRITE)
+        func(path)
+        return
+    raise exc
+
+
+def _staging_path(path: Path) -> Path:
+    return path.with_name(f".removing-{path.name}")
+
+
+def _registration_dir(path: Path, root: Path) -> Path | None:
+    """The linked worktree's own administrative entry, without pruning other registrations."""
+    try:
+        text = (path / ".git").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    directive, separator, value = text.strip().partition(" ")
+    if directive != "gitdir:" or not separator or not value:
+        raise WorktreeError("worktree gitdir file is invalid")
+    registration = Path(value)
+    if not registration.is_absolute():
+        registration = path / registration
+    registration = registration.resolve()
+    common_dir = Path(
+        _git(
+            root,
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-common-dir",
+            errors="surrogateescape",
+        ).rstrip("\r\n")
+    )
+    registrations = (common_dir / "worktrees").resolve()
+    if registration.parent != registrations:
+        raise WorktreeError("worktree gitdir is outside the repository worktree registry")
+    return registration
+
+
+def remove_isolated(
+    path: Path, root: Path, branch: str | None = None, *, delete_branch: bool = False
+) -> None:
+    """Unregister first, then delete; a staged tree remains retryable after an OS failure."""
+    staging = _staging_path(path)
+    path_exists = os.path.exists(_fs_path(path))
+    staging_exists = os.path.exists(_fs_path(staging))
+    if path_exists and staging_exists:
+        raise WorktreeError("worktree removal is already incomplete; retry the original path")
+    try:
+        if path_exists:
+            registration = _registration_dir(path, root)
+            if registration is not None and registration.exists():
+                _rmtree(_fs_path(registration), onexc=_remove_readonly)
+            os.rename(_fs_path(path), _fs_path(staging))
+            staging_exists = True
+        if staging_exists:
+            _rmtree(_fs_path(staging), onexc=_remove_readonly)
+    except WorktreeError:
+        raise
+    except OSError as exc:
+        raise WorktreeError(
+            f"worktree files could not be removed; retry ({type(exc).__name__})"
+        ) from exc
+    if delete_branch and branch is not None:
+        _git(root, "branch", "-D", branch)
+
+
+def remove_staged(path: Path) -> None:
+    """Finish deleting an unregistered worktree left by an interrupted removal."""
+    if not path.name.startswith(".removing-j_"):
+        raise WorktreeError("not a staged job worktree")
+    try:
+        _rmtree(_fs_path(path), onexc=_remove_readonly)
+    except OSError as exc:
+        raise WorktreeError(
+            f"worktree files could not be removed; retry ({type(exc).__name__})"
+        ) from exc
+
+
+def create_isolated(cwd: Path, root: Path, directory: Path, job_id: str) -> IsolatedWorktree:
+    """Create a clean job branch at HEAD and its worktree, preserving the relative cwd."""
+    base = head(cwd)
+    if base is None:
+        raise WorktreeError("worktree isolation requires a repository with a commit")
+    try:
+        resolved_cwd = cwd.resolve()
+        resolved_root = root.resolve()
+        relative = resolved_cwd.relative_to(resolved_root)
+        directory = directory.resolve()
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise WorktreeError("job directory is outside the repository root") from exc
+    try:
+        directory.relative_to(resolved_root)
+    except ValueError:
+        pass
+    else:
+        raise WorktreeError("worktree directory must be outside the caller repository")
+    path = directory / job_id
+    execution_cwd = path / relative
+    if os.name == "nt" and len(str(execution_cwd)) > _WINDOWS_CWD_MAX:
+        raise WorktreeError(
+            f"worktree job directory exceeds the Windows current-directory limit of "
+            f"{_WINDOWS_CWD_MAX} characters"
+        )
+    branch = f"agent-router/{job_id}"
+    if os.path.lexists(_fs_path(path)):
+        raise WorktreeError(f"worktree directory already exists: {path.name}")
+    ref = f"refs/heads/{branch}"
+    exists = _run(cwd, "show-ref", "--verify", "--quiet", ref)
+    if exists.returncode == 0:
+        raise WorktreeError(f"worktree branch already exists: {branch}")
+    if exists.returncode != 1:
+        raise _failure(cwd, "show-ref", exists)
+    path_owned = False
+    branch_owned = False
+    try:
+        try:
+            os.makedirs(_fs_path(directory), exist_ok=True)
+            os.mkdir(_fs_path(path))
+        except FileExistsError:
+            raise WorktreeError(f"worktree directory already exists: {path.name}") from None
+        except OSError as exc:
+            raise WorktreeError(
+                f"worktree directory is not writable ({type(exc).__name__})"
+            ) from exc
+        path_owned = True
+        _git(cwd, "branch", branch, base)
+        branch_owned = True
+        _git(
+            cwd,
+            "worktree",
+            "add",
+            str(path),
+            branch,
+            timeout=_CHECKOUT_TIMEOUT_S,
+        )
+    except Exception:
+        if path_owned:
+            with contextlib.suppress(Exception):
+                remove_isolated(
+                    path,
+                    resolved_root,
+                    branch if branch_owned else None,
+                    delete_branch=branch_owned,
+                )
+        raise
+    resolved_path = path.resolve()
+    return IsolatedWorktree(resolved_path, resolved_path / relative, branch, base)
+
+
 def tree_snapshot(cwd: Path) -> TreeSnapshot:
     """State of modified and new files; a git failure or directory outside git raises
     WorktreeError."""
@@ -396,6 +576,13 @@ def changed_files(before: TreeSnapshot, after: TreeSnapshot) -> list[str]:
         for path in before.keys() | after.keys()
         if before.get(path) != after.get(path)
     )
+
+
+def uncommitted_files(cwd: Path) -> list[str]:
+    """Tracked paths in the working tree and index diff against HEAD."""
+    root = _require_root(cwd, "diff")
+    output = _git(root, "diff", "--name-only", "-z", "HEAD", "--", errors="surrogateescape")
+    return [_shown_name(path) for path in output.split("\0") if path]
 
 
 def committed_files(cwd: Path, head_before: str | None, head_after: str) -> list[str]:

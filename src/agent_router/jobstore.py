@@ -15,6 +15,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol
 
+from agent_router import worktree as git_worktree
 from agent_router.adapters.base import (
     WORK_STATE_INPUT_MAX_CHARS,
     WORK_STATE_INPUTS_MAX,
@@ -35,6 +36,7 @@ from agent_router.jobs import (
 )
 from agent_router.policy import PoolBlock
 from agent_router.projects import job_project
+from agent_router.review_findings import review_findings_from_data, review_findings_to_data
 from agent_router.route_report import AttemptSample, JobSample
 from agent_router.spend import SpendBucket, SpendEntry, SpendTotal
 from agent_router.store import STORAGE_GROUP, SqliteStore, Store, from_us, plugin_call, to_us
@@ -90,6 +92,10 @@ class JobStore(Protocol):
 
     def update(self, job: Job) -> None: ...
 
+    def finished_write_jobs(self) -> builtins.list[Job]:
+        """Finished write jobs with a route and at least one recorded changed file."""
+        ...
+
     def list(self, status: Status | None = None, limit: int = 50) -> builtins.list[Job]:
         """Jobs, newest first."""
         ...
@@ -116,6 +122,7 @@ class JobStore(Protocol):
         dry_run: bool = False,
         *,
         counter_samples_before: datetime | None = None,
+        worktrees_dir: Path | None = None,
     ) -> (
         tuple[builtins.list[str], builtins.list[Path]]
         | tuple[builtins.list[str], builtins.list[Path], int, int]
@@ -199,6 +206,30 @@ class JobStore(Protocol):
     def route_errors_in_row(self, route: str) -> tuple[int, datetime | None]:
         """Error attempts finished after the route's last successful attempt, and the last one's
         finish time; None when the count is 0. Content-rejected attempts are not counted."""
+        ...
+
+    def mark_model_unavailable(
+        self,
+        route: str,
+        model: str,
+        marked_at: datetime,
+        until: datetime,
+        *,
+        configured_model: str | None = None,
+    ) -> None:
+        """Exclude this exact route and model unless a later success is already recorded.
+
+        A success without an observed model uses `configured_model`; a direct caller that omits it
+        uses the mark's model. An older mark never replaces a newer one.
+        """
+        ...
+
+    def clear_model_unavailable(self, route: str, model: str, succeeded_at: datetime) -> None:
+        """Clear a mark that began before the successful attempt finished."""
+        ...
+
+    def active_model_unavailable(self, now: datetime) -> dict[tuple[str, str], datetime]:
+        """Unexpired availability marks keyed by route and exact model."""
         ...
 
 
@@ -356,6 +387,18 @@ _SCHEMA_V16 = (
     "ALTER TABLE attempts ADD COLUMN model_evidence TEXT NOT NULL DEFAULT 'unknown'",
 )
 
+_SCHEMA_V17 = (
+    """
+    CREATE TABLE model_unavailable_marks (
+        route TEXT NOT NULL,
+        model TEXT NOT NULL,
+        marked_at INTEGER NOT NULL,
+        until INTEGER NOT NULL,
+        PRIMARY KEY (route, model)
+    )
+    """,
+)
+
 
 def _newer(alias: str, condition: str = "") -> str:
     """SQL: an observation of the candidate's window recorded after the candidate."""
@@ -420,15 +463,20 @@ def migrate_jobs_schema(store: Store) -> None:
     store.migrate(14, ["ALTER TABLE attempts ADD COLUMN containment TEXT"])
     store.migrate(15, ["ALTER TABLE attempts ADD COLUMN patch_unavailable TEXT"])
     store.migrate(16, _SCHEMA_V16)
+    store.migrate(17, ["ALTER TABLE attempts ADD COLUMN session_id TEXT"])
+    store.migrate(18, _SCHEMA_V17)
     # a new migration also raises store.LATEST_SCHEMA
 
 
-_ATTEMPT_COLUMNS = (
+_ATTEMPT_COLUMNS_BASE = (
     "job_id, n, route, pool, started_at, finished_at, outcome, duration_s, tokens_in,"
     " tokens_out, cost_usd, head_before, tree_before, log_tail, pid, exe_name, proc_started,"
     " result, spend_source, decision, cost_estimated, patch_unavailable"
 )
-_STORED_ATTEMPT_COLUMNS = _ATTEMPT_COLUMNS + ", containment, observed_model, model_evidence"
+_ATTEMPT_COLUMNS = _ATTEMPT_COLUMNS_BASE
+_STORED_ATTEMPT_COLUMNS = (
+    _ATTEMPT_COLUMNS + ", containment, observed_model, model_evidence, session_id"
+)
 
 _SPEND_COLUMNS = (
     "pool, at, source, route, tokens_in, tokens_out, cost_usd, estimated, prices_version,"
@@ -459,7 +507,10 @@ def _result_data(result: AttemptResult | None) -> str | None:
             "survived": result.survived,
             "model_unavailable": result.model_unavailable,
             "content_rejected": result.content_rejected,
+            "refusal": result.refusal,
             "timeout_kind": result.timeout_kind,
+            "resumed": result.resumed,
+            "resume_failed": result.resume_failed,
             "work_state": result.work_state,
             "work_state_inputs": list(result.work_state_inputs),
             "work_state_provenance": result.work_state_provenance,
@@ -493,6 +544,9 @@ def _attempt_result(raw: str | None) -> AttemptResult | None:
         rejected = data.get("content_rejected", False)
         if not isinstance(unavailable, bool) or not isinstance(rejected, bool):
             return None
+        refusal = data.get("refusal")
+        if refusal not in (None, "content_refused", "model_unavailable"):
+            return None
         timeout_kind = data.get("timeout_kind")
         if timeout_kind not in (None, "hard", "idle"):
             return None
@@ -525,7 +579,10 @@ def _attempt_result(raw: str | None) -> AttemptResult | None:
             survived=data["survived"],
             model_unavailable=unavailable,
             content_rejected=rejected,
+            refusal=refusal,
             timeout_kind=timeout_kind if outcome == "timeout" else None,
+            resumed=data.get("resumed", False) is True,
+            resume_failed=data.get("resume_failed", False) is True,
             work_state=work_state,
             work_state_inputs=tuple(inputs),
             work_state_provenance=provenance,
@@ -565,9 +622,12 @@ def _job_data(job: Job) -> str:
             "excluded_pools": sorted(request.excluded_pools),
             "preferred_routes": list(request.preferred_routes),
             "review_of": request.review_of,
+            "structured_findings": request.structured_findings,
+            "resume_of": request.resume_of,
             "request_id": request.request_id,
             "result_path": request.result_path,
             "overwrite": request.overwrite,
+            "isolation": request.isolation,
             "task_profile": None
             if request.task_profile is None
             else {
@@ -582,6 +642,11 @@ def _job_data(job: Job) -> str:
         "tier_source": job.tier_source,
         "repo_root": None if job.repo_root is None else str(job.repo_root),
         "worktree_project": job.worktree_project,
+        "resume_session_id": job.resume_session_id,
+        "worktree_path": None if job.worktree_path is None else str(job.worktree_path),
+        "worktree_cwd": None if job.worktree_cwd is None else str(job.worktree_cwd),
+        "worktree_branch": job.worktree_branch,
+        "base_commit": job.base_commit,
         "route": job.route,
         "reason": job.reason,
         "approval_route": job.approval_route,
@@ -597,6 +662,7 @@ def _job_data(job: Job) -> str:
         "work_state_provenance": job.work_state_provenance,
         "result_size": job.result_size,
         "result_head": job.result_head,
+        "review_findings": review_findings_to_data(job.review_findings),
         "changed_files": None if job.changed_files is None else list(job.changed_files),
         "violations": list(job.violations),
         "error_code": job.error_code,
@@ -608,6 +674,8 @@ def _job_data(job: Job) -> str:
         "prompt_sha256": job.prompt_sha256,
         "prompt_chars": job.prompt_chars,
         "tier_pending": job.tier_pending,
+        "inferred_model_group": job.inferred_model_group,
+        "inferred_pool": job.inferred_pool,
     }
     if request.mode == "write":
         data["no_changes"] = job.no_changes
@@ -633,9 +701,12 @@ def _job(row: Sequence[Any]) -> Job:
             excluded_pools=frozenset(request.get("excluded_pools", [])),
             preferred_routes=tuple(request.get("preferred_routes", [])),
             review_of=request.get("review_of"),
+            structured_findings=bool(request.get("structured_findings", False)),
+            resume_of=request.get("resume_of"),
             request_id=request.get("request_id"),
             result_path=request.get("result_path"),
             overwrite=request.get("overwrite", False),
+            isolation=request.get("isolation"),
             task_profile=None
             if request.get("task_profile") is None
             else TaskProfile(**request["task_profile"]),
@@ -645,6 +716,11 @@ def _job(row: Sequence[Any]) -> Job:
         tier_source=data["tier_source"],
         repo_root=None if data["repo_root"] is None else Path(data["repo_root"]),
         worktree_project=data.get("worktree_project"),
+        resume_session_id=data.get("resume_session_id"),
+        worktree_path=None if data.get("worktree_path") is None else Path(data["worktree_path"]),
+        worktree_cwd=None if data.get("worktree_cwd") is None else Path(data["worktree_cwd"]),
+        worktree_branch=data.get("worktree_branch"),
+        base_commit=data.get("base_commit"),
         route=data["route"],
         reason=data["reason"],
         approval_route=data["approval_route"],
@@ -660,6 +736,7 @@ def _job(row: Sequence[Any]) -> Job:
         work_state_provenance=data.get("work_state_provenance"),
         result_size=data.get("result_size"),
         result_head=data.get("result_head"),
+        review_findings=review_findings_from_data(data.get("review_findings")),
         changed_files=None if changed is None else tuple(changed),
         no_changes=data.get("no_changes"),
         violations=tuple(data["violations"]),
@@ -674,6 +751,8 @@ def _job(row: Sequence[Any]) -> Job:
         prompt_sha256=data.get("prompt_sha256"),
         prompt_chars=data.get("prompt_chars"),
         tier_pending=bool(data.get("tier_pending", False)),
+        inferred_model_group=data.get("inferred_model_group"),
+        inferred_pool=data.get("inferred_pool"),
     )
 
 
@@ -707,6 +786,7 @@ def _attempt_values(a: Attempt) -> tuple[Any, ...]:
         a.containment,
         a.observed_model,
         a.model_evidence,
+        a.session_id,
     )
 
 
@@ -743,6 +823,7 @@ def _attempt(row: Sequence[Any]) -> Attempt:
         containment=row[22] if len(row) > 22 else None,
         observed_model=row[23] if len(row) > 23 else None,
         model_evidence=row[24] if len(row) > 24 else "unknown",
+        session_id=row[25] if len(row) > 25 else None,
     )
 
 
@@ -1014,6 +1095,16 @@ class SqliteJobStore:
             if done.rowcount != 1:
                 raise KeyError(job.id)
 
+    def finished_write_jobs(self) -> builtins.list[Job]:
+        rows = self._store.connection().execute(
+            f"SELECT {self._JOB_COLUMNS} FROM jobs WHERE finished_at IS NOT NULL"
+            " AND json_extract(data, '$.request.mode') = 'write'"
+            " AND json_extract(data, '$.route') IS NOT NULL"
+            " AND json_array_length(json_extract(data, '$.changed_files')) > 0"
+            " ORDER BY created_at DESC, seq DESC"
+        )
+        return [_job(row) for row in rows.fetchall()]
+
     def list(self, status: Status | None = None, limit: int = 50) -> builtins.list[Job]:
         conn = self._store.connection()
         if status is None:
@@ -1097,6 +1188,7 @@ class SqliteJobStore:
         dry_run: bool = False,
         *,
         counter_samples_before: datetime | None = None,
+        worktrees_dir: Path | None = None,
     ) -> (
         tuple[builtins.list[str], builtins.list[Path]]
         | tuple[builtins.list[str], builtins.list[Path], int, int]
@@ -1106,29 +1198,54 @@ class SqliteJobStore:
             "COALESCE(finished_at, created_at) < ? AND status IN"
             " ('completed', 'partial', 'failed', 'declined', 'cancelled')"
         )
-        query = f"SELECT id FROM jobs WHERE {condition} ORDER BY created_at, seq"
-        if dry_run:
-            rows = self._store.connection().execute(query, (moment,)).fetchall()
-            job_ids = [row[0] for row in rows]
-        else:
-            with self._store.transaction() as conn:
-                rows = conn.execute(query, (moment,)).fetchall()
-                job_ids = [row[0] for row in rows]
-                for table in (
-                    "attempts",
-                    "ratings",
-                    "classifier_votes",
-                    "task_profiles",
-                    "optimizer_decisions",
-                ):
-                    conn.execute(
-                        f"DELETE FROM {table} WHERE job_id IN"
-                        " (SELECT id FROM jobs WHERE"
-                        f" {condition})",
-                        (moment,),
+        query = f"SELECT id, data FROM jobs WHERE {condition} ORDER BY created_at, seq"
+        rows = self._store.connection().execute(query, (moment,)).fetchall()
+        job_ids = [row[0] for row in rows]
+        isolated = []
+        for job_id, raw in rows:
+            try:
+                data = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+            if data.get("worktree_path") is not None:
+                isolated.append(
+                    (
+                        job_id,
+                        Path(data["worktree_path"]),
+                        Path(data["repo_root"]),
+                        data.get("worktree_branch"),
                     )
-                conn.execute(f"DELETE FROM jobs WHERE {condition}", (moment,))
+                )
         failed_dirs = []
+        if not dry_run:
+            blocked = set()
+            if worktrees_dir is not None:
+                for job_id, path, root, branch in isolated:
+                    try:
+                        git_worktree.remove_isolated(path, root, branch)
+                    except (OSError, git_worktree.WorktreeError):
+                        blocked.add(job_id)
+                        failed_dirs.append(path)
+            job_ids = [job_id for job_id in job_ids if job_id not in blocked]
+            if job_ids:
+                with self._store.transaction() as conn:
+                    for job_id in job_ids:
+                        for table in (
+                            "attempts",
+                            "ratings",
+                            "classifier_votes",
+                            "task_profiles",
+                            "optimizer_decisions",
+                        ):
+                            conn.execute(
+                                f"DELETE FROM {table} WHERE job_id IN"
+                                f" (SELECT id FROM jobs WHERE {condition} AND id = ?)",
+                                (moment, job_id),
+                            )
+                        conn.execute(
+                            f"DELETE FROM jobs WHERE {condition} AND id = ?",
+                            (moment, job_id),
+                        )
         if not dry_run:
             for job_id in job_ids:
                 directory = Path(jobs_dir) / job_id
@@ -1137,6 +1254,27 @@ class SqliteJobStore:
                         shutil.rmtree(directory, onexc=_remove_readonly)
                 except OSError:
                     failed_dirs.append(directory)
+            if worktrees_dir is not None:
+                with contextlib.suppress(FileNotFoundError):
+                    for staged in sorted(Path(worktrees_dir).iterdir()):
+                        if (
+                            staged.is_symlink()
+                            or not staged.is_dir()
+                            or not staged.name.startswith(".removing-j_")
+                        ):
+                            continue
+                        job_id = staged.name.removeprefix(".removing-")
+                        row = (
+                            self._store.connection()
+                            .execute("SELECT 1 FROM jobs WHERE id = ?", (job_id,))
+                            .fetchone()
+                        )
+                        if row is not None:
+                            continue
+                        try:
+                            git_worktree.remove_staged(staged)
+                        except (OSError, git_worktree.WorktreeError):
+                            failed_dirs.append(staged)
 
         purged_ids = set(job_ids)
         cutoff = moment / 1_000_000
@@ -1255,7 +1393,7 @@ class SqliteJobStore:
     # --- attempts --------------------------------------------------------------
 
     def add_attempt(self, a: Attempt) -> None:
-        marks = ", ".join("?" * 25)
+        marks = ", ".join("?" * 26)
         with self._store.transaction() as conn:
             conn.execute(
                 f"INSERT INTO attempts ({_STORED_ATTEMPT_COLUMNS}) VALUES ({marks})",
@@ -1264,7 +1402,7 @@ class SqliteJobStore:
 
     def start_attempt(self, job: Job, a: Attempt) -> None:
         """The attempt row and the job row are one transaction."""
-        marks = ", ".join("?" * 25)
+        marks = ", ".join("?" * 26)
         with self._store.transaction() as conn:
             done = conn.execute(
                 "UPDATE jobs SET status = ?, finished_at = ?, data = ? WHERE id = ?",
@@ -1296,7 +1434,7 @@ class SqliteJobStore:
                 " head_before = ?, tree_before = ?, log_tail = ?, pid = ?, exe_name = ?,"
                 " proc_started = ?, result = ?, spend_source = ?, decision = ?,"
                 " cost_estimated = ?, patch_unavailable = ?, containment = ?,"
-                " observed_model = ?, model_evidence = ?"
+                " observed_model = ?, model_evidence = ?, session_id = ?"
                 " WHERE job_id = ? AND n = ?",
                 (*values[2:], a.job_id, a.n),
             )
@@ -1409,7 +1547,8 @@ class SqliteJobStore:
             " (SELECT r.value FROM ratings r WHERE r.job_id = j.id"
             "  ORDER BY r.id DESC LIMIT 1),"
             " CASE WHEN json_extract(j.data, '$.error_code') IN"
-            "   ('executor_error', 'timeout', 'limit', 'no_route', 'gateway_restarted')"
+            "   ('executor_error', 'timeout', 'limit', 'no_route', 'gateway_restarted',"
+            " 'resume_unavailable')"
             "  OR EXISTS (SELECT 1 FROM attempts a WHERE a.job_id = j.id"
             "   AND a.outcome IN ('error', 'timeout', 'limit', 'gateway_restarted'))"
             "  THEN 1 ELSE 0 END"
@@ -1634,6 +1773,60 @@ class SqliteJobStore:
             ).fetchone()
         count = int(row[0])
         return count, None if count == 0 else from_us(row[1])
+
+    # --- model availability marks -------------------------------------------------
+
+    def mark_model_unavailable(
+        self,
+        route: str,
+        model: str,
+        marked_at: datetime,
+        until: datetime,
+        *,
+        configured_model: str | None = None,
+    ) -> None:
+        with self._store.transaction() as conn:
+            conn.execute(
+                "INSERT INTO model_unavailable_marks (route, model, marked_at, until)"
+                " SELECT ?, ?, ?, ?"
+                " WHERE NOT EXISTS ("
+                " SELECT 1 FROM attempts"
+                " WHERE route = ? AND COALESCE(observed_model, ?) = ?"
+                " AND outcome = 'ok' AND finished_at > ?"
+                " )"
+                " ON CONFLICT (route, model) DO UPDATE SET"
+                " marked_at = excluded.marked_at, until = excluded.until"
+                " WHERE excluded.marked_at >= model_unavailable_marks.marked_at",
+                (
+                    route,
+                    model,
+                    to_us(marked_at),
+                    to_us(until),
+                    route,
+                    model if configured_model is None else configured_model,
+                    model,
+                    to_us(marked_at),
+                ),
+            )
+
+    def clear_model_unavailable(self, route: str, model: str, succeeded_at: datetime) -> None:
+        with self._store.transaction() as conn:
+            conn.execute(
+                "DELETE FROM model_unavailable_marks"
+                " WHERE route = ? AND model = ? AND marked_at < ?",
+                (route, model, to_us(succeeded_at)),
+            )
+
+    def active_model_unavailable(self, now: datetime) -> dict[tuple[str, str], datetime]:
+        moment = to_us(now)
+        with self._store.transaction() as conn:
+            conn.execute("DELETE FROM model_unavailable_marks WHERE until <= ?", (moment,))
+            rows = conn.execute(
+                "SELECT route, model, until FROM model_unavailable_marks WHERE until > ?"
+                " ORDER BY route, model",
+                (moment,),
+            ).fetchall()
+        return {(route, model): from_us(until) for route, model, until in rows}
 
     # --- pool blocks ------------------------------------------------------------
 

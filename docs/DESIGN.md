@@ -22,8 +22,10 @@ delegated to a harness.
 
 ## Concepts
 
-- **Pool** — one subscription's quota: a set of windows, a unit (`percent` or `usd`), optional
-  model weights, a reserve, and levers (`priority`, `weight`). Several routes may spend one pool.
+- **Pool** — one subscription's quota (`kind = "subscription"`, the default): a set of windows,
+  a unit (`percent` or `usd`), optional model weights, a reserve, and levers (`priority`,
+  `weight`). A `kind = "local"` pool may omit `unit` and windows and represents local capacity.
+  Several routes may spend one pool.
 - **Window** — a quota window inside a pool: `duration` (for example `5h`, `7d`, `1mo`), a kind
   (`fixed` — resets at the moment the provider reports, or `rolling`), a role (`pace` — drives
   scheduling; `guard` — only blocks; rolling windows cannot be `pace`), `block_at`, the used
@@ -31,7 +33,8 @@ delegated to a harness.
   or `2d` — after which a fixed observation is treated as "no data" (default: half the window
   duration, capped at 72 h).
 - **Route** — a `pool` + `backend` + `model` triple with `tiers`, `quality` (1–5), `modes`,
-  `confirm`, `enabled`, and optional per-route levers. The route `kind` is `harness`.
+  `confirm`, `enabled`, optional per-route levers, and an optional positive `max_parallel`.
+  The route `kind` is `harness`.
 - **Tier** — job difficulty: `cheap`, `standard`, or `strong` (in that order).
 - **Job** — a unit of work: prompt, working directory, mode, caller, optional pool exclusions,
   and resulting lifecycle.
@@ -57,8 +60,9 @@ Flow per dispatcher tick:
 1. Classifier votes and finished attempts are collected; expired pool blocks are lifted.
 2. Queued jobs are considered in creation order while slots are free
    (`tasks.max_parallel`, default 3). A job waiting on the classifier is skipped until
-   `classifier.wait_s` elapses, then its tier is resolved (see Classifier). A write job waits
-   if another job holds the single-writer lock on its repository.
+   `classifier.wait_s` elapses, then its tier is resolved (see Classifier). A non-isolated
+   write job waits if another job holds the single-writer lock on its repository; an isolated
+   write instead takes the lock on its own worktree.
 3. The request is re-validated; rejections (for example `cwd_not_allowed`, `queue_full`)
    finish the job as `failed`. The job directory and its repository root are resolved once at
    intake and reused for the writer lock, the before snapshot, the harness launch and the after
@@ -76,8 +80,9 @@ Flow per dispatcher tick:
    exclusion carries the reason code `at_capacity`. The API
    adds `concurrency.routes` and `concurrency.pools` when a cap is configured. Each capped
    entry is keyed by ID and reports `running` and `max_parallel`.
-   With no matching route, a job becomes `declined` if a confirmation was refused earlier,
-   otherwise `failed` with code `no_route` and per-route exclusion reasons.
+   The policy checks capacity after the repository writer lock, and a waiting job holds no
+   writer lock. With no matching route, a job becomes `declined` if a confirmation was refused
+   earlier, otherwise `failed` with code `no_route` and per-route exclusion reasons.
 5. A `confirm` route moves the job to `awaiting_approval` with a deadline
    (`tasks.approval_timeout_s`, default 600 s). Approval pins the route and requeues; denial
    excludes that route, sets `had_refusal`, and requeues; expiry declines the job with
@@ -87,6 +92,38 @@ Flow per dispatcher tick:
    For write jobs on routes with `sandbox_write_roots` enabled, the dispatcher passes the
    job's git directory (if present) and the system temp directory to the adapter, and Codex
    adds each directory to the sandbox with `--add-dir`.
+
+### Isolated write worktrees
+
+A write request may set `isolation = "worktree"` (CLI `--worktree`, MCP `submit_job`
+parameter `isolation`). Other values fail with `bad_isolation`; read mode fails with
+`isolation_requires_write`. Intake resolves the repository, caller `cwd` and worktree parent
+before creating anything. The parent is `tasks.worktree_dir` or `<gateway home>/worktrees`;
+it must resolve outside the caller repository, and the target directory and
+`agent-router/<job-id>` branch must not exist. A Windows worktree `cwd` over 259 characters
+is refused. These validation failures and checkout errors reject the submit with
+`worktree_unavailable` and no job row.
+
+The gateway creates the branch at the caller's current `HEAD`, checks it out in a new linked
+worktree with a checkout-specific 300-second deadline, and stores resolved worktree paths.
+Checkout happens outside the dispatcher lock. The attempt uses the caller's repository-relative
+`cwd` in that worktree; the single-writer key is the worktree rather than the caller repository,
+so independent isolated writes can run concurrently. Before/after snapshots, changed files and
+violations use the isolated tree. The caller's `HEAD`, index and files are not used by the
+attempt. The branch, worktree path and base commit are persisted in the job record, returned by
+the API and shown on the job page. Uncommitted harness output remains in the worktree.
+
+A fresh checkout contains only `HEAD`: no caller changes, ignored files, virtual environment or
+initialized submodule contents are copied. For a project managed with uv, the first `uv run`
+creates and populates a fresh `.venv` in the worktree. `agent-router worktree remove JOB_ID`
+removes a finished job's worktree and uncommitted output while keeping its branch;
+`--delete-branch` also removes the branch. Removal unregisters only that worktree, never a
+repository-wide prune.
+When retention is enabled, purge removes worktrees of eligible terminal jobs and keeps their
+branches. It attempts worktree removal before deleting the job row; failure preserves that row
+as durable retry metadata, and a later purge or explicit remove retries it. Orphaned staged
+directories from interrupted older removals are still swept without deleting a staged directory
+whose job row remains.
 
 A read job with `result_path` uses the ordinary read scheduler and harness mode. On success
 the dispatcher rechecks the destination against the job directory and configured roots,
@@ -106,12 +143,18 @@ executable is missing. A write attempt that changed files and then failed ends a
 automatic retry); a clean failure that is not moved to another route (a timeout, a pinned
 route, no route left) ends as `failed`.
 
-A provider content rejection (the adapter reports `content_rejected`, e.g. OpenCode's
-`provider.invalid-request` with a moderation marker) on a clean attempt — nothing changed, no
-surviving process — does not count as an executor error for routing: a pinned job fails with
-code `content_rejected`; an unpinned job excludes the route and every enabled route with the
-same `model_key` for this job only and is requeued, and when no route is left it fails with
-code `content_rejected` (not `no_route`).
+The run outcome and attempt result carry an optional typed `refusal`: `content_refused`,
+`model_unavailable`, or none. An adapter sets it only from a provider's typed code, never from
+free text. OpenCode recognizes `provider.no-route` and `provider.invalid-request` with the typed
+`[security_audit_fail]` moderation code. Codex recognizes `cyber_policy` as a content refusal and
+`model_not_found` or `model_not_supported` as model unavailability, in the provider error's `code`
+or `type`. An adapter without such a code leaves the class unset.
+
+A content refusal on a clean attempt — nothing changed, no surviving process — does not count as
+an executor error for routing: a pinned job fails with the existing error code `content_rejected`;
+an unpinned job excludes the route and every enabled route with the same `model_key` for this job
+only and is requeued on another model group. When no route is left it fails with
+`content_rejected` (not `no_route`). It creates no availability mark.
 
 Route health: a route with `ROUTE_ERROR_STREAK` (2) error attempts in a row — errors finished
 after the route's last `ok` attempt, a later `ok` resets the streak, a content-rejected attempt
@@ -121,19 +164,36 @@ neither extends nor resets the streak — is marked unavailable for
 is available again. A route the caller pinned still runs, and a job already approved for a route
 keeps it.
 
-Model availability: when an adapter reports that the route's model is unavailable (OpenCode
-prints `provider.no-route: Model unavailable: <provider>/<model>`; the outcome carries
-`model_unavailable`), a single such failure takes the route out of rotation for
-`tasks.model_unavailable_cooldown_s` (default 1800 s). ZCode does not report it at all — when
-it does not know the route's model it runs its default model and exits 0 — so an adapter may
-declare `check_model(parsed, model, stdout)`: the dispatcher calls it after a run that parsed
-as ok, and the zcode adapter turns a run on another model, or on a model the output does not
-name, into the same `model_unavailable` error. The exclusion is per route, held in
-memory by the dispatcher (a restart clears it); the pool and its other routes are not affected,
-and the failure is otherwise an ordinary `error` outcome — a gateway-chosen job is retried on
-the next route, a pinned one fails. A report printed before the harness hangs is honored when
-the attempt times out, while the attempt remains a `timeout`. The policy and `advice` show
-`harness unavailable: model unavailable, retry after <local time>` until the cooldown ends.
+Model availability: a typed `model_unavailable` refusal on an `error` or `timeout` attempt stores
+a mark for the route and the attempt's exact observed model. If the attempt has no model
+observation, the route's configured model is the fallback. The mark expires after
+`tasks.model_unavailable_cooldown_s` (default 1800 s) and is persisted in the job store, so a
+dispatcher restart does not clear it or restart its TTL. Until it expires, automatic routing and
+`advice` exclude that route and model with code `model_unavailable_cooldown` and reason
+`harness unavailable: model unavailable, retry after <local time>`. Other routes, including
+routes of the same model, are unaffected; changing the route's exact model also leaves the old
+mark inapplicable. A caller-pinned or human-approved route keeps its existing behavior and may
+still run. The TTL starts at the unavailable attempt's recorded finish time. A success on the
+same route and exact model clears its mark only when the success finished after the mark began;
+an older success collected later leaves a newer mark intact. After expiry the next job may try
+it again. The refusal otherwise remains an ordinary `error` outcome, or a
+`timeout` when the harness reported the typed code before hanging.
+
+ZCode has no typed model-unavailable refusal: when it does not know the route's model it runs its
+default model and exits 0. Its `check_model(parsed, model, stdout)` hook turns a reported run on
+another model, or on a model the output does not name, into an ordinary error without an
+availability mark. Outcome classification gives a typed refusal priority over all limit and
+provider-error heuristics. Typed subscription exhaustion — OpenCode's quota error, Z.AI's plan
+credit codes, or Claude's rejected rate-limit window — is a `limit` even when a 429 or 5xx status
+accompanies it. Without a typed exhaustion signal, a structured server error reported by an
+adapter (Claude's 5xx `api_error_status`, `api_error` or `overloaded_error`, and Codex's
+`server_error`), an HTTP 5xx status, or a service message naming an internal server error, bad
+gateway, unavailable service, or gateway timeout is an ordinary `error`, even when it also contains
+subscription wording. Otherwise explicit subscription wording
+(`usage limit`, `quota`, `limit reached`, or `hit your limit`), or provider throttling with a
+reported reset time, is a `limit` and blocks the pool. A provider rate limit without one of those
+signals — HTTP 429, a typed `rate_limit` error, or `rate limit` / `too many requests` — is an
+ordinary `error`. Provider server errors and rate limits create no availability mark or pool block.
 
 Model observation: every built-in adapter implements `observe_model(stdout, model)`, and the
 attempt stores the result as `observed_model` and `model_evidence`. The evidence levels are:
@@ -155,9 +215,21 @@ share a `model_key`; aliases and model groups are not compared. The flag is pers
 review and returned in its job result. It is informational: it does not change the review status,
 route exclusions or retry queue, and it does not submit another job.
 
-Limit detection is adapter-side (error patterns and reset times parsed from CLI output). The
-dispatcher blocks the pool until the reported reset time, or by exponential backoff
-(`tasks.limit_backoff_s` doubling per consecutive limit hit, capped at
+Local routes use these same availability rules: a missing harness executable, the two-error
+cooldown, and the model-unavailable cooldown exclude the route with the same advice reasons. Any
+local attempt timeout, including an idle stop or a hang with no model-unavailable report, also
+takes that route out of rotation for `tasks.model_unavailable_cooldown_s`. The attempt keeps its
+`timeout` outcome and the job keeps the usual failed/partial result, without another attempt in
+that job. Later automatic selection falls back to another eligible route, including a subscription
+route, and `advice` shows `harness unavailable: local route timed out, retry after <local time>`
+unless a model-unavailable report applies. The route is available again after the cooldown; these
+exclusions are per route, held in memory, and do not stop a caller-pinned route. There is no active
+HTTP health check or separate local availability probe.
+
+Limit detection is adapter-side (typed error fields, error patterns and reset times parsed from
+CLI output). Only an exhausted subscription limit produces the `limit` outcome; provider throttling
+stays an `error`. The dispatcher blocks the pool until the reported reset time, or by exponential
+backoff (`tasks.limit_backoff_s` doubling per consecutive limit hit, capped at
 `tasks.limit_backoff_max_s`). Blocks expire on tick or via manual `unblock` (admin).
 
 Recovery after restart: queued jobs are simply picked up again. Stored `running` jobs whose last
@@ -170,6 +242,30 @@ checks the group even after the leader exits. A group that still exists without 
 is flagged because its numeric ID could have been reused. Descendants that leave the group are
 outside this check. Recovery records `orphan_process` and `changes_unknown` when it cannot
 confirm cleanup, including launches without recorded containment or without a Windows Job Object.
+
+Graceful restart is a separate path from shutdown and recovery. `POST /api/v1/restart` requires the
+admin token and a true `drain` field. Starting a drain is serialized with dispatcher scheduling:
+once it takes effect, ticks collect finished attempts but do not start new ones. Submission and
+classification continue, queued jobs stay queued, and running attempts receive no cancel signal.
+A condition wakes the restart request after the last active attempt is collected. The optional
+`timeout_s` bounds this wait; on expiry the request clears the drain flag, returns the remaining
+running job ids, and ordinary scheduling resumes without a replacement process.
+
+While draining, the snapshot and advice add `status: draining` and `running_jobs`; `/healthz` uses
+the same status and adds those ids, and the dashboard shows a banner with links to the jobs. The
+ordinary status is `ok`. After an empty drain, the restart response carries `status: drained`, the
+old PID, effective gateway home and replacement argument list. Its background task raises the same
+interrupt as Ctrl+C only after the response is sent, so Uvicorn shuts down without cancelling an
+attempt (none remains). The external `agent-router restart --drain` command waits for that PID to
+exit; process death releases `serve.lock`, and only then does it start the replacement.
+
+The gateway never re-executes itself. The replacement command is the configured
+`server.restart_command` argument list, or the running installation's entry point, followed by
+`serve` and the original command-line `--port` override if there was one. The starter passes the
+effective home in `AGENT_ROUTER_HOME`, detaches into a new session on POSIX, and uses a detached,
+new process group without a console window on Windows. The new dispatcher performs ordinary
+recovery and picks up queued jobs. A launch failure is reported by the external command because
+the old process has already exited.
 
 Violations recorded on the job: `head_moved` (git HEAD changed during the attempt),
 `read_mode_files_changed`, `changes_unknown` (post-attempt tree measurement failed or restart
@@ -229,12 +325,28 @@ to the job's route reason. `review_of` with a kind other than `review` or with a
 is rejected at intake (`bad_review_of`) and by advice (`bad_request`); a reviewed job that has
 not run yet has no route, so nothing is excluded.
 
+An explicit `kind=review` without `review_of` can infer the author at intake. The gateway reads
+tracked paths from `git diff HEAD` in the accepted working tree and considers finished write jobs
+from the same canonical repository root whose stored changed files intersect those paths. Exactly
+one distinct configured model-group/pool pair among the candidates produces the same author
+exclusion. An empty or unavailable diff, no candidates and several distinct pairs produce no
+exclusion; in particular, reviewing only committed changes does not infer an author. The inferred
+pair is persisted with the review, so later tree changes and gateway restarts do not alter it.
+An explicit `review_of` takes precedence over inference, and a pinned route takes precedence over
+both. `GET /advice` accepts `kind=review` with `cwd` to show the same inferred decision before
+submission. The classifier still votes only on the tier; it never supplies the job kind.
+
 Survivors are ordered by a key built from: `prefer` rank (when several routes share a
 `model_key`, `[models."<key>"] prefer = [pools...]` orders their pools), `priority` (lower
 first), pacing score, `quality` (higher first), and route id. The score is
 `lag * 100 / max(1 - expected, 0.02) + weight` — the window's `urgency` in percentage points,
 plus a `weight` nudge. Levers resolve route → backend → pool default. Routes with no usage
-data get score 0 and sort after routes with data at equal priority.
+data get score 0 and sort after routes with data at equal priority. A windowless local pool has
+no pace accounting and its choice reason is `local, available`. Thus a subscription with known
+pace outranks it at equal priority, while a lower numeric local `priority` makes the local route
+win. Priority remains dominant in the other direction too: a behind-pace subscription whose
+priority is lower than the local pool's wins. A typical cheap local route therefore serves only
+`cheap` and has a lower numeric priority than its subscription fallbacks.
 
 This intentionally concentrates eligible jobs on an under-used pool until it catches up, even
 when a comfortable pool has a higher-quality route. Tier and mode are hard eligibility checks;
@@ -271,8 +383,9 @@ the window to the current one (for example Dec 6 to Jan 6), and without such a r
 history its length, and so its pace, is unknown. The configured window `duration` never sets
 the pace. The same
 function backs the `advice` API and CLI, so the shown recommendation is exactly what a job with
-the same tier, mode and caller would get. `GET /advice` takes `review_of` as a job id; its
-`preferred` field is always an empty list. Each chosen and excluded entry includes a stable
+the same tier, mode and caller would get. `GET /advice` takes `review_of` as a job id, or
+`kind=review` with `cwd` for author inference; its `preferred` field is always an empty list.
+Each chosen and excluded entry includes a stable
 `code` alongside its display `reason`. The snapshot uses the same codes for active pool
 closures and exhausted windows. See [MCP reason codes](MCP.md#advice-reason-codes).
 
@@ -424,6 +537,14 @@ mode = "manual" and calibrate` — and, when `format_changed` is set, `usage sou
 format may have changed; update agent-router or switch the pool to mode = "manual" and calibrate`.
 `doctor` prefixes both with `Warning: pool <id>: `; the dashboard pool card shows the same texts.
 Pools in manual mode do not show these drift warnings.
+
+Each pool also carries `renewal` and `plan_type` beside its windows. Without `[pools.renewal]`,
+`renewal` is null; otherwise it is `{renews_on, days_left, warning}`. The gateway computes the next
+date from the configured anchor and its monthly or yearly period in the gateway's local timezone.
+Cycles always count from the anchor, clamping to the end of a short month rather than drifting;
+the renewal day is day zero. `warning` is true when `days_left <= warn_before_days`. `plan_type`
+is the latest non-empty plan hint reported by a usage source, currently Codex `planType`, or null.
+Quota `resetAt` values remain window data and never become billing renewal dates.
 
 Cost is exact when the harness reports it (`cost_estimated = false`). Otherwise it is estimated
 from the pool's `price_file` — a TOML table `"<model>" = [in, out]` in USD per 1M tokens —
@@ -589,10 +710,11 @@ The CLI shows it with `agent-router logs` (`--follow` polls and prints only new
 lines, holding back a line until it is complete), the MCP server as `job_progress` and a summary inside a still-running `wait_job`, and the job page of the
 dashboard renders it inside the block its refresh fragment already replaces.
 
-A harness that stays silent while it works would otherwise be stopped as idle. An adapter may
-declare `quiet_while_working` (False when absent): the runner then samples two more signs of life
-every 30 s and treats a positive sample as activity. The CPU time of the attempt's process tree
-grew by at least 1% of one core over the time between samples (on Windows from the job object's accounting information,
+A harness that stays silent while it works would otherwise be stopped as idle. An adapter declares
+`supports_work_state` and may set `quiet_while_working`: when both are true, the runner samples two
+more signs of life every 30 s and treats a positive sample as activity. The CPU time of the
+attempt's process tree grew by at least 1% of one core over the time between samples (on Windows
+from the job object's accounting information,
 which includes the processes that already exited; on Linux from `/proc/<pid>/stat` of the process
 group), or a file under the working directory changed (the newest mtime of the tree, skipping
 `.git`, `.venv`, `node_modules`, `__pycache__` and the attempt's own log directory; the walk
@@ -611,9 +733,9 @@ Adapters (`adapters/`) build argv/stdin and parse output:
 
 - **kimi** — `kimi -p <text> -m <model> --output-format stream-json`; prompt in argv (or a prompt
   file); read mode is enforced by the preamble only; NDJSON events, last assistant message is
-  the answer; input and output tokens are summed from `usage.record` events in every agent's
-  `wire.jsonl` under the session directory in `~/.kimi-code`, including subagents; spend source
-  `journal`; `quiet_while_working`, so a silent answer is not idle.
+  the answer; input and output tokens are summed from `usage.record` events appended by the current
+  invocation to every agent's `wire.jsonl` under the session directory in `~/.kimi-code`, including
+  subagents; spend source `journal`; `quiet_while_working`, so a silent answer is not idle.
 - **claude** — `claude -p --output-format stream-json --verbose --model <m> --permission-mode
   <mode> --setting-sources project --strict-mcp-config`, prompt via stdin; read maps to
   `plan`, write to `bypassPermissions`. The isolation flags keep the user's settings, hooks,
@@ -649,6 +771,24 @@ Adapters (`adapters/`) build argv/stdin and parse output:
   `--version`, because `ZCode.exe --version` would open the desktop app, and `login_env` with
   `login_hint` let `doctor` and `init` name a missing sign-in.
 
+Each adapter declares `supports_resume`, `supports_model_report` and `supports_work_state`. The
+latter two gate `check_model` and `quiet_while_working` respectively. Codex uses
+`codex exec ... resume <session-id> -`, and Kimi Code passes `--session <session-id>`. Claude Code
+has a `--resume <session-id>` command path but declares no support until one-shot resume is verified
+live. Cline declares no support because its CLI rejects `--id` in `--json` mode. OpenCode declares
+no support because its `--session` option may create a missing session, which would hide a failed
+resume; ZCode has no confirmed one-shot resume option. Every parsed session id is stored on its
+attempt. A request with `resume_of` takes the final successful attempt's session and route,
+requires the same caller and working directory, and is pinned to that route. Follow-ups that share a route and native
+session id run one at a time in every mode because each invocation persists conversation state. The
+dispatcher marks the result `resumed` only when the harness reports the requested session id. A
+build refusal, harness error or missing session
+confirmation on a resumed attempt ends the job with `resume_unavailable`, without route fallback or
+a fresh session. A route without one-shot resume support produces the same terminal outcome before
+launch and without an attempt. Usage limits, timeouts and content refusals keep their normal
+outcomes, including `partial` for a writing attempt with changes. A route excluded before launch
+keeps its normal `no_route` or `declined` outcome.
+
 Every adapter prepends a preamble to the prompt: work only in the given directory, no
 `git commit` / `git push` / history rewriting, no long-running background processes, end with a
 concise report; read mode adds "do not create, modify, or delete any files". Each adapter module
@@ -661,14 +801,16 @@ One SQLite database (`agent-router.sqlite` in the gateway home; WAL, schema vers
 `user_version`, pluggable through the `agent_router.storage` entry point). Tables: `observations`,
 `counter_samples`, `jobs` (JSON blob per job, including the request with its prompt; `prompt_sha256`
 and `prompt_chars` let exports omit the text), `attempts` (one row per attempt with result, git
-snapshots, log tail, spend source, decision snapshot, observed model, model evidence and
-`patch_unavailable`), `pool_blocks`, `spend`, `ratings` (note kept as hash + length only),
-`classifier_votes`, `task_profiles` (shadow work, skills, scope, source, taxonomy and
-extractor versions, brief status/hash, extractor error and latency), and `settings` (atomic
-flags, panel epoch, export salt). Schema version 13 added `task_profiles` and
-`optimizer_decisions`; version 14 adds `attempts.containment`; version 15 adds
-`attempts.patch_unavailable` for revert capture failures; version 16 adds the attempt's
-observed model and model evidence. Purge removes both tables' rows with their jobs.
+snapshots, log tail, spend source, decision snapshot, observed model, model evidence,
+`patch_unavailable` and harness `session_id`), `pool_blocks`, `model_unavailable_marks` (route,
+exact model and expiry), `spend`, `ratings` (note kept as hash + length only), `classifier_votes`,
+`task_profiles` (shadow work, skills, scope, source, taxonomy and extractor versions, brief
+status/hash, extractor error and latency), and `settings` (atomic flags, panel epoch, export
+salt). Schema version 13 added `task_profiles` and `optimizer_decisions`; version 14 adds
+`attempts.containment`; version 15 adds `attempts.patch_unavailable` for revert capture failures;
+version 16 adds the attempt's observed model and model evidence; version 17 adds the attempt's
+harness `session_id`; version 18 adds persistent model availability marks. Purge removes both
+tables' rows with their jobs.
 The `jobs` table also carries the idempotency key of a submit in the columns `request_caller` and
 `request_id`, with a UNIQUE index on the pair: a second job with the same key cannot be inserted,
 and a NULL `request_id` never collides because SQLite treats NULLs as distinct. The key lives as
@@ -702,10 +844,17 @@ reserved for the model-request path. The built-ins report each of these keys as 
 not implemented, and a configuration that lists them under a built-in does not load.
 
 The published event types: `job.<status>` for each job status, `attempt.exited`, `job.rated`,
-`classifier.voted`, `pool.blocked`, `pool.unblocked`, `spend.recorded`, `observation.added`,
-`observation.updated`, `counter.sampled`, `usage.read`, `usage.read_failed` and
+`classifier.voted`, `pool.blocked`, `pool.unblocked`, `pool.renewal_warning`, `spend.recorded`,
+`observation.added`, `observation.updated`, `counter.sampled`, `usage.read`, `usage.read_failed` and
 `usage.fields_missing`, `health.changed`. Job events carry the job id in `job`; `job.rated` and
 `classifier.voted` carry it in both `job` and `job_id`, and the webhook sink reads either.
+
+`pool.renewal_warning` carries exactly `pool`, `renews_on` and `days_left`. A dedicated background
+thread checks configured renewals at startup and hourly, publishing when the warning threshold is
+reached. The announced renewal date is stored per pool in the settings table; a pass or restart
+that resolves to the same cycle is silent, while a later cycle may publish once. The webhook text
+form includes the date and days left after the pool and action. Renewal dates come from manual pool
+configuration: collectors neither read credentials nor call private billing APIs to obtain them.
 
 `health.changed` is published by a background thread that evaluates the health checks every
 `[health].interval_s` and reports each check whose status differs from the last one it published:
@@ -727,8 +876,9 @@ routes; only `127.0.0.1`/`localhost` Host headers are accepted):
   up to 50 jobs and accepts known states for delta responses), `GET /jobs/{id}/progress` (live
   attempt state), `POST /jobs/{id}/cancel`, `POST /jobs/{id}/rating`.
 - Admin: `POST /observations` (calibration), `POST /jobs/{id}/approve`, `POST /jobs/{id}/deny`,
-  `POST /pools/{id}/unblock`.
-- `GET /healthz` is unauthenticated. Its `status` only says that the process answers;
+  `POST /pools/{id}/unblock`, `POST /restart` (drain and process handoff).
+- `GET /healthz` is unauthenticated. Its `status` says that the process answers (`ok`, or
+  `draining` during a graceful restart); `running_jobs` is added while draining.
   `checks_failing` counts the health checks in `fail`, without describing them. It reads the
   background monitor's last result, so it costs no store query; without that result it computes
   the checks, and when they cannot be computed `checks_failing` is null while `status` stays `ok`.
@@ -779,7 +929,10 @@ Intake validation failures answer `422` with an `error.code` naming what was wro
 with a job credential rejects a nested submission with `nested_job`; it rejects `exclude_pools`
 or `prefer_routes` with `routing_override`, alongside `bad_route`,
 `bad_tier`, `bad_caller` and the other field codes, and a `review_of` without `kind=review` or
-naming an unknown job with `bad_review_of`. `GET /advice` rejects the same two parameters with
+naming an unknown job with `bad_review_of`. `structured_findings` without `kind=review` is
+rejected with `bad_structured_findings`. An unknown, unfinished or incompatible resume target is
+rejected with `bad_resume_of`. Worktree requests add `bad_isolation`,
+`isolation_requires_write` and `worktree_unavailable`. `GET /advice` rejects the same two parameters with
 `routing_override` and reports other invalid query values — an unknown tier, mode or reviewed
 job — as `bad_request`.
 
@@ -790,7 +943,8 @@ and `not_found` for a `404` from the other job and pool endpoints and for unknow
 value is rejected `422 bad_request_id`. The pair (caller or empty string, `request_id`) is the
 idempotency key of the submit, enforced by the UNIQUE index on the `jobs` table — the constraint
 is the source of truth, so two concurrent submits with one key still create one job. The identity
-of a submit is its prompt hash, normalized working directory, mode, tier, kind, route, `timeout_s`,
+of a submit is its prompt hash, normalized working directory, mode, isolation, tier, kind, route
+(a resume job stores its inherited route), `resume_of`, `timeout_s`, `structured_findings`,
 `task_profile`, `review_of`, the set of `excluded_pools` (unordered, so a permutation replays) and the tuple of
 `preferred_routes` (ordered, so a permutation is a different request). A repeated submit with a
 known key and the same identity returns the existing job with `200` (same `{"job_id", "status"}`
@@ -803,6 +957,14 @@ query parameter selects the same namespace as the submit and defaults to the emp
 Client and admin tokens use the same lookup rule. The caller name is a namespace within the
 shared gateway, and the token authorizes access to the gateway. A missing key returns
 `404 not_found`. The endpoint accepts `verbose=true` for the same detail as `GET /jobs/{job_id}`.
+
+For a review with `structured_findings=true`, the dispatcher adds the findings-block format to
+that review's prompt. A successful result ending in one schema-valid `agent-router-findings`
+JSON fence is parsed into typed `review_findings` in the job JSON blob, while the original text
+is retained. Findings carry reviewer-reported file and command evidence; commands are never run
+by the gateway, and file paths need not be in the reviewed diff. Findings without evidence are
+marked `unverified`, and only evidence-backed blockers contribute to the `blockers` count.
+Missing or invalid blocks produce no findings or counts and do not change the job status.
 
 Tokens are files `client.token` / `admin.token` in the gateway home, created by `init` (or the first
 `serve`) with owner-only permissions where the OS supports them. The dashboard (`web.py`, Jinja2, no
@@ -880,15 +1042,16 @@ gateway wait after admission.
 | `activity.py` | Signs of life of a silent harness: CPU time of the process tree and files changed in the working tree |
 | `api.py` | FastAPI app: routes, token checks, host guard, lifespan wiring |
 | `auth.py` | Token files, job credentials, dashboard session cookies, CSRF tokens |
+| `autostart.py` | Per-user Windows Task Scheduler registration, hidden launcher validation and detached gateway startup at sign-in |
 | `backup.py` | Consistent SQLite backups, target checks against the live database, retention of timestamped copies |
 | `classifier.py` | facade re-exporting the classifier modules; tier resolution and dashboard snapshot |
 | `classifier_backends.py` | systemone/ollama/openai backend clients, prompts and answer parsing |
 | `classifier_eval.py` | offline evaluation and live-model unloading |
 | `classifier_report.py` | classifier accuracy/latency report |
 | `classifier_votes.py` | vote queue and flag coordination |
-| `cli.py` | `agent-router` root app and the `advice`, `calibrate`, `purge`, `backup`, `export`, `usage`, `classifier`, `profile`, `report`, `doctor` and `mcp` commands |
+| `cli.py` | `agent-router` root app and the `advice`, `calibrate`, `purge`, `backup`, `export`, `usage`, `classifier`, `profile`, `report`, `doctor`, `worktree` and `mcp` commands |
 | `cli_common.py` | Helpers shared by the CLI command modules (config loading, gateway client, quoting) |
-| `cli_gateway.py` | CLI commands `init`, `serve`, `status` and `self-update` with their helpers |
+| `cli_gateway.py` | CLI commands `init`, `serve`, `restart`, `status`, `self-update` and `autostart` with their helpers |
 | `cli_jobs.py` | CLI job commands: `run`, `wait`, `logs`, `result`, `rate`, `cancel`, `revert`, `jobs`, `approve`, `deny`, `unblock` |
 | `client.py` | Minimal stdlib HTTP client used by the CLI |
 | `clock.py` | Clock protocol (system/fake), UTC helpers, local-time formatting |
@@ -918,6 +1081,9 @@ gateway wait after admission.
 | `progress.py` | Live state of a running attempt: bounded log-tail reads and the progress payload |
 | `projects.py` | Project name and worktree label for the Jobs list and project filter |
 | `registry.py` | Harness/counter specs, backend resolution, config validation |
+| `renewal.py` | Anchored monthly/yearly renewal dates and persistent once-per-cycle warnings |
+| `restart.py` | Old-PID wait and detached replacement process start for a drained gateway |
+| `review_findings.py` | Opt-in review-block schema, typed findings, evidence status and counts |
 | `route_report.py` | Route scorecard core: rows per route, tier and mode from jobs, attempts, ratings and config quality |
 | `runner.py` | Child-process execution, log capture, timeouts, process-tree kill |
 | `selfupdate.py` | Latest PyPI release check and `uv tool install` update for `self-update` and `server.auto_update` |
@@ -936,7 +1102,7 @@ gateway wait after admission.
 | `usage_reader.py` | Scheduled and on-demand reads of usage sources into observations, per-pool read health |
 | `web.py` | Dashboard pages and fragments |
 | `winjob.py` | Windows job objects: every process an attempt starts stops with the attempt |
-| `worktree.py` | Git snapshots, changed-file detection, path sanitizing |
+| `worktree.py` | Git snapshots, changed-file detection, path sanitizing, isolated worktree creation and removal |
 | `adapters/base.py` | Adapter protocol, preamble, outcome settling, limit hints |
 | `adapters/{kimi,claude,opencode,codex,cline,zcode}.py` | Per-harness argv and output parsing |
 | `collectors/claude_statusline.py` | Status-line JSON to observations |

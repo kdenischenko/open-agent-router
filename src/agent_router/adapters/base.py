@@ -12,6 +12,7 @@ from typing import Any, Literal, Protocol
 
 from agent_router.config import Mode
 from agent_router.credential_mask import mask_credentials
+from agent_router.jobs import Refusal
 from agent_router.runner import Invocation, ResolvedExecutable
 
 MAX_ARG_CHARS = 20_000
@@ -48,10 +49,34 @@ _RULES = (
     "and inputs lists what the agent needs.",
 )
 _READ_RULE = "- This is a read-only task: do not create, modify, or delete any files."
+_STRUCTURED_FINDINGS_RULES = (
+    "- End this review with exactly one `agent-router-findings` JSON fence and no prose after it.",
+    '- The fence contains {"findings": [...]}; each finding has severity (blocker, warning or '
+    "nit), category, claim and evidence.",
+    "- Evidence has files and commands arrays. Each file has a repository-relative path and an "
+    'optional lines range such as "10-42"; paths outside the reviewed diff are allowed.',
+    "- Each command has command and self_reported: true. Commands are claimed by you and are "
+    "not run or verified by the gateway.",
+    "- Use empty evidence arrays when there is no evidence. A blocker without evidence is "
+    "reported as unverified.",
+    "```agent-router-findings",
+    '{"findings": [{"severity": "blocker", "category": "correctness", "claim": "concrete '
+    'claim", "evidence": {"files": [{"path": "src/example.py", "lines": "10-42"}], '
+    '"commands": [{"command": "pytest tests/test_example.py", "self_reported": true}]}}]}',
+    "```",
+)
 
 _LIMIT_SIGNS = re.compile(
-    r"rate[ _-]?limit|usage[ _-]?limit|quota|limit reached|hit your limit|"
-    r"too many requests|(?<!\d)429(?!\d)",
+    r"usage[ _-]?limit|quota|limit reached|hit your limit",
+    re.IGNORECASE,
+)
+_PROVIDER_RATE_LIMIT_SIGNS = re.compile(
+    r"rate[ _-]?limit|too many requests|(?<!\d)429(?!\d)",
+    re.IGNORECASE,
+)
+_PROVIDER_SERVER_ERROR_SIGNS = re.compile(
+    r"\bHTTP[ /]?5\d{2}\b|internal[ _-]?server[ _-]?error|bad[ _-]?gateway|"
+    r"service[ _-]?unavailable|gateway[ _-]?timeout",
     re.IGNORECASE,
 )
 _MODEL_UNAVAILABLE_SIGNS = re.compile(r"provider\.no-route|model unavailable", re.IGNORECASE)
@@ -145,14 +170,29 @@ class RunOutcome:
     error: str | None = None
     model_unavailable: bool = False  # the route's model is gone, not a job or quota failure
     content_rejected: bool = False  # the provider refused the request on content grounds
+    refusal: Refusal | None = None  # typed provider refusal; never inferred from free text
     work_state: WorkState = "unverified"
     work_state_inputs: tuple[str, ...] = ()
     work_state_provenance: WorkStateProvenance | None = None
+
+    def __post_init__(self) -> None:
+        refusal = self.refusal
+        if refusal is None:
+            if self.model_unavailable:
+                refusal = "model_unavailable"
+            elif self.content_rejected:
+                refusal = "content_refused"
+        object.__setattr__(self, "refusal", refusal)
+        object.__setattr__(self, "model_unavailable", refusal == "model_unavailable")
+        object.__setattr__(self, "content_rejected", refusal == "content_refused")
 
 
 class Adapter(Protocol):
     name: str
     reports_progress: bool  # whether stdout/stderr show progress while the job runs
+    supports_resume: bool  # whether the harness accepts native session resume in one-shot mode
+    supports_model_report: bool  # whether output can show that the harness used another model
+    supports_work_state: bool  # whether CPU and file changes show work while output is quiet
 
     def build(
         self,
@@ -163,6 +203,7 @@ class Adapter(Protocol):
         prompt_file: Path,
         *,
         sandbox_write_roots: tuple[Path, ...] = (),
+        resume_session: str | None = None,
     ) -> Invocation: ...
 
     def parse(self, stdout: str, stderr: str, exit_code: int | None) -> RunOutcome: ...
@@ -190,12 +231,14 @@ class Adapter(Protocol):
     # of which a job needs one set, and `login_hint: str` says what to do when one is missing
 
 
-def with_preamble(prompt: str, mode: Mode) -> str:
-    """Prompt prefixed with executor rules; read mode adds a ban on changing files."""
+def with_preamble(prompt: str, mode: Mode, *, structured_findings: bool = False) -> str:
+    """Prompt prefixed with executor rules and any opt-in response format."""
     lines = ["[agent-router] You are executing a delegated task for an orchestrator.", "Rules:"]
     lines.extend(_RULES)
     if mode == "read":
         lines.append(_READ_RULE)
+    if structured_findings:
+        lines.extend(_STRUCTURED_FINDINGS_RULES)
     lines.append("---")
     return "\n".join(lines) + "\n" + prompt
 
@@ -203,6 +246,14 @@ def with_preamble(prompt: str, mode: Mode) -> str:
 def looks_like_limit(text: str) -> bool:
     """Whether a harness service message looks like hitting the subscription limit."""
     return bool(_LIMIT_SIGNS.search(text))
+
+
+def _looks_like_provider_rate_limit(text: str) -> bool:
+    return bool(_PROVIDER_RATE_LIMIT_SIGNS.search(text))
+
+
+def _looks_like_provider_server_error(text: str) -> bool:
+    return bool(_PROVIDER_SERVER_ERROR_SIGNS.search(text))
 
 
 def looks_like_model_unavailable(text: str) -> bool:
@@ -290,6 +341,8 @@ def settle(
     service: list[str],
     stderr: str,
     limit_hint: bool = False,
+    provider_rate_limit_hint: bool = False,
+    provider_server_error_hint: bool = False,
     harness_error: str | None = None,
     tokens_in: int | None = None,
     tokens_out: int | None = None,
@@ -299,15 +352,19 @@ def settle(
     model_unavailable_hint: bool = False,
     content_rejected_hint: bool = False,
     work_report: object = MISSING_WORK_REPORT,
+    refusal_hint: Refusal | None = None,
 ) -> RunOutcome:
     """Shared outcome resolution order.
 
-    Zero exit code with non-empty text is always ok. Otherwise limit, if limit signs appear
-    in the service messages (`service`, stderr) or the harness itself reported the error as
-    a limit (`limit_hint`); otherwise error. The model response text is not checked for
-    limit signs. Error outcomes are marked as model-unavailable when the service messages
-    report the route's model as gone (`model_unavailable_hint` or the signs); a provider
-    content rejection (`content_rejected_hint`) is reported the same way.
+    Zero exit code with non-empty text is ok unless a typed refusal was reported. A typed refusal
+    is an error before limit heuristics, and typed subscription exhaustion (`limit_hint`) is a
+    limit before provider-error heuristics. Otherwise a provider server error reported by an
+    adapter (`provider_server_error_hint`), an HTTP 5xx status, or a service message is an error.
+    Without one, subscription-limit signs in service messages (`service`, stderr), or a provider
+    rate limit with a reported reset time, produce a limit; a provider rate limit without those
+    signals is an error. The model response text is not checked for limit signs. Error outcomes
+    carry a refusal only when the adapter supplies a typed class (`refusal_hint`, or a legacy typed
+    hint); service-message text alone is never classified.
 
     A valid typed `work_report` takes precedence over the strict footer in the answer text.
     Footer-derived values have `footer_unverified` provenance. A missing, misplaced or malformed
@@ -325,10 +382,14 @@ def settle(
         work_state_inputs=inputs,
         work_state_provenance=provenance,
     )
-    if exit_code == 0 and text.strip():
+    refusal = refusal_hint
+    if refusal is None and model_unavailable_hint:
+        refusal = "model_unavailable"
+    elif refusal is None and content_rejected_hint:
+        refusal = "content_refused"
+    if exit_code == 0 and text.strip() and refusal is None:
         return RunOutcome("ok", text=text, **common)
     notes = "\n".join([*service, stderr])
-    unavailable = model_unavailable_hint or looks_like_model_unavailable(notes)
     if harness_error:
         message = mask_credentials(harness_error)
     elif exit_code == 0:
@@ -339,11 +400,17 @@ def settle(
         )
         if not message:
             message = "process did not exit" if exit_code is None else _format_exit_code(exit_code)
-    if limit_hint or looks_like_limit(notes):
+    provider_rate_limit = provider_rate_limit_hint or _looks_like_provider_rate_limit(notes)
+    reported_reset = reset_time(notes)
+    subscription_limit = looks_like_limit(notes) or (
+        provider_rate_limit and reported_reset is not None
+    )
+    server_error = provider_server_error_hint or _looks_like_provider_server_error(notes)
+    if refusal is None and (limit_hint or (subscription_limit and not server_error)):
         return RunOutcome(
             "limit",
             text=text,
-            limit_reset_at=limit_reset_at or reset_time(notes),
+            limit_reset_at=limit_reset_at or reported_reset,
             error=_short(message),
             **common,
         )
@@ -351,7 +418,6 @@ def settle(
         "error",
         text=text,
         error=_short(message),
-        model_unavailable=unavailable,
-        content_rejected=content_rejected_hint,
+        refusal=refusal,
         **common,
     )

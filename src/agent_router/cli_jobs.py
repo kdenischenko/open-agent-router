@@ -56,6 +56,10 @@ def _job_summary(job: dict) -> None:
         f"files changed: {changed}",
         err=True,
     )
+    if job.get("worktree_path"):
+        typer.echo(f"worktree: {job['worktree_path']}", err=True)
+        typer.echo(f"branch: {job.get('worktree_branch') or '—'}", err=True)
+        typer.echo(f"base commit: {job.get('base_commit') or '—'}", err=True)
     error = job.get("error") or {}
     if job["status"] in {"failed", "partial", "declined"} and error.get("code"):
         typer.echo(f"error {error['code']}: {error.get('message') or '—'}", err=True)
@@ -170,9 +174,17 @@ def run(
     out: str | None = typer.Option(None, "--out", help="Save a read job result relative to --cwd"),
     overwrite: bool = typer.Option(False, "--overwrite", help="Replace an existing result file"),
     include_text: bool = typer.Option(False, "--include-text", help="Include the full file result"),
+    worktree: bool = typer.Option(
+        False, "--worktree", help="Run a write job in a new branch and git worktree"
+    ),
     tier: str | None = typer.Option(None, "--tier", help="Job tier: cheap, standard or strong"),
     kind: str | None = typer.Option(
         None, "--kind", help="Job kind: code, review, research or other"
+    ),
+    structured_findings: bool = typer.Option(
+        False,
+        "--structured-findings",
+        help="For --kind review, request and return typed findings with evidence counts",
     ),
     caller: str | None = typer.Option(
         None, "--caller", help="Name of the calling agent, e.g. claude-code"
@@ -200,6 +212,11 @@ def run(
         "--review-of",
         help="Id of the job this job reviews: submits a review that stays off the model "
         "and pool that wrote the code",
+    ),
+    resume_of: str | None = typer.Option(
+        None,
+        "--resume-of",
+        help="Id of the completed job whose harness session this job resumes on the same route",
     ),
     timeout: int | None = typer.Option(
         None,
@@ -249,6 +266,8 @@ def run(
         "mode": mode,
         "request_id": uuid.uuid4().hex if request_id is None else request_id,
     }
+    if worktree:
+        body["isolation"] = "worktree"
     for name, value in (
         ("tier", tier),
         ("kind", kind),
@@ -257,6 +276,7 @@ def run(
         ("timeout_s", timeout),
         ("review_of", review_of),
         ("result_path", out),
+        ("resume_of", resume_of),
     ):
         if value is not None:
             body[name] = value
@@ -264,6 +284,8 @@ def run(
         body["overwrite"] = True
     if review_of is not None:
         body["kind"] = "review"
+    if structured_findings:
+        body["structured_findings"] = True
     if work is not None or skill or scope is not None:
         if work is None:
             typer.echo("--work is required when --skill or --scope is set", err=True)
@@ -585,7 +607,7 @@ def revert(
                     err=True,
                 )
                 raise typer.Exit(1)
-        cwd = Path(job.request.cwd)
+        cwd = job.worktree_cwd or Path(job.request.cwd)
         for position, attempt in enumerate(reversed(attempts)):
             attempt_dir = home / "jobs" / job_id / f"attempt-{attempt.n}"
             if dry_run and position:

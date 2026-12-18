@@ -9,13 +9,16 @@ from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PureWindowsPath
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
-from agent_router.adapters.base import WorkState, WorkStateProvenance
 from agent_router.config import TIERS, Config, Mode, SpendSource, TaskSettings, Tier
 from agent_router.config_model import TIMEOUT_MAX_S, TIMEOUT_MIN_S
+from agent_router.review_findings import ReviewFinding
 from agent_router.task_profile import TaskProfile
 from agent_router.worktree import TreeSnapshot, WorktreeError, repo_root
+
+if TYPE_CHECKING:
+    from agent_router.adapters.base import WorkState, WorkStateProvenance
 
 Status = Literal[
     "queued",
@@ -40,6 +43,7 @@ STATUSES: tuple[Status, ...] = (
 TERMINAL: frozenset[Status] = frozenset({"completed", "partial", "failed", "declined", "cancelled"})
 MODES: tuple[Mode, ...] = ("read", "write")
 KINDS: tuple[str, ...] = ("code", "review", "research", "other")
+Refusal = Literal["content_refused", "model_unavailable"]
 TierSource = Literal["caller", "default", "classifier"]
 # an idempotent submit key: safe in URLs and file names, never ambiguous
 REQUEST_ID_PATTERN = re.compile(r"[A-Za-z0-9._:-]{1,128}")
@@ -65,11 +69,14 @@ class JobRequest:
     excluded_pools: frozenset[str] = frozenset()
     preferred_routes: tuple[str, ...] = ()  # routes tried first, in order; others may still run
     review_of: str | None = None  # id of the job this review job looks at; requires kind=review
+    structured_findings: bool = False  # request and parse the final findings block in a review
+    resume_of: str | None = None  # id of the job whose final harness session this job continues
     # idempotency key of the caller: a repeated submit with the same key gets the existing job
     request_id: str | None = None
     task_profile: TaskProfile | None = None
     result_path: str | None = None
     overwrite: bool = False
+    isolation: Literal["worktree"] | None = None
 
 
 @dataclass
@@ -93,6 +100,7 @@ class Job:
     work_state: WorkState | None = None
     work_state_inputs: tuple[str, ...] = ()
     work_state_provenance: WorkStateProvenance | None = None
+    review_findings: tuple[ReviewFinding, ...] | None = None
     changed_files: tuple[str, ...] | None = None
     no_changes: bool | None = None
     violations: tuple[str, ...] = ()
@@ -110,6 +118,13 @@ class Job:
     result_size: int | None = None
     result_head: str | None = None
     worktree_project: str | None = None
+    inferred_model_group: str | None = None
+    inferred_pool: str | None = None
+    resume_session_id: str | None = None  # native session resolved from resume_of at intake
+    worktree_path: Path | None = None
+    worktree_cwd: Path | None = None
+    worktree_branch: str | None = None
+    base_commit: str | None = None
 
 
 @dataclass(frozen=True)
@@ -189,6 +204,7 @@ class Attempt:
     patch_unavailable: str | None = None  # capture_failed or patch_too_large
     observed_model: str | None = None
     model_evidence: Literal["reported", "argument", "unknown"] = "unknown"
+    session_id: str | None = None  # native harness session reported by this attempt
 
 
 Outcome = Literal["ok", "limit", "error", "timeout", "cancelled", "gateway_restarted"]
@@ -216,10 +232,24 @@ class AttemptResult:
     survived: bool = False  # the harness process survived the stop
     model_unavailable: bool = False  # the harness reported the route's model as unavailable
     content_rejected: bool = False  # the provider refused the request on content grounds
+    refusal: Refusal | None = None  # typed provider refusal; never inferred from free text
     timeout_kind: Literal["hard", "idle"] | None = None
+    resumed: bool = False  # the harness confirmed the requested native session
+    resume_failed: bool = False  # the requested native session could not be resumed
     work_state: WorkState = "unverified"
     work_state_inputs: tuple[str, ...] = ()
     work_state_provenance: WorkStateProvenance | None = None
+
+    def __post_init__(self) -> None:
+        refusal = self.refusal
+        if refusal is None:
+            if self.model_unavailable:
+                refusal = "model_unavailable"
+            elif self.content_rejected:
+                refusal = "content_refused"
+        object.__setattr__(self, "refusal", refusal)
+        object.__setattr__(self, "model_unavailable", refusal == "model_unavailable")
+        object.__setattr__(self, "content_rejected", refusal == "content_refused")
 
 
 class RequestRejected(Exception):
@@ -415,12 +445,20 @@ def validate_request_directory(req: JobRequest, config: Config) -> CheckedDirect
         )
     if req.mode not in MODES:
         raise RequestRejected("bad_mode", f"unknown mode: {req.mode}")
+    if req.isolation not in (None, "worktree"):
+        raise RequestRejected("bad_isolation", f"unknown isolation: {req.isolation}")
+    if req.isolation == "worktree" and req.mode != "write":
+        raise RequestRejected(
+            "isolation_requires_write", "worktree isolation is available only for write jobs"
+        )
     if req.tier is not None and req.tier not in TIERS:
         raise RequestRejected("bad_tier", f"unknown tier: {req.tier}")
     if req.kind is not None and req.kind not in KINDS:
         raise RequestRejected("bad_kind", f"unknown job kind: {req.kind}")
     if req.review_of is not None and req.kind != "review":
         raise RequestRejected("bad_review_of", "review_of requires kind=review")
+    if req.structured_findings and req.kind != "review":
+        raise RequestRejected("bad_structured_findings", "structured_findings requires kind=review")
     if req.caller is not None and req.caller not in config.callers:
         raise RequestRejected("bad_caller", f"unknown caller: {req.caller}")
     if req.request_id is not None and not REQUEST_ID_PATTERN.fullmatch(req.request_id):

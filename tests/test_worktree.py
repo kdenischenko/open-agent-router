@@ -717,7 +717,15 @@ def test_git_invocation_contract(tmp_path: Path, monkeypatch) -> None:
 
     assert repo_root(tmp_path) == tmp_path
     args, kwargs = calls[0]
-    assert args[0] == ["git", "-c", "core.quotepath=off", "rev-parse", "--show-toplevel"]
+    assert args[0] == [
+        "git",
+        "-c",
+        "core.quotepath=off",
+        "-c",
+        "core.longpaths=true",
+        "rev-parse",
+        "--show-toplevel",
+    ]
     assert kwargs["stdin"] is subprocess.DEVNULL
     assert kwargs["timeout"] == 30
     assert kwargs["env"]["LC_ALL"] == "C"

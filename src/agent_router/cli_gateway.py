@@ -1,4 +1,4 @@
-"""Gateway lifecycle commands: init, serve, status and self-update."""
+"""Gateway lifecycle commands: init, serve, restart, status and self-update."""
 
 from __future__ import annotations
 
@@ -7,15 +7,18 @@ import logging
 import os
 import re
 import shutil
+import signal
 import socket
 import sqlite3
+import sys
+import time
 import tomllib
 from importlib import metadata
 from pathlib import Path
 
 import typer
 
-from agent_router import __version__, selfupdate
+from agent_router import __version__, autostart, selfupdate
 from agent_router.adapters.base import login_warning
 from agent_router.auth import TokenFileError, ensure_tokens
 from agent_router.cli_common import (
@@ -27,6 +30,7 @@ from agent_router.cli_common import (
     _shell_arg,
     _shell_quote_dir,
 )
+from agent_router.client import GatewayError, GatewayUnavailable
 from agent_router.clock import SystemClock, format_age, format_local
 from agent_router.config import (
     Config,
@@ -40,10 +44,14 @@ from agent_router.events import EventBus
 from agent_router.jobs import is_network_path
 from agent_router.jobstore import open_jobstore
 from agent_router.lifecycle import InstanceLocked, instance_lock
+from agent_router.periods import parse_span
 from agent_router.registry import HARNESS_GROUP, load_harness
+from agent_router.restart import RestartError, start_process, wait_for_exit
 from agent_router.runner import resolve_executable
 from agent_router.serve_logging import MESSAGES, open_serve_log, serve_logging
 from agent_router.store import open_store
+
+_autostart_app = typer.Typer(no_args_is_help=True, help="Manage gateway startup at Windows sign-in")
 
 
 def register(app: typer.Typer) -> None:
@@ -51,7 +59,62 @@ def register(app: typer.Typer) -> None:
     app.command("init")(init_command)
     app.command()(serve)
     app.command()(status)
+    app.command()(restart)
     app.command("self-update")(self_update)
+    app.add_typer(_autostart_app, name="autostart")
+
+
+def _autostart_executable() -> Path:
+    return autostart.executable_path()
+
+
+def _autostart_error(exc: autostart.AutostartError) -> None:
+    typer.echo(str(exc), err=True)
+    raise typer.Exit(1) from exc
+
+
+@_autostart_app.command("install")
+def autostart_install() -> None:
+    """Start the gateway at sign-in with a per-user scheduled task."""
+    try:
+        autostart.install(home_dir(), _autostart_executable())
+    except autostart.AutostartError as exc:
+        _autostart_error(exc)
+    typer.echo("autostart: installed")
+
+
+@_autostart_app.command("status")
+def autostart_status() -> None:
+    """Show whether the scheduled task is installed, absent or stale."""
+    try:
+        state = autostart.status(home_dir(), _autostart_executable())
+    except autostart.AutostartError as exc:
+        _autostart_error(exc)
+    typer.echo(f"autostart: {state}")
+    if state == "stale":
+        raise typer.Exit(1)
+
+
+@_autostart_app.command("remove")
+def autostart_remove() -> None:
+    """Remove the scheduled task owned by this gateway installation."""
+    try:
+        removed = autostart.remove(home_dir(), _autostart_executable())
+    except autostart.AutostartError as exc:
+        _autostart_error(exc)
+    typer.echo(f"autostart: {'removed' if removed else 'absent'}")
+
+
+@_autostart_app.command("run", hidden=True)
+def autostart_run() -> None:
+    """Start serve when the configured port is not already listening."""
+    home = home_dir()
+    try:
+        executable = _autostart_executable()
+        config = _config(home)
+        autostart.start_gateway(home, executable, config.port)
+    except autostart.AutostartError as exc:
+        _autostart_error(exc)
 
 
 def _found_harnesses() -> list[str]:
@@ -353,7 +416,9 @@ def init_command(
     for hint in _init_hints(config, found, on_path):
         typer.echo(hint)
     if existed and added:
-        typer.echo("if the gateway is running, restart agent-router serve to apply the new roots")
+        typer.echo(
+            "if the gateway is running, run agent-router restart --drain to apply the new roots"
+        )
     typer.echo("Next steps:")
     typer.echo("  serve: agent-router serve (keeps running; run the rest in another terminal)")
     typer.echo(f"  dashboard: http://127.0.0.1:{config.port}/")
@@ -453,6 +518,12 @@ def self_update() -> None:
         typer.echo(f"installed {update.latest}; restart the gateway to run it")
 
 
+def _replacement_command(config: Config, port: int | None, entry_point: str) -> list[str]:
+    """The old process's launcher and serve arguments, used by the external restart command."""
+    arguments = ["serve"] if port is None else ["serve", "--port", str(port)]
+    return [*(config.restart_command or (entry_point,)), *arguments]
+
+
 def _serve(home: Path, config: Config, port: int | None) -> None:
     # FastAPI and uvicorn take ~0.9 s to import; the other commands don't need them
     import uvicorn
@@ -493,6 +564,8 @@ def _serve(home: Path, config: Config, port: int | None) -> None:
         dispatcher=dispatcher,
         background=True,
         tz=tz,
+        restart_command=_replacement_command(config, port, str(Path(sys.argv[0]).resolve())),
+        exit_after_drain=lambda: signal.raise_signal(signal.SIGINT),
     )
     if port is not None and port != config.port:
         # client commands and init read server.port, not the --port of this process
@@ -527,17 +600,101 @@ def _port_in_use(port: int) -> bool:
     return False
 
 
+def restart(
+    drain: bool = typer.Option(
+        ...,
+        "--drain",
+        help="Wait for running attempts, then replace the gateway process",
+    ),
+    timeout: str | None = typer.Option(
+        None, "--timeout", help="Maximum drain wait, e.g. 45m or 3h20m"
+    ),
+) -> None:
+    """Restart the gateway after its running attempts finish."""
+    timeout_s = None
+    if timeout is not None:
+        try:
+            timeout_s = parse_span(timeout).total_seconds()
+        except ValueError as exc:
+            typer.echo(str(exc), err=True)
+            raise typer.Exit(1) from exc
+    read_timeout = None if timeout_s is None else timeout_s + 15
+    gateway = _gateway(admin=True)
+    result = _request(
+        lambda: gateway.post(
+            "/api/v1/restart",
+            {"drain": drain, "timeout_s": timeout_s},
+            timeout=(5.0, read_timeout),
+        )
+    )
+    if result["status"] != "drained":
+        running = ", ".join(result["running_jobs"]) or "none"
+        typer.echo(f"drain timed out; gateway resumed; still running: {running}")
+        raise typer.Exit(1)
+    typer.echo("drain complete; waiting for the old gateway process to exit")
+    try:
+        while True:
+            try:
+                wait_for_exit(result["pid"])
+                break
+            except KeyboardInterrupt:
+                typer.echo("handoff in progress; interrupt ignored", err=True)
+        start_process(result["command"], home=Path(result["home"]))
+    except KeyboardInterrupt:
+        command = " ".join(_shell_arg(part) for part in result["command"])
+        typer.echo(
+            "replacement start was interrupted; check agent-router status; if the gateway is "
+            f"unavailable, start the replacement manually: {command}",
+            err=True,
+        )
+        raise typer.Exit(1) from None
+    except (RestartError, OSError) as exc:
+        typer.echo(f"failed to start the replacement gateway: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    health_deadline = time.monotonic() + 300
+    while True:
+        try:
+            gateway.get("/healthz")
+        except (GatewayError, GatewayUnavailable):
+            if time.monotonic() >= health_deadline:
+                typer.echo(
+                    "replacement gateway did not answer within 300 seconds; it may still be "
+                    "starting; check agent-router status and serve.log",
+                    err=True,
+                )
+                raise typer.Exit(1) from None
+            time.sleep(0.1)
+        else:
+            break
+    typer.echo("gateway restarted")
+
+
 def status() -> None:
-    """Show pool usage, pace and window resets."""
+    """Show pool usage, pace and window resets, with configured renewals and plan hints."""
     snapshot = _request(lambda: _gateway().get("/api/v1/snapshot"))
+    if snapshot.get("status") == "draining":
+        typer.echo("gateway: draining")
+        typer.echo("waiting for jobs: " + (", ".join(snapshot["running_jobs"]) or "none"))
     concurrency = snapshot.get("concurrency", {})
     for pool in snapshot["pools"]:
         windows = pool["windows"]
         calibrated = any(window.get("source") for window in windows)
         header = f"{pool['id']} — {pool['title']}"
+        hints = []
+        if pool.get("plan_type"):
+            hints.append(f"plan: {pool['plan_type']}")
         if not calibrated:
-            header += " (not calibrated)"
+            hints.append("not calibrated")
+        if hints:
+            header += f" ({'; '.join(hints)})"
         typer.echo(header)
+        renewal = pool.get("renewal")
+        if renewal:
+            days = renewal["days_left"]
+            line = f"  renewal: {renewal['renews_on']}; {days} day{'s' if days != 1 else ''} left"
+            if renewal.get("warning"):
+                line += "; warning"
+            typer.echo(line)
         capacity = concurrency.get("pools", {}).get(pool["id"])
         if capacity is not None:
             typer.echo(f"  running jobs: {capacity['running']}/{capacity['max_parallel']}")

@@ -13,7 +13,6 @@ from agent_router.adapters.base import (
     as_int,
     executable,
     json_lines,
-    looks_like_limit,
     settle,
 )
 from agent_router.config import Mode
@@ -48,6 +47,9 @@ def _error_details(event: dict[str, Any]) -> tuple[str, bool]:
 class ClineAdapter:
     name = "cline"
     reports_progress = True
+    supports_resume = False
+    supports_model_report = False
+    supports_work_state = False
 
     def build(
         self,
@@ -58,7 +60,10 @@ class ClineAdapter:
         prompt_file: Path,
         *,
         sandbox_write_roots: tuple[Path, ...] = (),
+        resume_session: str | None = None,
     ) -> Invocation:
+        if resume_session is not None:
+            raise ValueError("cline has no confirmed one-shot resume option")
         provider, separator, name = model.partition("/")
         if not separator or not provider or not name:
             raise ValueError("cline model must be <provider>/<model>")
@@ -74,7 +79,7 @@ class ClineAdapter:
         session_id: str | None = None
         top_level_error = ""
         nested_error = ""
-        limit_hint = False
+        provider_rate_limit_hint = False
         for event in events:
             kind = event.get("type")
             if kind is None:
@@ -86,7 +91,7 @@ class ClineAdapter:
                 if isinstance(task_id, str):
                     session_id = task_id
             message, rate_limit = _error_details(event)
-            limit_hint = limit_hint or rate_limit
+            provider_rate_limit_hint = provider_rate_limit_hint or rate_limit
             if kind == "error" and not top_level_error:
                 top_level_error = message
             elif kind == "agent_event" and not nested_error:
@@ -105,13 +110,12 @@ class ClineAdapter:
         service = list(other)
         if harness_error:
             service.append(harness_error)
-            limit_hint = limit_hint or looks_like_limit(harness_error)
         return settle(
             exit_code=1 if failed and exit_code == 0 else exit_code,
             text=mask_credentials(text) if reported_error else text,
             service=service,
             stderr=stderr,
-            limit_hint=limit_hint,
+            provider_rate_limit_hint=provider_rate_limit_hint,
             harness_error=harness_error,
             tokens_in=as_int(usage.get("inputTokens")) if "inputTokens" in usage else None,
             tokens_out=as_int(usage.get("outputTokens")) if "outputTokens" in usage else None,

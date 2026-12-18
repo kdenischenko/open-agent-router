@@ -145,6 +145,22 @@ def test_running_job_has_header_id_badge_and_live_wrapper(web, rig) -> None:
     assert "job-rating" not in text
 
 
+def test_isolated_job_shows_branch_worktree_and_base_commit(web, rig) -> None:
+    job = rig.add_job(
+        "completed",
+        worktree_path=rig.home / "worktrees" / "j_web_1",
+        worktree_branch="agent-router/j_web_1",
+        base_commit="0123456789abcdef",
+    )
+
+    text = job_page(web, job)
+
+    assert "Worktree:" in text
+    assert str(rig.home / "worktrees" / "j_web_1") in text
+    assert "Branch: agent-router/j_web_1" in text
+    assert "Base commit: 0123456789abcdef" in text
+
+
 def test_failed_job_shows_danger_flash_and_badge(web, rig) -> None:
     job = rig.add_job("failed", error_code="harness_error", error_message="harness exploded")
 

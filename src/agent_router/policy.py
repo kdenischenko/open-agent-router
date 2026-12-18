@@ -308,7 +308,12 @@ def _decide(request: RouteRequest, snapshot: Snapshot, routes: Sequence[RouteVie
                 reason += f", weight {weight:+g}".replace("-", "−")
         else:
             score = 0.0
-            reason, code = NO_DATA, ReasonCode.USAGE_UNKNOWN
+            reason = (
+                "local, available"
+                if status is not None and status.pool.kind == "local"
+                else NO_DATA
+            )
+            code = ReasonCode.USAGE_UNKNOWN
         if priority != 0:
             reason += f", priority {priority}"
         if view.prefer_rank is not None:

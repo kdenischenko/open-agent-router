@@ -100,6 +100,7 @@ def test_signed_in_read_reports_five_hour_and_week() -> None:
     read = build(stream).read()
 
     assert read.ok
+    assert read.plan_type == "plus"
     assert read.points == (
         UsagePoint(
             "primary", 0.08, datetime(2026, 11, 28, 14, 24, 13, tzinfo=UTC), timedelta(hours=5)
@@ -177,6 +178,13 @@ def test_null_primary_keeps_secondary() -> None:
 
     assert read.ok
     assert [point.field for point in read.points] == ["secondary"]
+
+
+def test_non_text_plan_type_is_ignored() -> None:
+    read = build(FakeStream(changed_limits(planType=42))).read()
+
+    assert read.ok
+    assert read.plan_type is None
 
 
 @pytest.mark.parametrize("percent", [-1, 101, "8", True, None, float("nan")])

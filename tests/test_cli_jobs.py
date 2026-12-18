@@ -606,6 +606,15 @@ def test_run_saves_read_result(runner: CliRunner, gateway: FakeGateway) -> None:
     assert body["overwrite"] is True
 
 
+def test_run_sends_worktree_isolation(runner: CliRunner, gateway: FakeGateway) -> None:
+    result = runner.invoke(
+        cli.app, ["run", "--no-wait", "--mode", "write", "--worktree", _RUN_PROMPT]
+    )
+
+    assert result.exit_code == 0
+    assert gateway.calls[0][2]["isolation"] == "worktree"
+
+
 def test_run_sends_task_profile(runner: CliRunner, gateway: FakeGateway) -> None:
     result = runner.invoke(
         cli.app,
@@ -672,6 +681,23 @@ def test_run_sends_review_of_as_a_review_job(runner: CliRunner, gateway: FakeGat
     assert body["kind"] == "review"
 
 
+def test_run_sends_resume_of(runner: CliRunner, gateway: FakeGateway) -> None:
+    result = runner.invoke(cli.app, ["run", "--no-wait", "--resume-of", "j_1", _RUN_PROMPT])
+
+    assert result.exit_code == 0
+    method, path, body = gateway.calls[0]
+    assert (method, path) == ("POST", "/api/v1/jobs")
+    assert body["resume_of"] == "j_1"
+    assert "kind" not in body
+
+
+def test_run_omits_resume_of_without_the_option(runner: CliRunner, gateway: FakeGateway) -> None:
+    result = runner.invoke(cli.app, ["run", "--no-wait", _RUN_PROMPT])
+
+    assert result.exit_code == 0
+    assert "resume_of" not in gateway.calls[0][2]
+
+
 def test_run_omits_review_of_without_the_option(runner: CliRunner, gateway: FakeGateway) -> None:
     result = runner.invoke(cli.app, ["run", "--no-wait", _RUN_PROMPT])
 
@@ -679,6 +705,21 @@ def test_run_omits_review_of_without_the_option(runner: CliRunner, gateway: Fake
     body = gateway.calls[0][2]
     assert "review_of" not in body
     assert "kind" not in body
+
+
+def test_run_sends_structured_findings_only_with_the_option(
+    runner: CliRunner, gateway: FakeGateway
+) -> None:
+    ordinary = runner.invoke(cli.app, ["run", "--no-wait", _RUN_PROMPT])
+    structured = runner.invoke(
+        cli.app,
+        ["run", "--no-wait", "--kind", "review", "--structured-findings", _RUN_PROMPT],
+    )
+
+    assert ordinary.exit_code == 0
+    assert structured.exit_code == 0
+    assert "structured_findings" not in gateway.calls[0][2]
+    assert gateway.calls[1][2]["structured_findings"] is True
 
 
 def test_result_reads_job_with_client_token(runner: CliRunner, gateway: FakeGateway) -> None:
@@ -1264,6 +1305,7 @@ def _revert_job(repo: Path, status: str = "completed"):
         id="j_revert",
         status=status,
         repo_root=repo,
+        worktree_cwd=None,
         request=SimpleNamespace(mode="write", cwd=repo),
     )
 
@@ -1300,6 +1342,32 @@ def test_revert_dry_run_then_apply(
     assert (repo / "README.md").read_bytes() == original
     assert not (repo / "new.bin").exists()
     assert git(repo, "rev-parse", "HEAD").strip()
+
+
+@requires_git
+def test_revert_isolated_job_changes_only_its_worktree(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, config, home: Path
+) -> None:
+    from agent_router import worktree
+    from helpers import make_git_repo
+
+    repo = make_git_repo(tmp_path / "repo")
+    original = (repo / "README.md").read_bytes()
+    created = worktree.create_isolated(repo, repo, tmp_path / "worktrees", "j_0123456789ab")
+    artifacts = home / "jobs" / "j_revert" / "attempt-1"
+    worktree.capture_before(created.cwd, artifacts)
+    (created.cwd / "README.md").write_bytes(b"attempt\n")
+    assert worktree.capture_after(created.cwd, artifacts) is None
+    (repo / "README.md").write_bytes(b"attempt\n")
+    job = _revert_job(repo)
+    job.worktree_cwd = created.cwd
+    _revert_client(monkeypatch, job, [SimpleNamespace(n=1, patch_unavailable=None)])
+
+    done = runner.invoke(cli.app, ["revert", "j_revert"])
+
+    assert done.exit_code == 0, done.output
+    assert (created.cwd / "README.md").read_bytes() == original
+    assert (repo / "README.md").read_bytes() == b"attempt\n"
 
 
 @requires_git

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from importlib import metadata
 from pathlib import Path
@@ -113,8 +114,64 @@ def test_parse_error_ignores_warning_item() -> None:
     assert outcome.error == (
         "The 'no-such-model-x' model is not supported when using Codex with a ChatGPT account."
     )
+    assert outcome.refusal is None
     assert outcome.session_id == "01a22184-80b9-76f2-a00e-48144e256716"
     assert outcome.tokens_in is None and outcome.tokens_out is None
+
+
+@pytest.mark.parametrize("kind", ["error", "turn.failed"])
+@pytest.mark.parametrize("field", ["code", "type"])
+def test_parse_typed_content_refusal(kind: str, field: str) -> None:
+    stdout = json.dumps(
+        {"type": kind, "error": {field: "cyber_policy", "message": "request refused"}}
+    )
+
+    outcome = adapter().parse(stdout + "\n", "", 1)
+
+    assert outcome.status == "error"
+    assert outcome.refusal == "content_refused"
+    assert outcome.content_rejected
+    assert not outcome.model_unavailable
+
+
+@pytest.mark.parametrize("code", ["model_not_found", "model_not_supported"])
+def test_parse_typed_model_refusal(code: str) -> None:
+    stdout = json.dumps(
+        {"type": "turn.failed", "error": {"code": code, "message": "cannot run model"}}
+    )
+
+    outcome = adapter().parse(stdout + "\n", "", 1)
+
+    assert outcome.status == "error"
+    assert outcome.refusal == "model_unavailable"
+    assert outcome.model_unavailable
+    assert not outcome.content_rejected
+
+
+def test_parse_server_error_has_no_refusal_class() -> None:
+    stdout = json.dumps(
+        {"type": "turn.failed", "error": {"code": "server_error", "message": "HTTP 500"}}
+    )
+
+    outcome = adapter().parse(stdout + "\n", "", 1)
+
+    assert outcome.status == "error"
+    assert outcome.refusal is None
+
+
+def test_parse_typed_server_error_wins_over_subscription_wording() -> None:
+    stdout = json.dumps(
+        {
+            "type": "turn.failed",
+            "error": {"code": "server_error", "message": "quota check failed"},
+        }
+    )
+
+    outcome = adapter().parse(stdout + "\n", "", 1)
+
+    assert outcome.status == "error"
+    assert outcome.limit_reset_at is None
+    assert outcome.refusal is None
 
 
 def test_parse_synthetic_limit_fixture() -> None:
@@ -123,6 +180,7 @@ def test_parse_synthetic_limit_fixture() -> None:
 
     assert outcome.status == "limit"
     assert outcome.error is not None and outcome.error.startswith("You've hit your usage limit")
+    assert outcome.refusal is None
     assert outcome.limit_reset_at == datetime(2026, 11, 28, 14, 5, tzinfo=UTC)
 
 

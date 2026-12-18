@@ -28,7 +28,7 @@ def _writer_key(root: Path | None) -> str | None:
 
 def _cwd_matches(job: Job, checked: Path) -> bool:
     try:
-        current = Path(job.request.cwd).resolve()
+        current = Path(job.worktree_cwd or job.request.cwd).resolve()
     except (OSError, RuntimeError, ValueError):
         return False
     return _repo_key(current) == _repo_key(checked)

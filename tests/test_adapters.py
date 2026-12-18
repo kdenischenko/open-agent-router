@@ -66,17 +66,30 @@ def test_preamble_read_adds_read_only_rule() -> None:
     assert read.endswith("---\nlook around")
 
 
+def test_preamble_adds_finding_format_only_on_opt_in() -> None:
+    ordinary = with_preamble("review the change", "read")
+    structured = with_preamble("review the change", "read", structured_findings=True)
+
+    assert "agent-router-findings" not in ordinary
+    rules = ordinary.removesuffix("review the change").removesuffix("---\n")
+    assert structured.startswith(rules)
+    assert structured.endswith("---\nreview the change")
+    assert "```agent-router-findings" in structured
+    assert '"severity"' in structured
+    assert '"category"' in structured
+    assert '"claim"' in structured
+    assert '"evidence"' in structured
+    assert "repository-relative" in structured
+    assert "self_reported" in structured
+
+
 @pytest.mark.parametrize(
     "text",
     [
-        "Rate limit exceeded",
-        "rate_limit_error",
         "usage limit reached",
         "Quota exhausted for this month",
         "limit reached, come back later",
         "You've hit your limit · resets 3am (Europe/Berlin)",
-        "Too Many Requests",
-        "HTTP 429",
     ],
 )
 def test_looks_like_limit_signs(text: str) -> None:
@@ -84,10 +97,113 @@ def test_looks_like_limit_signs(text: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "text", ["", "model unavailable", "error 4291", "port 14290 is busy", "no route to host"]
+    "text",
+    [
+        "",
+        "model unavailable",
+        "Rate limit exceeded",
+        "rate_limit_error",
+        "Too Many Requests",
+        "HTTP 429",
+        "error 4291",
+        "port 14290 is busy",
+        "no route to host",
+    ],
 )
 def test_looks_like_limit_ignores_other_errors(text: str) -> None:
     assert not looks_like_limit(text)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "provider rate limit exceeded",
+        "429 Too Many Requests",
+        "rate_limit_error",
+    ],
+)
+def test_provider_rate_limit_is_an_error(message: str) -> None:
+    outcome = settle(exit_code=1, text="", service=[message], stderr="")
+
+    assert outcome.status == "error"
+    assert outcome.limit_reset_at is None
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "429 Too Many Requests: usage limit reached",
+        "rate_limit_error: quota exhausted",
+        "provider rate limit exceeded; limit reached",
+        "429 Too Many Requests: you've hit your limit",
+        "plan credit code 2056: quota exhausted",
+    ],
+)
+def test_provider_rate_limit_with_subscription_wording_stays_a_limit(message: str) -> None:
+    outcome = settle(exit_code=1, text="", service=[message], stderr="")
+
+    assert outcome.status == "limit"
+
+
+def test_provider_rate_limit_with_reported_reset_time_stays_a_limit() -> None:
+    outcome = settle(
+        exit_code=1,
+        text="",
+        service=["429 Too Many Requests; resets at 2026-11-13T15:00:00Z"],
+        stderr="",
+    )
+
+    assert outcome.status == "limit"
+    assert outcome.limit_reset_at == RESET
+
+
+def test_typed_subscription_limit_wins_over_provider_rate_limit() -> None:
+    outcome = settle(
+        exit_code=1,
+        text="",
+        service=["provider request throttled"],
+        stderr="",
+        limit_hint=True,
+        provider_rate_limit_hint=True,
+        limit_reset_at=RESET,
+    )
+
+    assert outcome.status == "limit"
+    assert outcome.limit_reset_at == RESET
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "HTTP 503 Service Unavailable: quota check failed, try again",
+        "HTTP 500 Internal Server Error: usage limit reached",
+        "HTTP 502 Bad Gateway: quota exhausted",
+        "HTTP 504 Gateway Timeout: you've hit your limit",
+        "internal server error: quota check failed",
+        "bad gateway: quota check failed",
+        "service unavailable: quota check failed",
+        "gateway timeout: quota check failed",
+    ],
+)
+def test_provider_server_error_with_subscription_wording_is_an_error(message: str) -> None:
+    outcome = settle(exit_code=1, text="", service=[message], stderr="")
+
+    assert outcome.status == "error"
+    assert outcome.limit_reset_at is None
+
+
+def test_typed_subscription_limit_wins_over_provider_server_error() -> None:
+    outcome = settle(
+        exit_code=1,
+        text="",
+        service=["HTTP 503 Service Unavailable: plan credit code 2056"],
+        stderr="",
+        limit_hint=True,
+        limit_reset_at=RESET,
+    )
+
+    assert outcome.status == "limit"
+    assert outcome.limit_reset_at == RESET
 
 
 # --- command assembly -----------------------------------------------------------------
@@ -272,6 +388,68 @@ def test_adapters_declare_progress_reporting(name: str, expected: bool) -> None:
     assert load_harness(name).adapter.reports_progress is expected
 
 
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("claude", False),
+        ("kimi", True),
+        ("opencode", False),
+        ("cline", False),
+        ("codex", True),
+        ("zcode", False),
+    ],
+)
+def test_adapters_declare_resume_support(name: str, expected: bool) -> None:
+    assert load_harness(name).adapter.supports_resume is expected
+
+
+@pytest.mark.parametrize(
+    ("name", "model_report", "work_state"),
+    [
+        ("claude", False, False),
+        ("kimi", False, True),
+        ("opencode", False, False),
+        ("cline", False, False),
+        ("codex", False, True),
+        ("zcode", True, True),
+    ],
+)
+def test_adapters_declare_model_report_and_work_state_support(
+    name: str, model_report: bool, work_state: bool
+) -> None:
+    adapter = load_harness(name).adapter
+    assert adapter.supports_model_report is model_report
+    assert adapter.supports_work_state is work_state
+
+
+@pytest.mark.parametrize(
+    ("name", "option"),
+    [
+        ("claude", "--resume"),
+        ("kimi", "--session"),
+        ("codex", "resume"),
+    ],
+)
+def test_build_uses_the_native_one_shot_resume_option(name: str, option: str) -> None:
+    inv = load_harness(name).adapter.build(
+        "TEXT", "read", "model", EXE, PROMPT_FILE, resume_session="session-1"
+    )
+
+    index = inv.argv.index(option)
+    assert inv.argv[index + 1] == "session-1"
+    if name == "codex":
+        assert inv.argv[-3:] == ("resume", "session-1", "-")
+
+
+@pytest.mark.parametrize("name", ["opencode", "cline", "zcode"])
+def test_unconfirmed_adapters_reject_resume(name: str, prompt_file: Path) -> None:
+    model = "provider/model" if name == "cline" else "model"
+    with pytest.raises(ValueError):
+        load_harness(name).adapter.build(
+            "TEXT", "read", model, EXE, prompt_file, resume_session="session-1"
+        )
+
+
 # --- parsing: kimi --------------------------------------------------------------------
 
 
@@ -291,8 +469,8 @@ def kimi_stdout(session_id: str) -> str:
     return sample("kimi_ok.jsonl").replace("session_<id>", escaped_id)
 
 
-def write_kimi_wire(home: Path, session_id: str, lines: list[str]) -> Path:
-    wire = home / "sessions" / "wd_example" / session_id / "agents" / "main" / "wire.jsonl"
+def write_kimi_wire(home: Path, session_id: str, lines: list[str], agent: str = "main") -> Path:
+    wire = home / "sessions" / "wd_example" / session_id / "agents" / agent / "wire.jsonl"
     wire.parent.mkdir(parents=True)
     wire.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return wire
@@ -311,6 +489,42 @@ def test_kimi_sums_usage_records_from_all_agents(tmp_path: Path) -> None:
     assert outcome == RunOutcome(
         "ok", text="done", tokens_in=738, tokens_out=31, session_id=session_id
     )
+
+
+def test_kimi_resume_counts_only_usage_appended_by_the_current_turn(tmp_path: Path) -> None:
+    session_id = "session_EXAMPLE"
+    main = write_kimi_wire(
+        tmp_path,
+        session_id,
+        [usage_line(inputOther=100, inputCacheRead=20, inputCacheCreation=3, output=7)],
+    )
+    helper = write_kimi_wire(
+        tmp_path,
+        session_id,
+        [usage_line(inputOther=50, inputCacheRead=10, inputCacheCreation=0, output=5)],
+        agent="helper",
+    )
+    adapter = KimiAdapter(tmp_path)
+    first = adapter.parse(kimi_stdout(session_id), "", 0)
+    assert (first.tokens_in, first.tokens_out) == (183, 12)
+
+    adapter.build("TEXT", "read", "model", EXE, PROMPT_FILE, resume_session=session_id)
+    with main.open("a", encoding="utf-8") as lines:
+        lines.write(usage_line(inputOther=10, inputCacheRead=2, inputCacheCreation=1, output=4))
+        lines.write("\n")
+    with helper.open("a", encoding="utf-8") as lines:
+        lines.write(usage_line(inputOther=20, inputCacheRead=0, inputCacheCreation=0, output=6))
+        lines.write("\n")
+    write_kimi_wire(
+        tmp_path,
+        session_id,
+        [usage_line(inputOther=30, inputCacheRead=0, inputCacheCreation=0, output=8)],
+        agent="new-subagent",
+    )
+
+    second = adapter.parse(kimi_stdout(session_id), "", 0)
+
+    assert (second.tokens_in, second.tokens_out) == (63, 18)
 
 
 def test_kimi_missing_usage_key_counts_as_zero(tmp_path: Path) -> None:
@@ -443,9 +657,9 @@ def test_kimi_limit_sample() -> None:
     assert outcome.error
 
 
-def test_kimi_limit_in_non_json_stdout_line() -> None:
+def test_kimi_provider_rate_limit_in_non_json_stdout_line() -> None:
     outcome = kimi.parse("Error: 429 Too Many Requests\n", "", 1)
-    assert outcome.status == "limit" and outcome.limit_reset_at is None
+    assert outcome.status == "error" and outcome.limit_reset_at is None
 
 
 def test_kimi_final_line() -> None:
@@ -537,6 +751,7 @@ def test_opencode_error_event() -> None:
 def test_opencode_model_unavailable_is_reported() -> None:
     outcome = opencode.parse(sample("opencode_error.jsonl"), "", 1)
     assert outcome.status == "error" and outcome.model_unavailable
+    assert outcome.refusal == "model_unavailable"
 
 
 def test_opencode_model_unavailable_from_stderr_line() -> None:
@@ -563,9 +778,36 @@ def test_opencode_model_unavailable_match_is_case_insensitive() -> None:
 def test_opencode_other_errors_are_not_model_unavailable(stdout: str, stderr: str) -> None:
     outcome = opencode.parse(stdout + ("\n" if stdout else ""), stderr, 1)
     assert outcome.status == "error" and not outcome.model_unavailable
+    assert outcome.refusal is None
 
 
-def test_settle_limit_does_not_report_model_unavailable() -> None:
+def test_free_text_model_unavailable_has_no_refusal_class() -> None:
+    outcome = settle(
+        exit_code=1,
+        text="",
+        service=["model unavailable", "provider.no-route without a structured error"],
+        stderr="",
+    )
+
+    assert outcome.status == "error"
+    assert outcome.refusal is None
+    assert not outcome.model_unavailable
+
+
+def test_typed_refusal_overrides_zero_exit_with_partial_text() -> None:
+    outcome = settle(
+        exit_code=0,
+        text="partial answer",
+        service=[],
+        stderr="",
+        refusal_hint="content_refused",
+    )
+
+    assert outcome.status == "error"
+    assert outcome.refusal == "content_refused"
+
+
+def test_typed_model_unavailable_takes_precedence_over_limit_text() -> None:
     outcome = settle(
         exit_code=1,
         text="",
@@ -573,7 +815,22 @@ def test_settle_limit_does_not_report_model_unavailable() -> None:
         stderr="",
         model_unavailable_hint=True,
     )
-    assert outcome.status == "limit" and not outcome.model_unavailable
+
+    assert outcome.status == "error"
+    assert outcome.refusal == "model_unavailable"
+
+
+def test_typed_content_refusal_takes_precedence_over_limit_text() -> None:
+    outcome = settle(
+        exit_code=1,
+        text="",
+        service=["provider.invalid-request: security_audit_fail", "quota exceeded"],
+        stderr="",
+        refusal_hint="content_refused",
+    )
+
+    assert outcome.status == "error"
+    assert outcome.refusal == "content_refused"
 
 
 @pytest.mark.parametrize(
@@ -683,11 +940,11 @@ def test_opencode_limit_sample_by_error_type() -> None:
     assert outcome.error is not None and outcome.error.startswith("provider.quota-exceeded")
 
 
-def test_opencode_limit_by_error_message() -> None:
+def test_opencode_provider_rate_limit_by_error_message() -> None:
     line = json.dumps(
         {"type": "error", "error": {"type": "provider.http", "message": "429 Too Many Requests"}}
     )
-    assert opencode.parse(line + "\n", "", 1).status == "limit"
+    assert opencode.parse(line + "\n", "", 1).status == "error"
 
 
 # --- parsing: claude ------------------------------------------------------------------
@@ -762,15 +1019,85 @@ def test_claude_final_line_is_result_event() -> None:
 
 
 @pytest.mark.parametrize(
-    ("result_fields", "rate_limit_status", "expected_reset"),
+    "result_fields",
+    [{"api_error_status": 429}, {"api_error_type": "rate_limit_error"}],
+)
+def test_claude_stream_provider_rate_limit_is_an_error(result_fields: dict) -> None:
+    result = {
+        "type": "result",
+        "subtype": "error_during_execution",
+        "is_error": True,
+        "result": "provider request throttled",
+        **result_fields,
+    }
+
+    outcome = claude.parse(json.dumps(result), "", 1)
+
+    assert outcome.status == "error"
+    assert outcome.error == "provider request throttled"
+    assert outcome.limit_reset_at is None
+
+
+@pytest.mark.parametrize(
+    "result_fields",
     [
-        ({"api_error_status": 429}, "allowed", None),
-        ({"api_error_type": "rate_limit_error"}, "allowed", None),
-        ({}, "rejected", datetime.fromtimestamp(1795389000, UTC)),
+        {"api_error_status": 500},
+        {"api_error_status": 503},
+        {"api_error_status": 529},
+        {"api_error_type": "api_error"},
+        {"api_error_type": "overloaded_error"},
+    ],
+)
+def test_claude_stream_provider_server_error_with_quota_wording_is_an_error(
+    result_fields: dict,
+) -> None:
+    result = {
+        "type": "result",
+        "subtype": "error_during_execution",
+        "is_error": True,
+        "result": "quota check failed; retry at 2026-11-13T15:00:00Z",
+        **result_fields,
+    }
+
+    outcome = claude.parse(json.dumps(result), "", 1)
+
+    assert outcome.status == "error"
+    assert outcome.error == "quota check failed; retry at 2026-11-13T15:00:00Z"
+    assert outcome.limit_reset_at is None
+    assert outcome.refusal is None
+
+
+@pytest.mark.parametrize(
+    ("result_fields", "rate_limit_status", "expected_status", "expected_reset"),
+    [
+        ({"api_error_status": 429}, "allowed", "limit", None),
+        ({"api_error_type": "rate_limit_error"}, "allowed", "limit", None),
+        ({}, "rejected", "limit", datetime.fromtimestamp(1795389000, UTC)),
+        (
+            {"api_error_status": 429},
+            "rejected",
+            "limit",
+            datetime.fromtimestamp(1795389000, UTC),
+        ),
+        (
+            {"api_error_type": "rate_limit_error"},
+            "rejected",
+            "limit",
+            datetime.fromtimestamp(1795389000, UTC),
+        ),
+        (
+            {"api_error_status": 503},
+            "rejected",
+            "limit",
+            datetime.fromtimestamp(1795389000, UTC),
+        ),
     ],
 )
 def test_claude_stream_limit_detection(
-    result_fields: dict, rate_limit_status: str, expected_reset: datetime | None
+    result_fields: dict,
+    rate_limit_status: str,
+    expected_status: str,
+    expected_reset: datetime | None,
 ) -> None:
     # Synthetic input from the observed event schemas; no live exhausted-plan capture exists
     events = [
@@ -788,7 +1115,7 @@ def test_claude_stream_limit_detection(
     ]
     stdout = "\n".join(json.dumps(event) for event in events)
     outcome = claude.parse(stdout, "", 1)
-    assert outcome.status == "limit"
+    assert outcome.status == expected_status
     assert outcome.error == "You've hit your limit · resets 3am (Europe/Berlin)"
     assert outcome.limit_reset_at == expected_reset
 
@@ -877,8 +1204,27 @@ def test_opencode_content_rejection_is_reported() -> None:
 
     assert outcome.status == "error"
     assert outcome.content_rejected
+    assert outcome.refusal == "content_refused"
     assert not outcome.model_unavailable
     assert "security_audit_fail" in (outcome.error or "")
+
+
+def test_opencode_content_rejection_requires_the_typed_marker() -> None:
+    line = json.dumps(
+        {
+            "type": "error",
+            "error": {
+                "type": "provider.invalid-request",
+                "message": "the text security_audit_fail alone is not a provider code",
+            },
+        }
+    )
+
+    outcome = opencode.parse(line + "\n", "", 1)
+
+    assert outcome.status == "error"
+    assert outcome.refusal is None
+    assert not outcome.content_rejected
 
 
 def test_opencode_other_invalid_request_is_not_a_content_rejection() -> None:

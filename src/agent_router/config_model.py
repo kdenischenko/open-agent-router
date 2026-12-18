@@ -6,7 +6,7 @@ import hashlib
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import date, timedelta
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Literal
@@ -67,6 +67,15 @@ class PoolUsage:
 
 
 @dataclass(frozen=True)
+class PoolRenewal:
+    """A pool's [pools.renewal] sub-table: its manually configured billing cycle."""
+
+    renews_on: date
+    period: Literal["monthly", "yearly"] = "monthly"
+    warn_before_days: int = 7
+
+
+@dataclass(frozen=True)
 class Window:
     id: str
     duration: Duration
@@ -102,7 +111,9 @@ class Pool:
     model_limits: Mapping[str, float] = field(default_factory=dict)
     model_limits_date: str | None = None
     usage: PoolUsage = field(default_factory=PoolUsage)
+    renewal: PoolRenewal | None = None
     max_parallel: int | None = None
+    kind: Literal["subscription", "local"] = "subscription"
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "windows", tuple(self.windows))
@@ -175,6 +186,7 @@ class TaskSettings:
     model_unavailable_cooldown_s: int = 1800
     max_prompt_chars: int = 200_000
     exit_grace_s: int = 60
+    worktree_dir: Path | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "allowed_roots", tuple(self.allowed_roots))
@@ -355,6 +367,7 @@ class Config:
     panel_session_days: int = 30
     mcp_http: bool = True
     auto_update: bool = False
+    restart_command: tuple[str, ...] | None = None
     log_max_bytes: int = DEFAULT_LOG_MAX_BYTES
     log_backup_count: int = DEFAULT_LOG_BACKUP_COUNT
     usage: UsageSettings = field(default_factory=UsageSettings)
