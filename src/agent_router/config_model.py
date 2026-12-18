@@ -113,6 +113,7 @@ class Pool:
     usage: PoolUsage = field(default_factory=PoolUsage)
     renewal: PoolRenewal | None = None
     max_parallel: int | None = None
+    kind: Literal["subscription", "local"] = "subscription"
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "windows", tuple(self.windows))
@@ -366,6 +367,7 @@ class Config:
     panel_session_days: int = 30
     mcp_http: bool = True
     auto_update: bool = False
+    restart_command: tuple[str, ...] | None = None
     log_max_bytes: int = DEFAULT_LOG_MAX_BYTES
     log_backup_count: int = DEFAULT_LOG_BACKUP_COUNT
     usage: UsageSettings = field(default_factory=UsageSettings)

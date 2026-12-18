@@ -63,6 +63,23 @@ def test_preamble_read_adds_read_only_rule() -> None:
     assert read.endswith("---\nlook around")
 
 
+def test_preamble_adds_finding_format_only_on_opt_in() -> None:
+    ordinary = with_preamble("review the change", "read")
+    structured = with_preamble("review the change", "read", structured_findings=True)
+
+    assert "agent-router-findings" not in ordinary
+    rules = ordinary.removesuffix("review the change").removesuffix("---\n")
+    assert structured.startswith(rules)
+    assert structured.endswith("---\nreview the change")
+    assert "```agent-router-findings" in structured
+    assert '"severity"' in structured
+    assert '"category"' in structured
+    assert '"claim"' in structured
+    assert '"evidence"' in structured
+    assert "repository-relative" in structured
+    assert "self_reported" in structured
+
+
 @pytest.mark.parametrize(
     "text",
     [
@@ -246,6 +263,68 @@ def test_adapters_declare_progress_reporting(name: str, expected: bool) -> None:
     assert load_harness(name).adapter.reports_progress is expected
 
 
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("claude", False),
+        ("kimi", True),
+        ("opencode", False),
+        ("cline", False),
+        ("codex", True),
+        ("zcode", False),
+    ],
+)
+def test_adapters_declare_resume_support(name: str, expected: bool) -> None:
+    assert load_harness(name).adapter.supports_resume is expected
+
+
+@pytest.mark.parametrize(
+    ("name", "model_report", "work_state"),
+    [
+        ("claude", False, False),
+        ("kimi", False, True),
+        ("opencode", False, False),
+        ("cline", False, False),
+        ("codex", False, True),
+        ("zcode", True, True),
+    ],
+)
+def test_adapters_declare_model_report_and_work_state_support(
+    name: str, model_report: bool, work_state: bool
+) -> None:
+    adapter = load_harness(name).adapter
+    assert adapter.supports_model_report is model_report
+    assert adapter.supports_work_state is work_state
+
+
+@pytest.mark.parametrize(
+    ("name", "option"),
+    [
+        ("claude", "--resume"),
+        ("kimi", "--session"),
+        ("codex", "resume"),
+    ],
+)
+def test_build_uses_the_native_one_shot_resume_option(name: str, option: str) -> None:
+    inv = load_harness(name).adapter.build(
+        "TEXT", "read", "model", EXE, PROMPT_FILE, resume_session="session-1"
+    )
+
+    index = inv.argv.index(option)
+    assert inv.argv[index + 1] == "session-1"
+    if name == "codex":
+        assert inv.argv[-3:] == ("resume", "session-1", "-")
+
+
+@pytest.mark.parametrize("name", ["opencode", "cline", "zcode"])
+def test_unconfirmed_adapters_reject_resume(name: str, prompt_file: Path) -> None:
+    model = "provider/model" if name == "cline" else "model"
+    with pytest.raises(ValueError):
+        load_harness(name).adapter.build(
+            "TEXT", "read", model, EXE, prompt_file, resume_session="session-1"
+        )
+
+
 # --- parsing: kimi --------------------------------------------------------------------
 
 
@@ -265,8 +344,8 @@ def kimi_stdout(session_id: str) -> str:
     return sample("kimi_ok.jsonl").replace("session_<id>", escaped_id)
 
 
-def write_kimi_wire(home: Path, session_id: str, lines: list[str]) -> Path:
-    wire = home / "sessions" / "wd_example" / session_id / "agents" / "main" / "wire.jsonl"
+def write_kimi_wire(home: Path, session_id: str, lines: list[str], agent: str = "main") -> Path:
+    wire = home / "sessions" / "wd_example" / session_id / "agents" / agent / "wire.jsonl"
     wire.parent.mkdir(parents=True)
     wire.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return wire
@@ -285,6 +364,42 @@ def test_kimi_sums_usage_records_from_all_agents(tmp_path: Path) -> None:
     assert outcome == RunOutcome(
         "ok", text="done", tokens_in=738, tokens_out=31, session_id=session_id
     )
+
+
+def test_kimi_resume_counts_only_usage_appended_by_the_current_turn(tmp_path: Path) -> None:
+    session_id = "session_EXAMPLE"
+    main = write_kimi_wire(
+        tmp_path,
+        session_id,
+        [usage_line(inputOther=100, inputCacheRead=20, inputCacheCreation=3, output=7)],
+    )
+    helper = write_kimi_wire(
+        tmp_path,
+        session_id,
+        [usage_line(inputOther=50, inputCacheRead=10, inputCacheCreation=0, output=5)],
+        agent="helper",
+    )
+    adapter = KimiAdapter(tmp_path)
+    first = adapter.parse(kimi_stdout(session_id), "", 0)
+    assert (first.tokens_in, first.tokens_out) == (183, 12)
+
+    adapter.build("TEXT", "read", "model", EXE, PROMPT_FILE, resume_session=session_id)
+    with main.open("a", encoding="utf-8") as lines:
+        lines.write(usage_line(inputOther=10, inputCacheRead=2, inputCacheCreation=1, output=4))
+        lines.write("\n")
+    with helper.open("a", encoding="utf-8") as lines:
+        lines.write(usage_line(inputOther=20, inputCacheRead=0, inputCacheCreation=0, output=6))
+        lines.write("\n")
+    write_kimi_wire(
+        tmp_path,
+        session_id,
+        [usage_line(inputOther=30, inputCacheRead=0, inputCacheCreation=0, output=8)],
+        agent="new-subagent",
+    )
+
+    second = adapter.parse(kimi_stdout(session_id), "", 0)
+
+    assert (second.tokens_in, second.tokens_out) == (63, 18)
 
 
 def test_kimi_missing_usage_key_counts_as_zero(tmp_path: Path) -> None:

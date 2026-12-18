@@ -103,7 +103,7 @@ running; run it again or use `--timeout`.
 Pass `--allowed-root` for every directory the gateway may run jobs in. It is added to
 `tasks.allowed_roots` in `config.toml`: on the first run `init` creates the file from the
 template, on later runs it updates the existing config — nothing is overwritten. A running
-gateway reads `config.toml` only at start, so restart `agent-router serve` after adding a root. Without the
+gateway reads `config.toml` only at start, so run `agent-router restart --drain` after adding a root. Without the
 option, an empty `allowed_roots` denies all jobs and `init` prints the command with your
 current directory. Ready-made configs for typical setups are in [`docs/examples/`](examples/). To use one,
 run `agent-router init` once, copy the example over the `config.toml` at the path printed by
@@ -401,6 +401,14 @@ Open the file whose path was printed by `init`. At minimum, configure the follow
    show the route as excluded with `model unavailable, retry after <local time>`, and a route the
    caller pinned still runs.
 
+   A timeout on a route in a local pool also takes that route out of rotation for
+   `tasks.model_unavailable_cooldown_s`, even when a hang produces no model-unavailable report.
+   The attempt remains a `timeout`, with the usual failed/partial job result and no retry within
+   that job. Later automatically routed jobs fall back to another eligible route, including a
+   subscription route. Until the cooldown ends, `advice` and the dashboard show
+   `local route timed out, retry after <local time>` unless a model-unavailable report applies;
+   a caller-pinned route still runs, and the route is available again after the cooldown.
+
    Kimi Code is silent while it writes a long answer or waits for a subagent; Codex is silent
    while the model reasons; ZCode is silent while a tool runs. All three adapters declare
    `quiet_while_working`, so for kimi, codex and zcode
@@ -676,6 +684,36 @@ Open the file whose path was printed by `init`. At minimum, configure the follow
     published, so a webhook sink tells you when a classifier starts failing and when it recovers.
     After a start only checks that are not `ok` are announced.
 
+13. **Local pool (optional).** OpenCode can run cheap read jobs on an Ollama model without a
+    subscription pool. Configure the provider and pull the model in Ollama first, then add a
+    windowless pool and a route; the model uses OpenCode's `provider/model` form:
+
+    ```toml
+    [[pools]]
+    id = "ollama"
+    title = "Local Ollama"
+    kind = "local"
+    priority = -10
+
+    [[routes]]
+    id = "opencode/ollama"
+    pool = "ollama"
+    backend = "opencode"
+    model = "ollama/qwen3:4b"
+    tiers = ["cheap"]
+    modes = ["read"]
+    quality = 2
+    max_parallel = 1
+    ```
+
+    Lower numeric `priority` wins, so this route is preferred to subscription routes at their
+    default priority 0. At equal priority, a subscription with known pace outranks a windowless
+    local pool. The optional positive `max_parallel` limits active attempts on this route; when it
+    is full, automatic selection tries another eligible route. A caller-pinned route waits for
+    capacity instead. Executable checks and the existing error/model/local-timeout cooldowns control
+    local availability; no separate health-check setup is needed. A windowless local pool has no
+    usage pace, reserve, calibration, or subscription-window accounting.
+
 For more about pools, model groups, `priority`, and `weight`, see “How to add a subscription or
 harness” in [README](../README.md).
 
@@ -737,6 +775,56 @@ agent-router serve
 
 The gateway listens only on `127.0.0.1:8787` (the port is `server.port`).
 
+**Apply a config change without losing running jobs.** Edit `config.toml`, then run:
+
+```powershell
+agent-router restart --drain --timeout 2h
+```
+
+The command uses the admin token from the gateway home. It pauses new attempt starts, but still
+accepts submissions and leaves queued jobs intact. Running attempts finish without cancellation.
+The old gateway then exits, and the command waits for its process to die before starting a
+replacement. The replacement inherits `AGENT_ROUTER_HOME` and uses the same `serve --port`
+arguments as the old process; queued jobs start there as they do after any gateway restart.
+Without `--timeout`, the drain wait has no time limit. A span such as `45m`, `2h` or `3h20m`
+bounds it. On timeout the command lists the running job ids and exits with an error; no replacement
+starts, and the same gateway resumes starting attempts. Interrupting the command with Ctrl+C or a
+closed terminal while it waits for the drain also resumes the gateway without a replacement; the
+gateway checks for disconnection every 0.1 seconds. While waiting, `status`, `advice`, `/healthz`
+and the dashboard show `draining` and the running job ids.
+
+After the drain succeeds, the command prints `drain complete; waiting for the old gateway process to
+exit`. The old process is then committed to exit and the process handoff wait has no time limit: an
+in-flight request can keep that process alive after the last attempt finishes. Do not close the
+terminal or kill the command during this handoff. Ctrl+C is ignored while the old process exits; if
+starting the replacement is interrupted, the command prints a recovery command. If the command is
+killed, check `agent-router status` and start `agent-router serve` with the same gateway home and
+port if the gateway is unavailable.
+
+The command reports `gateway restarted` only after the replacement answers `/healthz`. If the
+replacement does not answer within 300 seconds, the command reports that it may still be starting
+and asks you to check `agent-router status` and `serve.log`.
+
+The default replacement is `agent-router serve` from the running installation. It starts in a new
+session on POSIX and detached with no console window on Windows. To use a launcher instead, set an
+argument list in the running gateway's config:
+
+```toml
+[server]
+restart_command = ["wscript.exe", "C:/gateway-home/start-hidden.vbs"]
+```
+
+The command appends `serve` and any original `--port <port>` arguments to this list. The launcher
+must forward all of them to `agent-router` and preserve `AGENT_ROUTER_HOME`; a script that always
+runs only `serve` does not preserve a command-line port override. The setting itself is read at
+gateway start. Launcher setup is only needed to reproduce a custom autostart mechanism: the
+built-in Windows start is already hidden.
+
+With the Linux `systemd --user` example below, the clean old-process exit does not rely on
+`Restart=on-failure`: the `restart` command itself starts the detached replacement. That replacement
+is not the unit's tracked main process. Keep this distinction in mind when using `systemctl` to
+inspect or stop it; a custom launcher is required if the replacement must be supervised by systemd.
+
 **Start automatically when you sign in to Windows without a console window.** Administrator rights
 are not required. Create `start-hidden.vbs` in the gateway home directory:
 
@@ -776,7 +864,7 @@ Open any of them as UTF-8 text, or read one with `Get-Content -Encoding UTF8 .\s
 in PowerShell or `less serve.log.1` on Linux.
 
 Set `log_max_bytes` (default `5242880`, or 5 MiB) and `log_backup_count` (default `3`) under
-`[server]` in `config.toml`, then restart the gateway. Both values are integers.
+`[server]` in `config.toml`, then run `agent-router restart --drain`. Both values are integers.
 Set the size to `0` to disable rotation, and keep the backup count at `1` or higher.
 A record larger than the configured size is shortened in the file. On Windows, an open
 reader of the active log can temporarily block rotation. The gateway keeps appending and
@@ -944,8 +1032,15 @@ starts at once. Without `--no-wait`, `run` waits up to 100 seconds and prints
 when the job awaits approval; for longer jobs, use `agent-router wait <id> --timeout 1500`.
 Without a decision the approval expires after `tasks.approval_timeout_s` (default 600 s): the
 job ends as `declined` with error `approval_expired` and does not move to another route.
-A writing job uses `--mode write`; check its changes yourself with `git diff`. Rate the result
-with `agent-router rate <id> good|bad|partial`. Ratings are used by `classifier report` and
+A writing job uses `--mode write`; check its changes yourself with `git diff`. To continue the
+harness session of a completed job, use `agent-router run --resume-of <job-id> "Follow up"` with
+the same `--cwd` and `--caller`. The follow-up inherits the original route; `--route` may only
+repeat it. Codex and Kimi Code support this native one-shot resume; Claude Code, Cline, OpenCode
+and ZCode do not. An invalid lineage is rejected with `bad_resume_of`. An unsupported harness ends
+with `resume_unavailable` before launch; a session the harness cannot resume ends with the same
+error after its attempt. Neither case tries another route or starts a fresh session. Rate the
+result with `agent-router rate <id> good|bad|partial`.
+Ratings are used by `classifier report` and
 `agent-router export`. The dashboard job page refreshes itself, shows the error, and lets
 you rate a finished job. Attempt, token, cost and duration totals, a per-attempt timeline,
 and expandable prompt, result and output blocks keep the details together; copy buttons

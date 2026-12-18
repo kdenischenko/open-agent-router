@@ -57,6 +57,9 @@ test declares that dependency, for example with the `requires_git` marker or a c
   `unknown route: x`.
 - **Docs follow behavior.** A change in behavior updates `README.md`, `docs/INSTALL.md` or
   `docs/DESIGN.md` in the same pull request if they describe it.
+- **Feature ledger.** A change that alters a feature listed in
+  [`docs/FEATURES.md`](docs/FEATURES.md) updates its row in the same commit and removes the row
+  only when the feature has no caveat left.
 - **Comments explain what and why**, not the history of the change.
 - **Nothing personal or secret** in the repository: no e-mail addresses, tokens, `.env` files, real
   paths with user names. `tests/test_hygiene.py` checks the obvious cases.

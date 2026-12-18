@@ -263,6 +263,39 @@ def test_pool_without_pace_window_is_rejected(tmp_path: Path, config_module) -> 
         load_text(tmp_path, config_module, text)
 
 
+def test_local_pool_without_windows_is_accepted(tmp_path: Path, config_module) -> None:
+    config = load_text(
+        tmp_path,
+        config_module,
+        """\
+[[pools]]
+id = "local"
+title = "Local models"
+kind = "local"
+priority = -10
+
+[[routes]]
+id = "opencode/local"
+pool = "local"
+backend = "opencode"
+model = "ollama/qwen3:4b"
+tiers = ["cheap"]
+quality = 2
+max_parallel = 1
+""",
+    )
+
+    assert config.pools[0].kind == "local"
+    assert config.pools[0].windows == ()
+    assert config.routes[0].max_parallel == 1
+
+
+@pytest.mark.parametrize("value", [0, -1])
+def test_route_max_parallel_must_be_positive(tmp_path: Path, config_module, value: int) -> None:
+    with pytest.raises(config_module.ConfigError, match=r"max_parallel: must be at least 1"):
+        load_text(tmp_path, config_module, VALID_CONFIG + f"max_parallel = {value}\n")
+
+
 @pytest.mark.parametrize("character", ["&", "|", "^", "%", '"', "\n", "\r"])
 def test_cmd_unsafe_model_is_rejected(tmp_path: Path, config_module, character: str) -> None:
     model = json.dumps(f"bad{character}model")
@@ -770,6 +803,23 @@ def test_default_template_statusline_matches_claude_pool(default_config) -> None
 def test_server_values_out_of_range_are_rejected(tmp_path: Path, config_module, line: str) -> None:
     messages = error_messages(tmp_path, config_module, VALID_CONFIG + f"\n[server]\n{line}\n")
     assert any(line.split()[0] in message for message in messages)
+
+
+def test_server_restart_command_is_an_argument_list(tmp_path: Path, config_module) -> None:
+    text = VALID_CONFIG + '\n[server]\nrestart_command = ["wscript.exe", "start-hidden.vbs"]\n'
+    assert load_text(tmp_path, config_module, text).restart_command == (
+        "wscript.exe",
+        "start-hidden.vbs",
+    )
+
+
+@pytest.mark.parametrize("value", ['"agent-router serve"', "[]", '[""]'])
+def test_server_restart_command_rejects_empty_or_scalar_values(
+    tmp_path: Path, config_module, value: str
+) -> None:
+    text = VALID_CONFIG + f"\n[server]\nrestart_command = {value}\n"
+    messages = error_messages(tmp_path, config_module, text)
+    assert any("server.restart_command" in message for message in messages)
 
 
 def test_empty_agent_router_home_is_ignored(monkeypatch: pytest.MonkeyPatch, config_module) -> None:

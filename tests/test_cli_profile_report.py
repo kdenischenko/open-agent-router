@@ -104,14 +104,17 @@ def test_profile_report_separates_quality_and_technical_failures(profile_home: P
     assert research["low_sample"] is True
 
 
-def test_profile_report_counts_no_route_as_technical_not_quality(profile_home: Path) -> None:
+@pytest.mark.parametrize("error_code", ["no_route", "resume_unavailable"])
+def test_profile_report_counts_prelaunch_failures_as_technical_not_quality(
+    profile_home: Path, error_code: str
+) -> None:
     seed(
         profile_home,
-        "j_no_route",
+        f"j_{error_code}",
         work="ops",
         route=None,
         status="failed",
-        error_code="no_route",
+        error_code=error_code,
         rating="bad",
     )
 

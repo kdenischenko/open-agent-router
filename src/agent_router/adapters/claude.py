@@ -66,6 +66,9 @@ def _limit_reset(rate_limit: dict[str, Any]) -> datetime | None:
 class ClaudeAdapter:
     name = "claude"
     reports_progress = True
+    supports_resume = False
+    supports_model_report = False
+    supports_work_state = False
 
     def build(
         self,
@@ -76,6 +79,7 @@ class ClaudeAdapter:
         prompt_file: Path,
         *,
         sandbox_write_roots: tuple[Path, ...] = (),
+        resume_session: str | None = None,
     ) -> Invocation:
         argv = [
             executable(exe),
@@ -91,6 +95,8 @@ class ClaudeAdapter:
             "project",
             "--strict-mcp-config",
         ]
+        if resume_session is not None:
+            argv += ["--resume", resume_session]
         return Invocation(tuple(argv), stdin_text=text)
 
     def parse(self, stdout: str, stderr: str, exit_code: int | None) -> RunOutcome:

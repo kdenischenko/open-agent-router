@@ -139,6 +139,9 @@ def test_submit_job_parameters_say_what_to_pass() -> None:
             assert "pin route" in description
     assert "review" in submit["review_of"]["description"]
     assert "review" in tools["advice"].input_schema["properties"]["review_of"]["description"]
+    assert "same caller" in submit["resume_of"]["description"]
+    assert "same working directory" in submit["resume_of"]["description"]
+    assert "same route" in submit["resume_of"]["description"]
 
 
 @requires_git
@@ -282,6 +285,17 @@ def test_submit_job_omits_exclude_pools_when_not_given() -> None:
     assert "exclude_pools" not in gateway.calls[0][2]
 
 
+def test_submit_job_sends_resume_of() -> None:
+    gateway = FakeGateway()
+
+    _call(gateway, "submit_job", {"prompt": "p", "cwd": "C:/work/repo", "resume_of": "j_1"})
+
+    method, path, body = gateway.calls[0]
+    assert (method, path) == ("POST", "/api/v1/jobs")
+    assert body["resume_of"] == "j_1"
+    assert "kind" not in body
+
+
 def test_submit_job_sends_review_of_as_a_review() -> None:
     gateway = FakeGateway()
 
@@ -303,6 +317,25 @@ def test_submit_job_omits_review_of_when_not_given() -> None:
     assert "kind" not in body
 
 
+def test_submit_job_sends_structured_findings_only_on_opt_in() -> None:
+    gateway = FakeGateway()
+
+    _call(gateway, "submit_job", {"prompt": "p", "cwd": "C:/work/repo"})
+    _call(
+        gateway,
+        "submit_job",
+        {
+            "prompt": "p",
+            "cwd": "C:/work/repo",
+            "kind": "review",
+            "structured_findings": True,
+        },
+    )
+
+    assert "structured_findings" not in gateway.calls[0][2]
+    assert gateway.calls[1][2]["structured_findings"] is True
+
+
 def test_advice_sends_review_of() -> None:
     gateway = FakeGateway()
 
@@ -311,6 +344,18 @@ def test_advice_sends_review_of() -> None:
     method, path, params = gateway.calls[0]
     assert (method, path) == ("GET", "/api/v1/advice")
     assert params["review_of"] == "j_1"
+
+
+def test_advice_sends_review_kind_and_cwd_for_author_inference() -> None:
+    gateway = FakeGateway()
+
+    result = _call(gateway, "advice", {"kind": "review", "cwd": "C:/work/repo"})
+
+    assert not result.is_error
+    method, path, params = gateway.calls[0]
+    assert (method, path) == ("GET", "/api/v1/advice")
+    assert params["kind"] == "review"
+    assert params["cwd"] == "C:/work/repo"
 
 
 def test_advice_uses_the_mcp_client_as_caller() -> None:
@@ -723,6 +768,8 @@ def test_job_tools_return_compact_results_by_default(name: str) -> None:
         "changed_files_total": 1,
         "no_changes": False,
         "error": None,
+        "resume_of": None,
+        "resumed": False,
     }
 
 
@@ -745,6 +792,34 @@ def test_job_tools_include_a_same_model_review_flag(name: str) -> None:
     payload = _payload(_call(gateway, name, {"job_id": "j_1"}))
 
     assert payload["same_model"] is True
+
+
+@pytest.mark.parametrize("name", ["wait_job", "job_result"])
+def test_job_tools_include_structured_review_findings_and_counts(name: str) -> None:
+    gateway = FakeGateway()
+    findings = [
+        {
+            "severity": "blocker",
+            "category": "correctness",
+            "claim": "empty input is accepted",
+            "evidence": {"files": [], "commands": []},
+            "status": "unverified",
+        }
+    ]
+    gateway.answer = {
+        **_job_answer(),
+        "review_findings": findings,
+        "blockers": 0,
+        "with_evidence": 0,
+        "without_evidence": 1,
+    }
+
+    payload = _payload(_call(gateway, name, {"job_id": "j_1"}))
+
+    assert payload["review_findings"] == findings
+    assert payload["blockers"] == 0
+    assert payload["with_evidence"] == 0
+    assert payload["without_evidence"] == 1
 
 
 @pytest.mark.parametrize("name", ["wait_job", "job_result"])

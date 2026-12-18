@@ -264,6 +264,9 @@ def route(
     confirm: bool = False,
     backend: str = "fake",
     model_key: str | None = None,
+    max_parallel: int | None = None,
+    priority: int | None = None,
+    pool_kind: str = "subscription",
 ) -> dict:
     return {
         "id": id,
@@ -274,6 +277,9 @@ def route(
         "confirm": confirm,
         "backend": backend,
         "model_key": model_key,
+        "max_parallel": max_parallel,
+        "priority": priority,
+        "pool_kind": pool_kind,
     }
 
 
@@ -297,24 +303,30 @@ def config_text(root: Path, routes, tasks: dict, pool_limits) -> str:
     lines += [f'agent-{pool[-1]} = "{pool}"' for pool in pools if pool in ("pool-a", "pool-b")]
     lines.append("")
     for pool in pools:
-        lines += ["[[pools]]", f'id = "{pool}"', f'title = "{pool}"', 'unit = "percent"']
+        pool_kind = next(item["pool_kind"] for item in routes if item["pool"] == pool)
+        lines += ["[[pools]]", f'id = "{pool}"', f'title = "{pool}"']
+        if pool_kind == "local":
+            lines.append('kind = "local"')
+        else:
+            lines.append('unit = "percent"')
         if pool in pool_limits:
             lines.append(f"max_parallel = {pool_limits[pool]}")
         if pool == "pool-a":
             lines += ["reserve = 0.15", 'reserve_tier = "strong"']
-        lines += [
-            "  [[pools.windows]]",
-            '  id = "5h"',
-            '  duration = "5h"',
-            '  kind = "rolling"',
-            '  role = "guard"',
-            "  [[pools.windows]]",
-            '  id = "week"',
-            '  duration = "7d"',
-            '  kind = "fixed"',
-            '  role = "pace"',
-            "",
-        ]
+        if pool_kind == "subscription":
+            lines += [
+                "  [[pools.windows]]",
+                '  id = "5h"',
+                '  duration = "5h"',
+                '  kind = "rolling"',
+                '  role = "guard"',
+                "  [[pools.windows]]",
+                '  id = "week"',
+                '  duration = "7d"',
+                '  kind = "fixed"',
+                '  role = "pace"',
+            ]
+        lines.append("")
     for item in routes:
         lines += [
             "[[routes]]",
@@ -325,10 +337,12 @@ def config_text(root: Path, routes, tasks: dict, pool_limits) -> str:
         ]
         if item.get("model_key") is not None:
             lines.append(f'model_key = "{item["model_key"]}"')
+        if item.get("max_parallel") is not None:
+            lines.append(f"max_parallel = {item['max_parallel']}")
+        if item.get("priority") is not None:
+            lines.append(f"priority = {item['priority']}")
         if item.get("sandbox_write_roots"):
             lines.append("sandbox_write_roots = true")
-        if "max_parallel" in item:
-            lines.append(f"max_parallel = {item['max_parallel']}")
         lines += [
             f"tiers = {json.dumps(item['tiers'])}",
             f"quality = {item['quality']}",
@@ -1505,6 +1519,110 @@ def test_max_parallel_is_respected(make_rig) -> None:
 
 
 @requires_git
+def test_route_capacity_falls_back_and_preserves_writer_lock(make_rig) -> None:
+    executor = ManualExecutor()
+    rig = make_rig(executor, routes=LOCAL_TWO_ROUTES)
+    repo = rig.repo()
+    first = rig.submit(repo, "write", tier="cheap")
+    waiting = rig.submit(repo, "write", tier="cheap")
+    other = rig.submit(rig.repo("other"), "write", tier="cheap")
+
+    rig.tick()
+
+    assert [rig.status(job) for job in (first, waiting, other)] == [
+        "running",
+        "queued",
+        "running",
+    ]
+    assert rig.job(first).route == "local/main"
+    assert rig.job(other).route == "b/main"
+    decision = rig.attempts(other)[0].decision
+    assert decision is not None
+    assert decision["chosen"]["route"] == "b/main"
+    assert [item["route"] for item in decision["candidates"]] == ["b/main"]
+    assert {"route": "local/main", "reason": "route concurrency limit reached (1/1)"} in decision[
+        "excluded"
+    ]
+    executor.run_all()
+    rig.tick()
+    assert rig.status(first) == "completed"
+    assert rig.status(other) == "completed"
+    assert (rig.status(waiting), rig.job(waiting).route) == ("running", "local/main")
+
+
+@requires_git
+def test_advice_and_dispatch_use_same_capacity_fallback(make_rig, tokens) -> None:
+    from agent_router.service import Gateway
+
+    rig = make_rig(ManualExecutor(), routes=LOCAL_TWO_ROUTES)
+    busy = rig.submit(rig.plain("busy"), tier="cheap")
+    fallback = rig.submit(rig.plain("fallback"), tier="cheap")
+    rig.tick()
+    assert (rig.status(busy), rig.job(busy).route) == ("running", "local/main")
+    assert (rig.status(fallback), rig.job(fallback).route) == ("running", "b/main")
+
+    gateway = Gateway(
+        rig.config,
+        rig.store,
+        rig.clock,
+        tokens,
+        home=rig.home,
+        tz=rig.dispatcher.tz,
+        bus=rig.bus,
+        dispatcher=rig.dispatcher,
+    )
+    decision = gateway.advise("cheap", None)
+
+    assert [choice.route.id for choice in decision.chosen] == ["b/main"]
+    excluded = {item.route.id: item.reason for item in decision.excluded}
+    assert excluded["local/main"] == "route concurrency limit reached (1/1)"
+
+
+@requires_git
+def test_only_route_at_capacity_waits_instead_of_failing(make_rig) -> None:
+    executor = ManualExecutor()
+    routes = (
+        route(
+            "local/main",
+            "pool-local",
+            5,
+            tiers=("cheap",),
+            max_parallel=1,
+            pool_kind="local",
+        ),
+    )
+    rig = make_rig(executor, routes=routes)
+    first = rig.submit(rig.plain(), tier="cheap")
+    second = rig.submit(rig.plain(), tier="cheap")
+
+    rig.tick()
+
+    assert rig.status(first) == "running"
+    assert (rig.status(second), rig.job(second).error_code) == ("queued", None)
+    executor.run_all()
+    rig.tick()
+    assert rig.status(first) == "completed"
+    assert (rig.status(second), rig.job(second).route) == ("running", "local/main")
+
+
+@requires_git
+def test_pinned_route_at_capacity_waits_without_fallback(make_rig) -> None:
+    executor = ManualExecutor()
+    rig = make_rig(executor, routes=LOCAL_TWO_ROUTES)
+    first = rig.submit(rig.plain(), tier="cheap")
+    pinned = rig.submit(rig.plain(), tier="cheap", route="local/main")
+
+    rig.tick()
+
+    assert rig.status(first) == "running"
+    assert (rig.status(pinned), rig.job(pinned).error_code) == ("queued", None)
+    executor.run_all()
+    rig.tick()
+    assert rig.status(first) == "completed"
+    assert (rig.status(pinned), rig.job(pinned).route) == ("running", "local/main")
+
+
+@requires_git
 def test_reader_behind_sixty_blocked_writers_starts_same_tick(make_rig) -> None:
     rig = make_rig(ManualExecutor())
     repo = rig.repo()
@@ -2597,6 +2715,82 @@ def test_cancel_after_completion_keeps_terminal_status(make_rig) -> None:
     rig.tick()
     done = rig.job(job)
     assert done.status == "completed" and not done.cancel_requested
+
+
+# --- drain, vanished directory and shutdown ------------------------------------------------
+
+
+def test_drain_waits_for_running_attempt_without_starting_another(make_rig) -> None:
+    executor = concurrent.futures.ThreadPoolExecutor(max_workers=2)
+    release = threading.Event()
+    step = Step(release=release)
+    rig = make_rig(executor, max_parallel=1)
+    rig.runner.add(step, Step())
+    running = rig.submit(rig.plain("running"))
+    queued = rig.submit(rig.plain("queued"))
+    try:
+        rig.tick()
+        assert step.started.wait(5)
+        assert rig.dispatcher.begin_drain() is True
+        accepted = rig.submit(rig.plain("accepted-during-drain"))
+        drained: list[bool] = []
+        waiter = threading.Thread(
+            target=lambda: drained.append(rig.dispatcher.wait_for_drain(None))
+        )
+        waiter.start()
+
+        rig.tick()
+
+        assert waiter.is_alive()
+        assert rig.status(running) == "running"
+        assert rig.status(queued) == "queued"
+        assert rig.status(accepted) == "queued"
+        assert len(rig.runner.calls) == 1
+        assert not rig.runner.calls[0].cancel.is_set()
+        assert rig.dispatcher.drain_state() == {
+            "status": "draining",
+            "running_jobs": [running.id],
+        }
+
+        release.set()
+        future = rig.dispatcher._active[running.id].future
+        assert future is not None
+        future.result(timeout=5)
+        rig.tick()
+        waiter.join(5)
+
+        assert drained == [True]
+        assert rig.status(running) == "completed"
+        assert rig.status(queued) == "queued"
+        assert rig.status(accepted) == "queued"
+        assert len(rig.runner.calls) == 1
+    finally:
+        release.set()
+        executor.shutdown(wait=True, cancel_futures=True)
+
+
+def test_drain_timeout_cancellation_resumes_queued_attempts(make_rig) -> None:
+    executor = ManualExecutor()
+    rig = make_rig(executor, max_parallel=1)
+    rig.runner.add(Step(), Step())
+    first = rig.submit(rig.plain("first"))
+    second = rig.submit(rig.plain("second"))
+    rig.tick()
+    rig.dispatcher.begin_drain()
+
+    assert rig.dispatcher.wait_for_drain(0) is False
+    rig.tick()
+    assert rig.status(second) == "queued"
+
+    rig.dispatcher.cancel_drain()
+    executor.run_all()
+    rig.tick()
+    executor.run_all()
+    rig.tick()
+
+    assert rig.status(first) == "completed"
+    assert rig.status(second) == "completed"
+    assert rig.dispatcher.drain_state() == {"status": "ok", "running_jobs": []}
 
 
 # --- vanished directory and shutdown ------------------------------------------------------
@@ -4178,6 +4372,18 @@ def test_no_route_without_caller_pool_has_no_hint(make_rig) -> None:
 # --- executor error: fallback and route health ------------------------------------------
 
 TWO_ROUTES = (route("a/main", "pool-a", 5), route("b/main", "pool-b", 4))
+LOCAL_TWO_ROUTES = (
+    route(
+        "local/main",
+        "pool-local",
+        5,
+        tiers=("cheap", "standard"),
+        max_parallel=1,
+        priority=-10,
+        pool_kind="local",
+    ),
+    route("b/main", "pool-b", 4, tiers=("cheap", "standard")),
+)
 
 
 @pytest.mark.parametrize(
@@ -4241,6 +4447,78 @@ def reviewed(rig: Rig, route_id: str = "a/main") -> Job:
     rig.tick(2)
     assert rig.status(author) == "completed"
     return author
+
+
+def test_structured_review_findings_are_persisted_with_the_original_text(make_rig) -> None:
+    rig = make_rig()
+    block = {
+        "findings": [
+            {
+                "severity": "blocker",
+                "category": "correctness",
+                "claim": "empty input is not rejected",
+                "evidence": {"files": [{"path": "src/parser.py", "lines": "8-9"}]},
+            },
+            {
+                "severity": "blocker",
+                "category": "test_gap",
+                "claim": "the empty-input case has no test",
+                "evidence": {"files": [], "commands": []},
+            },
+        ]
+    }
+    review_text = "Review prose\n```agent-router-findings\n" + json.dumps(block) + "\n```"
+    rig.runner.add(Step("ok:" + review_text))
+
+    review = rig.submit(rig.plain(), kind="review", structured_findings=True)
+    rig.tick(2)
+
+    done = rig.job(review)
+    assert done.status == "completed"
+    assert (done.text or "").replace("\r\n", "\n") == review_text
+    assert done.review_findings is not None and len(done.review_findings) == 2
+    assert [item.status for item in done.review_findings] == ["reported", "unverified"]
+    prompt = (rig.home / "jobs" / review.id / "prompt.md").read_text(encoding="utf-8")
+    assert "```agent-router-findings" in prompt
+
+
+def test_review_block_is_not_requested_or_parsed_without_opt_in(make_rig) -> None:
+    rig = make_rig()
+    block = '```agent-router-findings\n{"findings": []}\n```'
+    rig.runner.add(Step("ok:" + block))
+
+    review = rig.submit(rig.plain(), kind="review")
+    rig.tick(2)
+
+    done = rig.job(review)
+    assert done.status == "completed"
+    assert (done.text or "").replace("\r\n", "\n") == block
+    assert done.review_findings is None
+    prompt = (rig.home / "jobs" / review.id / "prompt.md").read_text(encoding="utf-8")
+    assert "agent-router-findings" not in prompt
+
+
+@pytest.mark.parametrize(
+    "review_text",
+    [
+        "prose only",
+        "```agent-router-findings\n{not json}\n```",
+        '```agent-router-findings\n{"findings": [{"severity": "blocker"}]}\n```',
+    ],
+)
+def test_invalid_structured_review_block_leaves_a_successful_text_review(
+    make_rig, review_text
+) -> None:
+    rig = make_rig()
+    rig.runner.add(Step("ok:" + review_text))
+
+    review = rig.submit(rig.plain(), kind="review", structured_findings=True)
+    rig.tick(2)
+
+    done = rig.job(review)
+    assert done.status == "completed"
+    assert (done.text or "").replace("\r\n", "\n") == review_text
+    assert done.review_findings is None
 
 
 @requires_git
@@ -4377,6 +4655,186 @@ def test_review_of_survives_restart(make_rig) -> None:
 
     done = rig.job(review)
     assert (done.status, done.route) == ("completed", "c/other")
+
+
+DISTINCT_REVIEW_ROUTES = (
+    route("a/main", "pool-a", 5, model_key="mk-a"),
+    route("b/other", "pool-b", 4, model_key="mk-b"),
+    route("c/other", "pool-c", 3, model_key="mk-c"),
+)
+
+
+def write_author(rig: Rig, cwd: Path, route_id: str = "a/main") -> Job:
+    def change(root: Path) -> None:
+        with (root / "README.md").open("a", encoding="utf-8") as stream:
+            stream.write(f"change by {route_id}\n")
+
+    rig.runner.add(Step(action=change))
+    author = rig.submit(cwd, mode="write", route=route_id)
+    rig.tick(2)
+    assert rig.status(author) == "completed"
+    assert rig.job(author).changed_files == ("README.md",)
+    return author
+
+
+@requires_git
+def test_review_infers_a_unique_author_from_the_working_tree_diff(make_rig) -> None:
+    rig = make_rig(routes=REVIEW_ROUTES)
+    repo = rig.repo()
+    write_author(rig, repo)
+
+    review = rig.submit(repo, kind="review")
+    rig.tick(2)
+
+    done = rig.job(review)
+    assert (done.status, done.route) == ("completed", "c/other")
+    (attempt,) = rig.attempts(review)
+    assert attempt.decision is not None
+    assert {item["route"]: item["reason"] for item in attempt.decision["excluded"]} == {
+        "a/main": "author of reviewed job",
+        "b/twin": "author of reviewed job",
+    }
+
+
+@requires_git
+def test_review_explicit_target_takes_precedence_over_inference(make_rig) -> None:
+    rig = make_rig(routes=DISTINCT_REVIEW_ROUTES)
+    repo = rig.repo()
+    explicit = reviewed(rig)
+    write_author(rig, repo, "b/other")
+
+    review = rig.submit(repo, kind="review", review_of=explicit.id)
+    rig.tick(2)
+
+    done = rig.job(review)
+    assert (done.status, done.route) == ("completed", "b/other")
+    (attempt,) = rig.attempts(review)
+    assert attempt.decision is not None
+    assert [(item["route"], item["reason"]) for item in attempt.decision["excluded"]] == [
+        ("a/main", "author of reviewed job")
+    ]
+
+
+@requires_git
+def test_review_with_several_candidate_authors_has_no_inferred_exclusion(make_rig) -> None:
+    rig = make_rig(routes=DISTINCT_REVIEW_ROUTES)
+    repo = rig.repo()
+    write_author(rig, repo, "a/main")
+    write_author(rig, repo, "b/other")
+
+    review = rig.submit(repo, kind="review")
+    rig.tick(2)
+
+    done = rig.job(review)
+    assert (done.status, done.route) == ("completed", "a/main")
+    (attempt,) = rig.attempts(review)
+    assert attempt.decision is not None
+    assert all(item["reason"] != "author of reviewed job" for item in attempt.decision["excluded"])
+
+
+@requires_git
+def test_review_does_not_infer_an_author_from_another_repository(make_rig) -> None:
+    rig = make_rig(routes=DISTINCT_REVIEW_ROUTES)
+    author_repo = rig.repo("автор")  # non-ascii on purpose
+    write_author(rig, author_repo)
+    review_repo = rig.repo("проверка")  # non-ascii on purpose
+    (review_repo / "README.md").write_text("local change\n", encoding="utf-8")
+
+    review = rig.submit(review_repo, kind="review")
+    rig.tick(2)
+
+    assert (rig.status(review), rig.job(review).route) == ("completed", "a/main")
+
+
+@requires_git
+def test_review_of_committed_changes_has_no_inferred_exclusion(make_rig) -> None:
+    rig = make_rig(routes=DISTINCT_REVIEW_ROUTES)
+    repo = rig.repo()
+    write_author(rig, repo)
+    git(repo, "add", "README.md")
+    git(repo, "commit", "-q", "-m", "authored")
+
+    review = rig.submit(repo, kind="review")
+    rig.tick(2)
+
+    assert (rig.status(review), rig.job(review).route) == ("completed", "a/main")
+
+
+@requires_git
+def test_review_without_git_diff_data_has_no_inferred_exclusion(make_rig, monkeypatch) -> None:
+    rig = make_rig(routes=DISTINCT_REVIEW_ROUTES)
+    repo = rig.repo()
+    write_author(rig, repo)
+    real_git = worktree._git
+
+    def fail_diff(cwd, *args, **kwargs):
+        if args and args[0] == "diff":
+            raise worktree.WorktreeError("git diff: unavailable")
+        return real_git(cwd, *args, **kwargs)
+
+    monkeypatch.setattr(worktree, "_git", fail_diff)
+    review = rig.submit(repo, kind="review")
+    monkeypatch.setattr(worktree, "_git", real_git)
+    rig.tick(2)
+
+    assert (rig.status(review), rig.job(review).route) == ("completed", "a/main")
+
+
+@requires_git
+@pytest.mark.parametrize("kind", [None, "code", "research", "other"])
+def test_author_inference_requires_an_explicit_review_kind(make_rig, kind) -> None:
+    rig = make_rig(routes=DISTINCT_REVIEW_ROUTES)
+    repo = rig.repo()
+    write_author(rig, repo)
+
+    review = rig.submit(repo, kind=kind)
+    rig.tick(2)
+
+    assert (rig.status(review), rig.job(review).route) == ("completed", "a/main")
+
+
+@requires_git
+def test_review_inference_does_not_override_a_pinned_route(make_rig) -> None:
+    rig = make_rig(routes=DISTINCT_REVIEW_ROUTES)
+    repo = rig.repo()
+    write_author(rig, repo)
+
+    review = rig.submit(repo, kind="review", route="a/main")
+    rig.tick(2)
+
+    assert (rig.status(review), rig.job(review).route) == ("completed", "a/main")
+
+
+@requires_git
+def test_inferred_review_author_is_fixed_at_intake_and_survives_restart(make_rig) -> None:
+    rig = make_rig(routes=DISTINCT_REVIEW_ROUTES)
+    repo = rig.repo()
+    write_author(rig, repo, "a/main")
+    review = rig.submit(repo, kind="review")
+    git(repo, "add", "README.md")
+    git(repo, "commit", "-q", "-m", "authored")
+
+    rig.restart()
+    rig.tick(2)
+
+    assert (rig.status(review), rig.job(review).route) == ("completed", "b/other")
+
+
+@requires_git
+def test_inferred_review_author_uses_the_existing_fallback(make_rig) -> None:
+    rig = make_rig(routes=(route("a/main", "pool-a", 5),))
+    repo = rig.repo()
+    write_author(rig, repo)
+
+    review = rig.submit(repo, kind="review")
+    rig.tick(2)
+
+    done = rig.job(review)
+    note = "review runs on the author's model: nothing else was eligible"
+    assert (done.status, done.route) == ("completed", "a/main")
+    assert done.reason is not None and done.reason.endswith(f"; {note}")
+    (attempt,) = rig.attempts(review)
+    assert attempt.decision is not None and attempt.decision["note"] == note
 
 
 class ObservingAdapter(ScriptAdapter):
@@ -4582,6 +5040,33 @@ def test_pinned_route_runs_despite_error_streak(make_rig) -> None:
 
 
 @requires_git
+def test_local_route_error_streak_cools_down_and_falls_back(make_rig) -> None:
+    from agent_router.service import advise
+
+    rig = make_rig(routes=LOCAL_TWO_ROUTES)
+    rig.runner.add(Step("error:one", exit_code=2), Step("error:two", exit_code=2))
+    for _ in range(2):
+        rig.submit(rig.plain(), route="local/main")
+        rig.tick(3)
+    until = rig.clock.now() + timedelta(seconds=dispatcher_module.ROUTE_ERROR_COOLDOWN_S)
+
+    marked = views_of(rig)["local/main"]
+    assert not marked.available
+    assert marked.unavailable_reason == (
+        f"2 errors in a row, retry after {format_local(until, rig.dispatcher.tz)}"
+    )
+    decision = advise(
+        rig.config, rig.dispatcher.snapshot(), "standard", None, views=rig.dispatcher.views()
+    )
+    excluded = {item.route.id: item.reason for item in decision.excluded}
+    assert excluded["local/main"].startswith("harness unavailable: 2 errors in a row")
+
+    fallback = rig.submit(rig.plain())
+    rig.tick(3)
+    assert (rig.status(fallback), rig.job(fallback).route) == ("completed", "b/main")
+
+
+@requires_git
 def test_ok_between_errors_resets_streak(make_rig) -> None:
     rig = make_rig(routes=TWO_ROUTES)
     rig.runner.add(
@@ -4654,6 +5139,8 @@ def test_model_unavailable_before_timeout_excludes_route_until_cooldown(make_rig
 class CheckingAdapter(ScriptAdapter):
     """`ok:other-model` is a run that used a model other than the one the route asked for."""
 
+    supports_model_report = True
+
     def check_model(self, parsed: RunOutcome, model: str, stdout: str) -> RunOutcome:
         if parsed.status != "ok" or "other-model" not in stdout:
             return parsed
@@ -4664,6 +5151,31 @@ class CheckingAdapter(ScriptAdapter):
             error="ran another model instead of the route's",
             model_unavailable=True,
         )
+
+
+@requires_git
+def test_adapter_without_model_report_support_skips_the_model_check(make_rig) -> None:
+    rig = make_rig()
+    adapter = CheckingAdapter()
+    adapter.supports_model_report = False
+    rig.dispatcher.harnesses["fake"] = HarnessSpec("fake", adapter, ("fake",), "journal")
+    rig.runner.add(Step("ok:other-model"))
+    job = rig.submit(rig.plain(), route="a/main")
+    rig.tick(2)
+
+    assert rig.job(job).status == "completed"
+
+
+@requires_git
+def test_adapter_without_work_state_support_ignores_the_quiet_flag(make_rig) -> None:
+    rig = make_rig()
+    adapter = ScriptAdapter()
+    adapter.quiet_while_working = True
+    rig.dispatcher.harnesses["fake"] = HarnessSpec("fake", adapter, ("fake",), "journal")
+    rig.submit(rig.plain())
+    rig.tick()
+
+    assert rig.runner.calls[0].quiet_while_working is False
 
 
 @requires_git
@@ -4739,6 +5251,91 @@ def test_advice_shows_model_unavailable_reason(make_rig) -> None:
     assert excluded["a/main"].startswith("harness unavailable: model unavailable, retry after ")
     assert decision.excluded[0].code == "model_unavailable_cooldown"
     assert [choice.route.id for choice in decision.chosen] == ["b/main"]
+
+
+@requires_git
+def test_local_model_unavailable_cools_down_and_falls_back(make_rig) -> None:
+    from agent_router.service import advise
+
+    rig = make_rig(routes=LOCAL_TWO_ROUTES, model_unavailable_cooldown_s=600)
+    rig.runner.add(Step("nomodel", exit_code=2))
+    job = rig.submit(rig.plain())
+    rig.tick(3)
+    until = rig.clock.now() + timedelta(seconds=600)
+
+    done = rig.job(job)
+    assert (done.status, done.route) == ("completed", "b/main")
+    assert [attempt.route for attempt in rig.attempts(job)] == ["local/main", "b/main"]
+    marked = views_of(rig)["local/main"]
+    assert not marked.available
+    assert marked.unavailable_reason == (
+        f"model unavailable, retry after {format_local(until, rig.dispatcher.tz)}"
+    )
+    decision = advise(
+        rig.config, rig.dispatcher.snapshot(), "standard", None, views=rig.dispatcher.views()
+    )
+    excluded = {item.route.id: item.reason for item in decision.excluded}
+    assert excluded["local/main"].startswith("harness unavailable: model unavailable")
+
+    rig.clock.advance(timedelta(seconds=601))
+    assert views_of(rig)["local/main"].available
+
+
+@requires_git
+def test_local_timeouts_cool_down_and_fall_back(make_rig) -> None:
+    rig = make_rig(routes=LOCAL_TWO_ROUTES, model_unavailable_cooldown_s=600)
+    for cycle in range(2):
+        if cycle:
+            rig.clock.advance(timedelta(seconds=601))
+            assert views_of(rig)["local/main"].available
+        rig.runner.add(Step("", exit_code=None, timed_out=True))
+        stuck = rig.submit(rig.plain(f"stuck-{cycle}"))
+        rig.tick(2)
+        done = rig.job(stuck)
+        assert (done.status, done.error_code, done.route) == ("failed", "timeout", "local/main")
+        assert [attempt.route for attempt in rig.attempts(stuck)] == ["local/main"]
+        until = rig.clock.now() + timedelta(seconds=600)
+
+        fallback = rig.submit(rig.plain(f"fallback-{cycle}"))
+        rig.tick(2)
+        done = rig.job(fallback)
+        assert (done.status, done.route) == ("completed", "b/main")
+        assert [attempt.route for attempt in rig.attempts(fallback)] == ["b/main"]
+        marked = views_of(rig)["local/main"]
+        assert not marked.available
+        assert marked.unavailable_reason == (
+            f"local route timed out, retry after {format_local(until, rig.dispatcher.tz)}"
+        )
+
+
+@requires_git
+def test_missing_local_executable_falls_back_with_advice_reason(make_rig) -> None:
+    from agent_router.service import advise
+
+    routes = (
+        route(
+            "local/main",
+            "pool-local",
+            5,
+            tiers=("cheap", "standard"),
+            backend="fake2",
+            priority=-10,
+            pool_kind="local",
+        ),
+        route("b/main", "pool-b", 4),
+    )
+    rig = make_rig(routes=routes)
+    rig.missing.add("fake2")
+
+    job = rig.submit(rig.plain())
+    rig.tick(3)
+
+    assert (rig.status(job), rig.job(job).route) == ("completed", "b/main")
+    decision = advise(
+        rig.config, rig.dispatcher.snapshot(), "standard", None, views=rig.dispatcher.views()
+    )
+    excluded = {item.route.id: item.reason for item in decision.excluded}
+    assert excluded["local/main"] == "harness unavailable: executable not found: fake2"
 
 
 # --- live progress of a running attempt -------------------------------------------------------
@@ -4899,7 +5496,7 @@ def test_content_rejection_after_changes_is_not_retried(make_rig) -> None:
     rig.tick(3)
 
     done = rig.job(job)
-    assert done.status == "partial"
+    assert (done.status, done.error_code) == ("partial", "executor_error")
     assert len(rig.attempts(job)) == 1
 
 

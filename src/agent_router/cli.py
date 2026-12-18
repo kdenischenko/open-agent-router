@@ -134,6 +134,12 @@ def advice(
         "--review-of",
         help="Show the choice for a review of this job: the author's model and pool drop out",
     ),
+    kind: str | None = typer.Option(
+        None, "--kind", help="Job kind; review with --cwd infers the author from the current diff"
+    ),
+    cwd: str | None = typer.Option(
+        None, "--cwd", help="Repository whose current diff identifies the review author"
+    ),
 ) -> None:
     """Check pool pace and see the gateway's route choice before pinning or starting a batch."""
     params: dict[str, Any] = {"tier": tier, "caller": caller, "mode": mode}
@@ -143,7 +149,14 @@ def advice(
         params["prefer_routes"] = prefer_route
     if review_of is not None:
         params["review_of"] = review_of
+    if kind is not None:
+        params["kind"] = kind
+    if cwd is not None:
+        params["cwd"] = cwd
     result = _request(lambda: _gateway().get("/api/v1/advice", **params))
+    if result.get("status") == "draining":
+        typer.echo("gateway: draining")
+        typer.echo("waiting for jobs: " + (", ".join(result["running_jobs"]) or "none"))
     for pool, windows in result.get("pool_summary", {}).items():
         details = []
         for window in windows:

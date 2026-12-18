@@ -33,6 +33,9 @@ class KimiAdapter:
 
     name = "kimi"
     reports_progress = True
+    supports_resume = True
+    supports_model_report = False
+    supports_work_state = True
     # Kimi prints one JSON line per finished message: while the model writes a long answer
     # or a subagent works, nothing reaches the output, so CPU time and changed files count
     # as activity too
@@ -40,6 +43,7 @@ class KimiAdapter:
 
     def __init__(self, kimi_home: Path | None = None) -> None:
         self.kimi_home = Path.home() / ".kimi-code" if kimi_home is None else kimi_home
+        self._usage_offsets: dict[str, dict[Path, int]] = {}
 
     def build(
         self,
@@ -50,6 +54,7 @@ class KimiAdapter:
         prompt_file: Path,
         *,
         sandbox_write_roots: tuple[Path, ...] = (),
+        resume_session: str | None = None,
     ) -> Invocation:
         argv = [executable(exe), "-p"]
         by_file = exe.is_shim or len(text) > MAX_ARG_CHARS
@@ -57,6 +62,9 @@ class KimiAdapter:
         argv += ["-m", model, "--output-format", "stream-json"]
         if by_file:
             argv += ["--add-dir", prompt_file.parent.as_posix()]
+        if resume_session is not None:
+            argv += ["--session", resume_session]
+            self._usage_offsets[resume_session] = self._wire_offsets(resume_session)
         return Invocation(tuple(argv))
 
     def parse(self, stdout: str, stderr: str, exit_code: int | None) -> RunOutcome:
@@ -91,54 +99,70 @@ class KimiAdapter:
             session_id=session_id,
         )
 
-    def _usage(self, session_id: str) -> tuple[int, int] | None:
+    def _wire_files(self, session_id: str) -> tuple[Path, ...]:
         if _SESSION_ID.fullmatch(session_id) is None:
-            return None
-        tokens_in = tokens_out = 0
-        found = False
+            return ()
         try:
             session_dirs = tuple(self.kimi_home.glob(f"sessions/*/{session_id}"))
         except (OSError, ValueError):
-            return None
+            return ()
+        files: list[Path] = []
         for session_dir in session_dirs:
             try:
-                wire_files = tuple(session_dir.glob("agents/*/wire.jsonl"))
+                files.extend(session_dir.glob("agents/*/wire.jsonl"))
             except (OSError, ValueError):
                 continue
-            for wire_file in wire_files:
-                try:
-                    with wire_file.open(encoding="utf-8", errors="replace") as lines:
-                        for line in lines:
-                            if _USAGE_RECORD not in line:
-                                continue
-                            try:
-                                event = json.loads(line)
-                            except ValueError:
-                                continue
-                            if not isinstance(event, dict) or event.get("type") != "usage.record":
-                                continue
-                            usage = event.get("usage")
-                            if not isinstance(usage, dict):
-                                continue
-                            values = tuple(
-                                usage.get(key, 0)
-                                for key in (
-                                    "inputOther",
-                                    "inputCacheRead",
-                                    "inputCacheCreation",
-                                    "output",
-                                )
+        return tuple(files)
+
+    def _wire_offsets(self, session_id: str) -> dict[Path, int]:
+        offsets: dict[Path, int] = {}
+        for wire_file in self._wire_files(session_id):
+            try:
+                offsets[wire_file] = wire_file.stat().st_size
+            except OSError:
+                continue
+        return offsets
+
+    def _usage(self, session_id: str) -> tuple[int, int] | None:
+        offsets = self._usage_offsets.pop(session_id, {})
+        tokens_in = tokens_out = 0
+        found = False
+        for wire_file in self._wire_files(session_id):
+            try:
+                with wire_file.open("rb") as lines:
+                    lines.seek(offsets.get(wire_file, 0))
+                    for raw in lines:
+                        line = raw.decode("utf-8", errors="replace")
+                        if _USAGE_RECORD not in line:
+                            continue
+                        try:
+                            event = json.loads(line)
+                        except ValueError:
+                            continue
+                        if not isinstance(event, dict) or event.get("type") != "usage.record":
+                            continue
+                        usage = event.get("usage")
+                        if not isinstance(usage, dict):
+                            continue
+                        values = tuple(
+                            usage.get(key, 0)
+                            for key in (
+                                "inputOther",
+                                "inputCacheRead",
+                                "inputCacheCreation",
+                                "output",
                             )
-                            if any(
-                                not isinstance(value, int) or isinstance(value, bool) or value < 0
-                                for value in values
-                            ):
-                                continue
-                            tokens_in += sum(values[:3])
-                            tokens_out += values[3]
-                            found = True
-                except OSError:
-                    continue
+                        )
+                        if any(
+                            not isinstance(value, int) or isinstance(value, bool) or value < 0
+                            for value in values
+                        ):
+                            continue
+                        tokens_in += sum(values[:3])
+                        tokens_out += values[3]
+                        found = True
+            except OSError:
+                continue
         return (tokens_in, tokens_out) if found else None
 
     def observe_model(self, stdout: str, model: str) -> ModelObservation:
