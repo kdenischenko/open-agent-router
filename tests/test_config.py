@@ -7,7 +7,7 @@ import importlib.resources
 import json
 import tomllib
 from dataclasses import FrozenInstanceError
-from datetime import timedelta
+from datetime import date, timedelta
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
 
@@ -177,6 +177,58 @@ def test_window_max_age_defaults_to_half_duration_capped_at_72_hours(
 ) -> None:
     config = load_text(tmp_path, config_module, VALID_CONFIG)
     assert getattr(config.pools[0].windows[0], "max_age", None) == timedelta(hours=72)
+
+
+def with_renewal(body: str) -> str:
+    return VALID_CONFIG.replace("[[routes]]", f"[pools.renewal]\n{body}\n\n[[routes]]", 1)
+
+
+def test_pool_renewal_is_loaded(tmp_path: Path, config_module) -> None:
+    text = with_renewal('renews_on = 2027-01-04\nperiod = "yearly"\nwarn_before_days = 14')
+
+    renewal = load_text(tmp_path, config_module, text).pools[0].renewal
+
+    assert renewal.renews_on == date(2027, 1, 4)
+    assert renewal.period == "yearly"
+    assert renewal.warn_before_days == 14
+
+
+def test_pool_renewal_defaults(tmp_path: Path, config_module) -> None:
+    renewal = (
+        load_text(tmp_path, config_module, with_renewal('renews_on = "2027-01-04"'))
+        .pools[0]
+        .renewal
+    )
+
+    assert renewal.period == "monthly"
+    assert renewal.warn_before_days == 7
+
+
+def test_pool_renewal_is_absent_by_default(tmp_path: Path, config_module) -> None:
+    assert load_text(tmp_path, config_module, VALID_CONFIG).pools[0].renewal is None
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        ('period = "monthly"', "pools[0].renewal.renews_on: must be a date of form YYYY-MM-DD"),
+        ('renews_on = "2026-02-30"', "pools[0].renewal.renews_on: must be a date"),
+        ('renews_on = 2027-01-04\nperiod = "weekly"', "pools[0].renewal.period: invalid value"),
+        ("renews_on = 2027-01-04\nwarn_before_days = -1", "warn_before_days: must be at least 0"),
+        ("renews_on = 2027-01-04\nwarn_before_days = 1.5", "warn_before_days: expected an integer"),
+        (
+            "renews_on = 2027-01-04\nwarn_before_days = true",
+            "warn_before_days: expected an integer",
+        ),
+    ],
+)
+def test_invalid_pool_renewal_is_rejected(
+    tmp_path: Path, config_module, body: str, message: str
+) -> None:
+    with pytest.raises(config_module.ConfigError) as caught:
+        load_text(tmp_path, config_module, with_renewal(body))
+
+    assert message in str(caught.value)
 
 
 @pytest.mark.parametrize("value", ["0m", "-1h"])

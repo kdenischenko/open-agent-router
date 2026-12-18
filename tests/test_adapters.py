@@ -63,6 +63,23 @@ def test_preamble_read_adds_read_only_rule() -> None:
     assert read.endswith("---\nlook around")
 
 
+def test_preamble_adds_finding_format_only_on_opt_in() -> None:
+    ordinary = with_preamble("review the change", "read")
+    structured = with_preamble("review the change", "read", structured_findings=True)
+
+    assert "agent-router-findings" not in ordinary
+    rules = ordinary.removesuffix("review the change").removesuffix("---\n")
+    assert structured.startswith(rules)
+    assert structured.endswith("---\nreview the change")
+    assert "```agent-router-findings" in structured
+    assert '"severity"' in structured
+    assert '"category"' in structured
+    assert '"claim"' in structured
+    assert '"evidence"' in structured
+    assert "repository-relative" in structured
+    assert "self_reported" in structured
+
+
 @pytest.mark.parametrize(
     "text",
     [

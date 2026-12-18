@@ -425,6 +425,14 @@ format may have changed; update agent-router or switch the pool to mode = "manua
 `doctor` prefixes both with `Warning: pool <id>: `; the dashboard pool card shows the same texts.
 Pools in manual mode do not show these drift warnings.
 
+Each pool also carries `renewal` and `plan_type` beside its windows. Without `[pools.renewal]`,
+`renewal` is null; otherwise it is `{renews_on, days_left, warning}`. The gateway computes the next
+date from the configured anchor and its monthly or yearly period in the gateway's local timezone.
+Cycles always count from the anchor, clamping to the end of a short month rather than drifting;
+the renewal day is day zero. `warning` is true when `days_left <= warn_before_days`. `plan_type`
+is the latest non-empty plan hint reported by a usage source, currently Codex `planType`, or null.
+Quota `resetAt` values remain window data and never become billing renewal dates.
+
 Cost is exact when the harness reports it (`cost_estimated = false`). Otherwise it is estimated
 from the pool's `price_file` — a TOML table `"<model>" = [in, out]` in USD per 1M tokens —
 multiplied by the model weight `limit_base_usd / model_limits[model]`, and tagged with the price
@@ -702,10 +710,17 @@ reserved for the model-request path. The built-ins report each of these keys as 
 not implemented, and a configuration that lists them under a built-in does not load.
 
 The published event types: `job.<status>` for each job status, `attempt.exited`, `job.rated`,
-`classifier.voted`, `pool.blocked`, `pool.unblocked`, `spend.recorded`, `observation.added`,
-`observation.updated`, `counter.sampled`, `usage.read`, `usage.read_failed` and
+`classifier.voted`, `pool.blocked`, `pool.unblocked`, `pool.renewal_warning`, `spend.recorded`,
+`observation.added`, `observation.updated`, `counter.sampled`, `usage.read`, `usage.read_failed` and
 `usage.fields_missing`, `health.changed`. Job events carry the job id in `job`; `job.rated` and
 `classifier.voted` carry it in both `job` and `job_id`, and the webhook sink reads either.
+
+`pool.renewal_warning` carries exactly `pool`, `renews_on` and `days_left`. A dedicated background
+thread checks configured renewals at startup and hourly, publishing when the warning threshold is
+reached. The announced renewal date is stored per pool in the settings table; a pass or restart
+that resolves to the same cycle is silent, while a later cycle may publish once. The webhook text
+form includes the date and days left after the pool and action. Renewal dates come from manual pool
+configuration: collectors neither read credentials nor call private billing APIs to obtain them.
 
 `health.changed` is published by a background thread that evaluates the health checks every
 `[health].interval_s` and reports each check whose status differs from the last one it published:
@@ -779,7 +794,8 @@ Intake validation failures answer `422` with an `error.code` naming what was wro
 with a job credential rejects a nested submission with `nested_job`; it rejects `exclude_pools`
 or `prefer_routes` with `routing_override`, alongside `bad_route`,
 `bad_tier`, `bad_caller` and the other field codes, and a `review_of` without `kind=review` or
-naming an unknown job with `bad_review_of`. `GET /advice` rejects the same two parameters with
+naming an unknown job with `bad_review_of`. `structured_findings` without `kind=review` is
+rejected with `bad_structured_findings`. `GET /advice` rejects the same two parameters with
 `routing_override` and reports other invalid query values — an unknown tier, mode or reviewed
 job — as `bad_request`.
 
@@ -791,7 +807,8 @@ value is rejected `422 bad_request_id`. The pair (caller or empty string, `reque
 idempotency key of the submit, enforced by the UNIQUE index on the `jobs` table — the constraint
 is the source of truth, so two concurrent submits with one key still create one job. The identity
 of a submit is its prompt hash, normalized working directory, mode, tier, kind, route, `timeout_s`,
-`task_profile`, `review_of`, the set of `excluded_pools` (unordered, so a permutation replays) and the tuple of
+`structured_findings`, `task_profile`, `review_of`, the set of `excluded_pools` (unordered, so a
+permutation replays) and the tuple of
 `preferred_routes` (ordered, so a permutation is a different request). A repeated submit with a
 known key and the same identity returns the existing job with `200` (same `{"job_id", "status"}`
 body, no new job, no announce, no classifier submit), while a new job answers `201`. A key reused
@@ -803,6 +820,14 @@ query parameter selects the same namespace as the submit and defaults to the emp
 Client and admin tokens use the same lookup rule. The caller name is a namespace within the
 shared gateway, and the token authorizes access to the gateway. A missing key returns
 `404 not_found`. The endpoint accepts `verbose=true` for the same detail as `GET /jobs/{job_id}`.
+
+For a review with `structured_findings=true`, the dispatcher adds the findings-block format to
+that review's prompt. A successful result ending in one schema-valid `agent-router-findings`
+JSON fence is parsed into typed `review_findings` in the job JSON blob, while the original text
+is retained. Findings carry reviewer-reported file and command evidence; commands are never run
+by the gateway, and file paths need not be in the reviewed diff. Findings without evidence are
+marked `unverified`, and only evidence-backed blockers contribute to the `blockers` count.
+Missing or invalid blocks produce no findings or counts and do not change the job status.
 
 Tokens are files `client.token` / `admin.token` in the gateway home, created by `init` (or the first
 `serve`) with owner-only permissions where the OS supports them. The dashboard (`web.py`, Jinja2, no
@@ -918,6 +943,8 @@ gateway wait after admission.
 | `progress.py` | Live state of a running attempt: bounded log-tail reads and the progress payload |
 | `projects.py` | Project name and worktree label for the Jobs list and project filter |
 | `registry.py` | Harness/counter specs, backend resolution, config validation |
+| `renewal.py` | Anchored monthly/yearly renewal dates and persistent once-per-cycle warnings |
+| `review_findings.py` | Opt-in review-block schema, typed findings, evidence status and counts |
 | `route_report.py` | Route scorecard core: rows per route, tier and mode from jobs, attempts, ratings and config quality |
 | `runner.py` | Child-process execution, log capture, timeouts, process-tree kill |
 | `selfupdate.py` | Latest PyPI release check and `uv tool install` update for `self-update` and `server.auto_update` |
