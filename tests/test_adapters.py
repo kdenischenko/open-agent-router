@@ -511,6 +511,7 @@ def test_opencode_error_event() -> None:
 def test_opencode_model_unavailable_is_reported() -> None:
     outcome = opencode.parse(sample("opencode_error.jsonl"), "", 1)
     assert outcome.status == "error" and outcome.model_unavailable
+    assert outcome.refusal == "model_unavailable"
 
 
 def test_opencode_model_unavailable_from_stderr_line() -> None:
@@ -537,6 +538,33 @@ def test_opencode_model_unavailable_match_is_case_insensitive() -> None:
 def test_opencode_other_errors_are_not_model_unavailable(stdout: str, stderr: str) -> None:
     outcome = opencode.parse(stdout + ("\n" if stdout else ""), stderr, 1)
     assert outcome.status == "error" and not outcome.model_unavailable
+    assert outcome.refusal is None
+
+
+def test_free_text_model_unavailable_has_no_refusal_class() -> None:
+    outcome = settle(
+        exit_code=1,
+        text="",
+        service=["model unavailable", "provider.no-route without a structured error"],
+        stderr="",
+    )
+
+    assert outcome.status == "error"
+    assert outcome.refusal is None
+    assert not outcome.model_unavailable
+
+
+def test_typed_refusal_overrides_zero_exit_with_partial_text() -> None:
+    outcome = settle(
+        exit_code=0,
+        text="partial answer",
+        service=[],
+        stderr="",
+        refusal_hint="content_refused",
+    )
+
+    assert outcome.status == "error"
+    assert outcome.refusal == "content_refused"
 
 
 def test_settle_limit_does_not_report_model_unavailable() -> None:
@@ -755,8 +783,27 @@ def test_opencode_content_rejection_is_reported() -> None:
 
     assert outcome.status == "error"
     assert outcome.content_rejected
+    assert outcome.refusal == "content_refused"
     assert not outcome.model_unavailable
     assert "security_audit_fail" in (outcome.error or "")
+
+
+def test_opencode_content_rejection_requires_the_typed_marker() -> None:
+    line = json.dumps(
+        {
+            "type": "error",
+            "error": {
+                "type": "provider.invalid-request",
+                "message": "the text security_audit_fail alone is not a provider code",
+            },
+        }
+    )
+
+    outcome = opencode.parse(line + "\n", "", 1)
+
+    assert outcome.status == "error"
+    assert outcome.refusal is None
+    assert not outcome.content_rejected
 
 
 def test_opencode_other_invalid_request_is_not_a_content_rejection() -> None:

@@ -349,13 +349,15 @@ Open the file whose path was printed by `init`. At minimum, configure the follow
    `routes[N].timeout_s: out of range 30..14400`. The idle limit still applies.
    Claude Code emits JSON events while it runs, so the idle limit applies to its jobs too.
 
-   When a harness reports the route's model as unavailable (OpenCode prints
-   `provider.no-route: Model unavailable: <provider>/<model>`), that route alone is taken out of
-   rotation for `tasks.model_unavailable_cooldown_s` (default 1800 s); the other routes of the
-   same pool keep serving. The report still excludes the route if the harness then hangs until
-   a timeout; the attempt remains a `timeout`. Until the cooldown ends, `advice` and the dashboard
-   show the route as excluded with `model unavailable, retry after <local time>`, and a route the
-   caller pinned still runs.
+   When a harness reports a typed model-unavailable code (OpenCode prints `provider.no-route`),
+   that route and exact model are taken out of automatic rotation for
+   `tasks.model_unavailable_cooldown_s` (default 1800 s); other routes and models keep serving.
+   The mark is stored in the gateway database and survives restarts. A later success on the same
+   route and model clears it, and after expiry the next job may try that route again. The report
+   still excludes the route if the harness then hangs until a timeout; the attempt remains a
+   `timeout`. Until the cooldown ends, `advice` and the dashboard show the route as excluded with
+   `model unavailable, retry after <local time>`, and a route the caller pinned still runs.
+   Ordinary provider errors and rate limits create no availability mark.
 
    Kimi Code is silent while it writes a long answer or waits for a subagent; Codex is silent
    while the model reasons; ZCode is silent while a tool runs. All three adapters declare
@@ -1002,8 +1004,8 @@ with the GLM models of the plan.
    `account:zai-team-coding-plan/GLM-5.3$low`. A level other than these three makes the job
    fail at launch. ZCode runs its default model without a word when it does not know the model
    of a route, so the gateway compares the model the run reports with the route: a job that ran
-   on another model fails with `zcode ran <model> instead of <model>`, and the route pauses for
-   `tasks.model_unavailable_cooldown_s`. The template gives every ZCode route the `model_key` of
+   on another model fails with `zcode ran <model> instead of <model>` as an ordinary error. The
+   template gives every ZCode route the `model_key` of
    its model, the same key the OpenCode and Cline routes of that model carry, so a review of a
    job never goes to the model that wrote it, whichever harness served that model.
 

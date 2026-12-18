@@ -6,6 +6,7 @@ from pathlib import Path
 
 from agent_router.adapters.base import (
     ModelObservation,
+    Refusal,
     RunOutcome,
     as_int,
     executable,
@@ -17,6 +18,16 @@ from agent_router.registry import HarnessSpec
 from agent_router.runner import Invocation, ResolvedExecutable
 
 _SANDBOX = {"read": "read-only", "write": "workspace-write"}
+_MODEL_UNAVAILABLE_CODES = {"model_not_found", "model_not_supported"}
+
+
+def _refusal(error: dict) -> Refusal | None:
+    codes = {value for value in (error.get("code"), error.get("type")) if isinstance(value, str)}
+    if "cyber_policy" in codes:
+        return "content_refused"
+    if codes & _MODEL_UNAVAILABLE_CODES:
+        return "model_unavailable"
+    return None
 
 
 class CodexAdapter:
@@ -65,6 +76,7 @@ class CodexAdapter:
         tokens_in: int | None = None
         tokens_out: int | None = None
         harness_error: str | None = None
+        refusal_hint: Refusal | None = None
         for event in events:
             kind = event.get("type")
             if kind == "thread.started":
@@ -77,15 +89,13 @@ class CodexAdapter:
                 value = item.get("text")
                 if item.get("type") == "agent_message" and isinstance(value, str):
                     text = value
-            elif kind == "error":
-                message = event.get("message")
-                if isinstance(message, str) and message:
-                    service.append(message)
-                    harness_error = message
-            elif kind == "turn.failed":
+            elif kind in ("error", "turn.failed"):
                 error = event.get("error")
-                error = error if isinstance(error, dict) else {}
-                message = error.get("message")
+                error = error if isinstance(error, dict) else event
+                classified = _refusal(error)
+                if classified == "content_refused" or refusal_hint is None:
+                    refusal_hint = classified
+                message = error.get("message") or event.get("message")
                 if isinstance(message, str) and message:
                     service.append(message)
                     harness_error = message
@@ -102,6 +112,7 @@ class CodexAdapter:
             service=service,
             stderr=stderr,
             harness_error=harness_error,
+            refusal_hint=refusal_hint,
             tokens_in=tokens_in,
             tokens_out=tokens_out,
             session_id=session_id,

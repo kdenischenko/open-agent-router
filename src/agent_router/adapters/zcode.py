@@ -277,7 +277,6 @@ class ZCodeAdapter:
             status="error",
             text="",
             error=f"zcode ran {ran} instead of {format_model(expected)}",
-            model_unavailable=True,
         )
 
     def is_final_line(self, line: str) -> bool:

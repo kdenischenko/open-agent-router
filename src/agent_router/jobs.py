@@ -39,6 +39,7 @@ STATUSES: tuple[Status, ...] = (
 TERMINAL: frozenset[Status] = frozenset({"completed", "partial", "failed", "declined", "cancelled"})
 MODES: tuple[Mode, ...] = ("read", "write")
 KINDS: tuple[str, ...] = ("code", "review", "research", "other")
+Refusal = Literal["content_refused", "model_unavailable"]
 TierSource = Literal["caller", "default", "classifier"]
 # an idempotent submit key: safe in URLs and file names, never ambiguous
 REQUEST_ID_PATTERN = re.compile(r"[A-Za-z0-9._:-]{1,128}")
@@ -212,7 +213,19 @@ class AttemptResult:
     survived: bool = False  # the harness process survived the stop
     model_unavailable: bool = False  # the harness reported the route's model as unavailable
     content_rejected: bool = False  # the provider refused the request on content grounds
+    refusal: Refusal | None = None  # typed provider refusal; never inferred from free text
     timeout_kind: Literal["hard", "idle"] | None = None
+
+    def __post_init__(self) -> None:
+        refusal = self.refusal
+        if refusal is None:
+            if self.model_unavailable:
+                refusal = "model_unavailable"
+            elif self.content_rejected:
+                refusal = "content_refused"
+        object.__setattr__(self, "refusal", refusal)
+        object.__setattr__(self, "model_unavailable", refusal == "model_unavailable")
+        object.__setattr__(self, "content_rejected", refusal == "content_refused")
 
 
 class RequestRejected(Exception):

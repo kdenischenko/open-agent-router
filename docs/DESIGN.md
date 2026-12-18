@@ -106,12 +106,18 @@ executable is missing. A write attempt that changed files and then failed ends a
 automatic retry); a clean failure that is not moved to another route (a timeout, a pinned
 route, no route left) ends as `failed`.
 
-A provider content rejection (the adapter reports `content_rejected`, e.g. OpenCode's
-`provider.invalid-request` with a moderation marker) on a clean attempt — nothing changed, no
-surviving process — does not count as an executor error for routing: a pinned job fails with
-code `content_rejected`; an unpinned job excludes the route and every enabled route with the
-same `model_key` for this job only and is requeued, and when no route is left it fails with
-code `content_rejected` (not `no_route`).
+The run outcome and attempt result carry an optional typed `refusal`: `content_refused`,
+`model_unavailable`, or none. An adapter sets it only from a provider's typed code, never from
+free text. OpenCode recognizes `provider.no-route` and `provider.invalid-request` with the typed
+`[security_audit_fail]` moderation code. Codex recognizes `cyber_policy` as a content refusal and
+`model_not_found` or `model_not_supported` as model unavailability, in the provider error's `code`
+or `type`. An adapter without such a code leaves the class unset.
+
+A content refusal on a clean attempt — nothing changed, no surviving process — does not count as
+an executor error for routing: a pinned job fails with the existing error code `content_rejected`;
+an unpinned job excludes the route and every enabled route with the same `model_key` for this job
+only and is requeued on another model group. When no route is left it fails with
+`content_rejected` (not `no_route`). It creates no availability mark.
 
 Route health: a route with `ROUTE_ERROR_STREAK` (2) error attempts in a row — errors finished
 after the route's last `ok` attempt, a later `ok` resets the streak, a content-rejected attempt
@@ -121,19 +127,26 @@ neither extends nor resets the streak — is marked unavailable for
 is available again. A route the caller pinned still runs, and a job already approved for a route
 keeps it.
 
-Model availability: when an adapter reports that the route's model is unavailable (OpenCode
-prints `provider.no-route: Model unavailable: <provider>/<model>`; the outcome carries
-`model_unavailable`), a single such failure takes the route out of rotation for
-`tasks.model_unavailable_cooldown_s` (default 1800 s). ZCode does not report it at all — when
-it does not know the route's model it runs its default model and exits 0 — so an adapter may
-declare `check_model(parsed, model, stdout)`: the dispatcher calls it after a run that parsed
-as ok, and the zcode adapter turns a run on another model, or on a model the output does not
-name, into the same `model_unavailable` error. The exclusion is per route, held in
-memory by the dispatcher (a restart clears it); the pool and its other routes are not affected,
-and the failure is otherwise an ordinary `error` outcome — a gateway-chosen job is retried on
-the next route, a pinned one fails. A report printed before the harness hangs is honored when
-the attempt times out, while the attempt remains a `timeout`. The policy and `advice` show
-`harness unavailable: model unavailable, retry after <local time>` until the cooldown ends.
+Model availability: a typed `model_unavailable` refusal on an `error` or `timeout` attempt stores
+a mark for the route and its exact configured model. The mark expires after
+`tasks.model_unavailable_cooldown_s` (default 1800 s) and is persisted in the job store, so a
+dispatcher restart does not clear it or restart its TTL. Until it expires, automatic routing and
+`advice` exclude that route and model with code `model_unavailable_cooldown` and reason
+`harness unavailable: model unavailable, retry after <local time>`. Other routes, including
+routes of the same model, are unaffected; changing the route's exact model also leaves the old
+mark inapplicable. A caller-pinned or human-approved route keeps its existing behavior and may
+still run. The TTL starts at the unavailable attempt's recorded finish time. A success on the
+same route and exact model clears its mark only when the success finished after the mark began;
+an older success collected later leaves a newer mark intact. After expiry the next job may try
+it again. The refusal otherwise remains an ordinary `error` outcome, or a
+`timeout` when the harness reported the typed code before hanging.
+
+ZCode has no typed model-unavailable refusal: when it does not know the route's model it runs its
+default model and exits 0. Its `check_model(parsed, model, stdout)` hook turns a reported run on
+another model, or on a model the output does not name, into an ordinary error without an
+availability mark. Generic provider 5xx responses and ordinary errors likewise create no mark and
+no pool block. Rate limits create no availability mark; their existing subscription-limit pool
+blocking is unchanged.
 
 Model observation: every built-in adapter implements `observe_model(stdout, model)`, and the
 attempt stores the result as `observed_model` and `model_evidence`. The evidence levels are:
@@ -662,13 +675,14 @@ One SQLite database (`agent-router.sqlite` in the gateway home; WAL, schema vers
 `counter_samples`, `jobs` (JSON blob per job, including the request with its prompt; `prompt_sha256`
 and `prompt_chars` let exports omit the text), `attempts` (one row per attempt with result, git
 snapshots, log tail, spend source, decision snapshot, observed model, model evidence and
-`patch_unavailable`), `pool_blocks`, `spend`, `ratings` (note kept as hash + length only),
-`classifier_votes`, `task_profiles` (shadow work, skills, scope, source, taxonomy and
-extractor versions, brief status/hash, extractor error and latency), and `settings` (atomic
-flags, panel epoch, export salt). Schema version 13 added `task_profiles` and
-`optimizer_decisions`; version 14 adds `attempts.containment`; version 15 adds
-`attempts.patch_unavailable` for revert capture failures; version 16 adds the attempt's
-observed model and model evidence. Purge removes both tables' rows with their jobs.
+`patch_unavailable`), `pool_blocks`, `model_unavailable_marks` (route, exact model and expiry),
+`spend`, `ratings` (note kept as hash + length only), `classifier_votes`, `task_profiles` (shadow
+work, skills, scope, source, taxonomy and extractor versions, brief status/hash, extractor error
+and latency), and `settings` (atomic flags, panel epoch, export salt). Schema version 13 added
+`task_profiles` and `optimizer_decisions`; version 14 adds `attempts.containment`; version 15 adds
+`attempts.patch_unavailable` for revert capture failures; version 16 adds the attempt's observed
+model and model evidence; version 17 adds persistent model availability marks. Purge removes job
+history rows with their jobs.
 The `jobs` table also carries the idempotency key of a submit in the columns `request_caller` and
 `request_id`, with a UNIQUE index on the pair: a second job with the same key cannot be inserted,
 and a NULL `request_id` never collides because SQLite treats NULLs as distinct. The key lives as

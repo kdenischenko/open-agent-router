@@ -187,13 +187,13 @@ class ScriptAdapter:
             return RunOutcome(
                 "error",
                 error="provider.invalid-request: Upstream request failed: [security_audit_fail]",
-                content_rejected=True,
+                refusal="content_refused",
             )
         if stdout.startswith("nomodel"):
             return RunOutcome(
                 "error",
                 error="provider.no-route: Model unavailable: fake/model-x",
-                model_unavailable=True,
+                refusal="model_unavailable",
             )
         return RunOutcome("error", error=stdout.partition(":")[2] or "harness failure")
 
@@ -263,6 +263,7 @@ def route(
     modes=("read", "write"),
     confirm: bool = False,
     backend: str = "fake",
+    model: str = "model-x",
     model_key: str | None = None,
 ) -> dict:
     return {
@@ -273,6 +274,7 @@ def route(
         "modes": list(modes),
         "confirm": confirm,
         "backend": backend,
+        "model": model,
         "model_key": model_key,
     }
 
@@ -321,7 +323,7 @@ def config_text(root: Path, routes, tasks: dict, pool_limits) -> str:
             f'id = "{item["id"]}"',
             f'pool = "{item["pool"]}"',
             f'backend = "{item["backend"]}"',
-            'model = "model-x"',
+            f'model = "{item["model"]}"',
         ]
         if item.get("model_key") is not None:
             lines.append(f'model_key = "{item["model_key"]}"')
@@ -4626,6 +4628,155 @@ def test_model_unavailable_excludes_route_until_cooldown(make_rig) -> None:
 
 
 @requires_git
+def test_model_unavailable_mark_survives_dispatcher_restart(make_rig) -> None:
+    rig = make_rig(routes=TWO_ROUTES, model_unavailable_cooldown_s=600)
+    rig.runner.add(Step("nomodel", exit_code=2))
+    rig.submit(rig.plain(), route="a/main")
+    rig.tick(2)
+
+    rig.restart()
+
+    assert not views_of(rig)["a/main"].available
+    free = rig.submit(rig.plain())
+    rig.tick(3)
+    assert (rig.job(free).status, rig.job(free).route) == ("completed", "b/main")
+    assert len(rig.runner.calls) == 2
+
+    rig.clock.advance(timedelta(seconds=601))
+    retried = rig.submit(rig.plain("after cooldown"))
+    rig.tick(3)
+    assert (rig.job(retried).status, rig.job(retried).route) == ("completed", "a/main")
+
+
+@requires_git
+def test_recovery_does_not_refresh_an_expired_model_unavailable_mark(make_rig) -> None:
+    executor = ManualExecutor()
+    rig = make_rig(executor, routes=TWO_ROUTES, model_unavailable_cooldown_s=600)
+    rig.runner.add(Step("nomodel", exit_code=2))
+    job = rig.submit(rig.plain(), route="a/main")
+    rig.tick()
+    executor.run_all()
+    rig.clock.advance(timedelta(seconds=601))
+
+    rig.restart().recover()
+
+    assert rig.job(job).status == "failed"
+    assert rig.jobs.active_model_unavailable(rig.clock.now()) == {}
+    assert views_of(rig)["a/main"].available
+
+
+@requires_git
+def test_older_success_does_not_clear_a_newer_model_unavailable_mark(make_rig, monkeypatch) -> None:
+    executor = ManualExecutor()
+    rig = make_rig(executor, routes=TWO_ROUTES, model_unavailable_cooldown_s=600)
+    rig.runner.add(Step("ok:done"), Step("nomodel", exit_code=2))
+    failed = rig.submit(rig.plain("failed"), route="a/main")
+    succeeded = rig.submit(rig.plain("succeeded"), route="a/main")
+    rig.tick()
+    work = {item[2][0].id: item for item in executor.pending}
+    executor.pending.clear()
+
+    def complete(item) -> None:
+        future, fn, args, kwargs = item
+        future.set_result(fn(*args, **kwargs))
+
+    complete(work[succeeded.id])
+    rig.clock.advance(timedelta(seconds=1))
+    complete(work[failed.id])
+    active = {item.job_id: item for item in rig.dispatcher._active_snapshot()}
+    monkeypatch.setattr(
+        rig.dispatcher,
+        "_active_snapshot",
+        lambda: [active[failed.id], active[succeeded.id]],
+    )
+    rig.dispatcher._collect()
+
+    failed_attempt = rig.attempts(failed)[0]
+    succeeded_attempt = rig.attempts(succeeded)[0]
+    assert (failed_attempt.outcome, succeeded_attempt.outcome) == ("error", "ok")
+    assert rig.job(failed).status == "failed"
+    assert rig.job(succeeded).status == "completed"
+    assert set(rig.jobs.active_model_unavailable(rig.clock.now())) == {("a/main", "model-x")}
+    assert not views_of(rig)["a/main"].available
+
+
+@requires_git
+def test_out_of_order_failure_does_not_mark_a_route_with_a_later_success(
+    make_rig, monkeypatch
+) -> None:
+    executor = ManualExecutor()
+    rig = make_rig(executor, routes=TWO_ROUTES, model_unavailable_cooldown_s=600)
+    rig.runner.add(Step("nomodel", exit_code=2), Step("ok:done"))
+    failed = rig.submit(rig.plain("failed"), route="a/main")
+    succeeded = rig.submit(rig.plain("succeeded"), route="a/main")
+    rig.tick()
+    work = {item[2][0].id: item for item in executor.pending}
+    executor.pending.clear()
+
+    def complete(item) -> None:
+        future, fn, args, kwargs = item
+        future.set_result(fn(*args, **kwargs))
+
+    complete(work[failed.id])
+    rig.clock.advance(timedelta(seconds=1))
+    complete(work[succeeded.id])
+    active = {item.job_id: item for item in rig.dispatcher._active_snapshot()}
+    monkeypatch.setattr(
+        rig.dispatcher,
+        "_active_snapshot",
+        lambda: [active[succeeded.id], active[failed.id]],
+    )
+    rig.dispatcher._collect()
+
+    failed_attempt = rig.attempts(failed)[0]
+    succeeded_attempt = rig.attempts(succeeded)[0]
+    assert (failed_attempt.outcome, succeeded_attempt.outcome) == ("error", "ok")
+    assert rig.job(failed).status == "failed"
+    assert rig.job(succeeded).status == "completed"
+    assert rig.jobs.active_model_unavailable(rig.clock.now()) == {}
+    assert views_of(rig)["a/main"].available
+
+
+@requires_git
+def test_success_clears_model_unavailable_mark(make_rig) -> None:
+    rig = make_rig(routes=TWO_ROUTES, model_unavailable_cooldown_s=600)
+    rig.runner.add(Step("nomodel", exit_code=2), Step("ok:done"))
+    rig.submit(rig.plain(), route="a/main")
+    rig.tick(2)
+    assert rig.jobs.active_model_unavailable(rig.clock.now())
+
+    rig.clock.advance(timedelta(seconds=1))
+    recovered = rig.submit(rig.plain("next"), route="a/main")
+    rig.tick(2)
+
+    assert rig.job(recovered).status == "completed"
+    assert rig.jobs.active_model_unavailable(rig.clock.now()) == {}
+    assert views_of(rig)["a/main"].available
+
+
+@requires_git
+def test_ordinary_provider_error_creates_no_model_mark_or_pool_block(make_rig) -> None:
+    rig = make_rig(routes=TWO_ROUTES)
+    rig.runner.add(Step("error:HTTP 500", exit_code=2))
+    rig.submit(rig.plain(), route="a/main")
+    rig.tick(2)
+
+    assert rig.jobs.active_model_unavailable(rig.clock.now()) == {}
+    assert rig.jobs.active_blocks(rig.clock.now()) == {}
+
+
+@requires_git
+def test_rate_limit_creates_no_model_mark_and_keeps_pool_block(make_rig) -> None:
+    rig = make_rig(routes=TWO_ROUTES)
+    rig.runner.add(Step("limit", exit_code=1))
+    rig.submit(rig.plain(), route="a/main")
+    rig.tick(2)
+
+    assert rig.jobs.active_model_unavailable(rig.clock.now()) == {}
+    assert set(rig.jobs.active_blocks(rig.clock.now())) == {"pool-a"}
+
+
+@requires_git
 def test_model_unavailable_before_timeout_excludes_route_until_cooldown(make_rig) -> None:
     rig = make_rig(routes=TWO_ROUTES, model_unavailable_cooldown_s=600)
     rig.runner.add(Step("nomodel", exit_code=None, timed_out=True))
@@ -4662,7 +4813,7 @@ class CheckingAdapter(ScriptAdapter):
             status="error",
             text="",
             error="ran another model instead of the route's",
-            model_unavailable=True,
+            refusal="model_unavailable",
         )
 
 
@@ -4706,6 +4857,7 @@ def test_model_unavailable_retries_on_next_route(make_rig) -> None:
     first, second = rig.attempts(job)
     assert (first.route, first.outcome) == ("a/main", "error")
     assert first.result is not None and first.result.model_unavailable
+    assert first.result.refusal == "model_unavailable"
     assert (second.route, second.outcome) == ("b/main", "ok")
     assert second.result is not None and not second.result.model_unavailable
 
@@ -4848,8 +5000,10 @@ def test_content_rejection_moves_the_job_off_routes_of_the_same_model(make_rig) 
     first, second = rig.attempts(job)
     assert (first.route, first.outcome) == ("a/main", "error")
     assert first.result is not None and first.result.content_rejected
+    assert first.result.refusal == "content_refused"
     assert second.route == "c/main"
     assert {"a/main", "b/main"} <= done.excluded_routes
+    assert rig.jobs.active_model_unavailable(rig.clock.now()) == {}
 
 
 @requires_git
@@ -4889,6 +5043,18 @@ def test_content_rejection_without_another_route_fails_with_content_rejected(mak
     done = rig.job(job)
     assert (done.status, done.error_code) == ("failed", "content_rejected")
     assert "security_audit_fail" in (done.error_message or "")
+
+
+@requires_git
+def test_content_rejection_at_attempt_cap_still_reports_content_rejected(make_rig) -> None:
+    rig = make_rig(routes=SAME_MODEL_ROUTES, max_attempts=1)
+    rig.runner.add(Step("rejected", exit_code=1))
+    job = rig.submit(rig.plain())
+    rig.tick(2)
+
+    done = rig.job(job)
+    assert (done.status, done.error_code) == ("failed", "content_rejected")
+    assert len(rig.attempts(job)) == 1
 
 
 @requires_git

@@ -12,6 +12,7 @@ from typing import Any, Literal, Protocol
 
 from agent_router.config import Mode
 from agent_router.credential_mask import mask_credentials
+from agent_router.jobs import Refusal
 from agent_router.runner import Invocation, ResolvedExecutable
 
 MAX_ARG_CHARS = 20_000
@@ -88,6 +89,18 @@ class RunOutcome:
     error: str | None = None
     model_unavailable: bool = False  # the route's model is gone, not a job or quota failure
     content_rejected: bool = False  # the provider refused the request on content grounds
+    refusal: Refusal | None = None  # typed provider refusal; never inferred from free text
+
+    def __post_init__(self) -> None:
+        refusal = self.refusal
+        if refusal is None:
+            if self.model_unavailable:
+                refusal = "model_unavailable"
+            elif self.content_rejected:
+                refusal = "content_refused"
+        object.__setattr__(self, "refusal", refusal)
+        object.__setattr__(self, "model_unavailable", refusal == "model_unavailable")
+        object.__setattr__(self, "content_rejected", refusal == "content_refused")
 
 
 class Adapter(Protocol):
@@ -238,15 +251,15 @@ def settle(
     limit_reset_at: datetime | None = None,
     model_unavailable_hint: bool = False,
     content_rejected_hint: bool = False,
+    refusal_hint: Refusal | None = None,
 ) -> RunOutcome:
     """Shared outcome resolution order.
 
-    Zero exit code with non-empty text is always ok. Otherwise limit, if limit signs appear
-    in the service messages (`service`, stderr) or the harness itself reported the error as
-    a limit (`limit_hint`); otherwise error. The model response text is not checked for
-    limit signs. Error outcomes are marked as model-unavailable when the service messages
-    report the route's model as gone (`model_unavailable_hint` or the signs); a provider
-    content rejection (`content_rejected_hint`) is reported the same way.
+    Zero exit code with non-empty text is ok unless a typed refusal was reported. Otherwise limit,
+    if limit signs appear in the service messages (`service`, stderr) or the harness itself
+    reported the error as a limit (`limit_hint`); otherwise error. The model response text is not
+    checked for limit signs. Error outcomes carry a refusal only when the adapter supplies a typed
+    class (`refusal_hint`, or a legacy typed hint); service-message text alone is never classified.
     """
     common = {
         "tokens_in": tokens_in,
@@ -254,10 +267,14 @@ def settle(
         "cost_usd": cost_usd,
         "session_id": session_id,
     }
-    if exit_code == 0 and text.strip():
+    refusal = refusal_hint
+    if refusal is None and model_unavailable_hint:
+        refusal = "model_unavailable"
+    elif refusal is None and content_rejected_hint:
+        refusal = "content_refused"
+    if exit_code == 0 and text.strip() and refusal is None:
         return RunOutcome("ok", text=text, **common)
     notes = "\n".join([*service, stderr])
-    unavailable = model_unavailable_hint or looks_like_model_unavailable(notes)
     if harness_error:
         message = mask_credentials(harness_error)
     elif exit_code == 0:
@@ -280,7 +297,6 @@ def settle(
         "error",
         text=text,
         error=_short(message),
-        model_unavailable=unavailable,
-        content_rejected=content_rejected_hint,
+        refusal=refusal,
         **common,
     )
