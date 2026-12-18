@@ -22,8 +22,10 @@ delegated to a harness.
 
 ## Concepts
 
-- **Pool** — one subscription's quota: a set of windows, a unit (`percent` or `usd`), optional
-  model weights, a reserve, and levers (`priority`, `weight`). Several routes may spend one pool.
+- **Pool** — one subscription's quota (`kind = "subscription"`, the default): a set of windows,
+  a unit (`percent` or `usd`), optional model weights, a reserve, and levers (`priority`,
+  `weight`). A `kind = "local"` pool may omit `unit` and windows and represents local capacity.
+  Several routes may spend one pool.
 - **Window** — a quota window inside a pool: `duration` (for example `5h`, `7d`, `1mo`), a kind
   (`fixed` — resets at the moment the provider reports, or `rolling`), a role (`pace` — drives
   scheduling; `guard` — only blocks; rolling windows cannot be `pace`), `block_at`, the used
@@ -31,7 +33,8 @@ delegated to a harness.
   or `2d` — after which a fixed observation is treated as "no data" (default: half the window
   duration, capped at 72 h).
 - **Route** — a `pool` + `backend` + `model` triple with `tiers`, `quality` (1–5), `modes`,
-  `confirm`, `enabled`, and optional per-route levers. The route `kind` is `harness`.
+  `confirm`, `enabled`, optional per-route levers, and an optional positive `max_parallel`.
+  The route `kind` is `harness`.
 - **Tier** — job difficulty: `cheap`, `standard`, or `strong` (in that order).
 - **Job** — a unit of work: prompt, working directory, mode, caller, optional pool exclusions,
   and resulting lifecycle.
@@ -76,8 +79,9 @@ Flow per dispatcher tick:
    exclusion carries the reason code `at_capacity`. The API
    adds `concurrency.routes` and `concurrency.pools` when a cap is configured. Each capped
    entry is keyed by ID and reports `running` and `max_parallel`.
-   With no matching route, a job becomes `declined` if a confirmation was refused earlier,
-   otherwise `failed` with code `no_route` and per-route exclusion reasons.
+   The policy checks capacity after the repository writer lock, and a waiting job holds no
+   writer lock. With no matching route, a job becomes `declined` if a confirmation was refused
+   earlier, otherwise `failed` with code `no_route` and per-route exclusion reasons.
 5. A `confirm` route moves the job to `awaiting_approval` with a deadline
    (`tasks.approval_timeout_s`, default 600 s). Approval pins the route and requeues; denial
    excludes that route, sets `had_refusal`, and requeues; expiry declines the job with
@@ -154,6 +158,17 @@ are equal after trimming surrounding whitespace and applying Unicode case foldin
 share a `model_key`; aliases and model groups are not compared. The flag is persisted with the
 review and returned in its job result. It is informational: it does not change the review status,
 route exclusions or retry queue, and it does not submit another job.
+
+Local routes use these same availability rules: a missing harness executable, the two-error
+cooldown, and the model-unavailable cooldown exclude the route with the same advice reasons. Any
+local attempt timeout, including an idle stop or a hang with no model-unavailable report, also
+takes that route out of rotation for `tasks.model_unavailable_cooldown_s`. The attempt keeps its
+`timeout` outcome and the job keeps the usual failed/partial result, without another attempt in
+that job. Later automatic selection falls back to another eligible route, including a subscription
+route, and `advice` shows `harness unavailable: local route timed out, retry after <local time>`
+unless a model-unavailable report applies. The route is available again after the cooldown; these
+exclusions are per route, held in memory, and do not stop a caller-pinned route. There is no active
+HTTP health check or separate local availability probe.
 
 Limit detection is adapter-side (error patterns and reset times parsed from CLI output). The
 dispatcher blocks the pool until the reported reset time, or by exponential backoff
@@ -269,7 +284,12 @@ Survivors are ordered by a key built from: `prefer` rank (when several routes sh
 first), pacing score, `quality` (higher first), and route id. The score is
 `lag * 100 / max(1 - expected, 0.02) + weight` — the window's `urgency` in percentage points,
 plus a `weight` nudge. Levers resolve route → backend → pool default. Routes with no usage
-data get score 0 and sort after routes with data at equal priority.
+data get score 0 and sort after routes with data at equal priority. A windowless local pool has
+no pace accounting and its choice reason is `local, available`. Thus a subscription with known
+pace outranks it at equal priority, while a lower numeric local `priority` makes the local route
+win. Priority remains dominant in the other direction too: a behind-pace subscription whose
+priority is lower than the local pool's wins. A typical cheap local route therefore serves only
+`cheap` and has a lower numeric priority than its subscription fallbacks.
 
 This intentionally concentrates eligible jobs on an under-used pool until it catches up, even
 when a comfortable pool has a higher-quality route. Tier and mode are hard eligibility checks;

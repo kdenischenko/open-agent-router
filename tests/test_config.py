@@ -263,6 +263,39 @@ def test_pool_without_pace_window_is_rejected(tmp_path: Path, config_module) -> 
         load_text(tmp_path, config_module, text)
 
 
+def test_local_pool_without_windows_is_accepted(tmp_path: Path, config_module) -> None:
+    config = load_text(
+        tmp_path,
+        config_module,
+        """\
+[[pools]]
+id = "local"
+title = "Local models"
+kind = "local"
+priority = -10
+
+[[routes]]
+id = "opencode/local"
+pool = "local"
+backend = "opencode"
+model = "ollama/qwen3:4b"
+tiers = ["cheap"]
+quality = 2
+max_parallel = 1
+""",
+    )
+
+    assert config.pools[0].kind == "local"
+    assert config.pools[0].windows == ()
+    assert config.routes[0].max_parallel == 1
+
+
+@pytest.mark.parametrize("value", [0, -1])
+def test_route_max_parallel_must_be_positive(tmp_path: Path, config_module, value: int) -> None:
+    with pytest.raises(config_module.ConfigError, match=r"max_parallel: must be at least 1"):
+        load_text(tmp_path, config_module, VALID_CONFIG + f"max_parallel = {value}\n")
+
+
 @pytest.mark.parametrize("character", ["&", "|", "^", "%", '"', "\n", "\r"])
 def test_cmd_unsafe_model_is_rejected(tmp_path: Path, config_module, character: str) -> None:
     model = json.dumps(f"bad{character}model")
