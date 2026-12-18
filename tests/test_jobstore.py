@@ -145,6 +145,8 @@ def test_job_roundtrip_with_all_fields(jobstore) -> None:
         same_model=True,
         created_at=T0,
         finished_at=T0 + timedelta(minutes=5, microseconds=7),
+        inferred_model_group="mk-author",
+        inferred_pool="pool-a",
     )
     jobstore.create(job)
     assert jobstore.get(job.id) == job

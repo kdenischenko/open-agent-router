@@ -86,7 +86,13 @@ from agent_router.runner import (
     process_started,
     resolve_executable,
 )
-from agent_router.service import SnapshotCache, build_snapshot, review_targets, route_views
+from agent_router.service import (
+    SnapshotCache,
+    build_snapshot,
+    inferred_review_targets,
+    review_targets,
+    route_views,
+)
 from agent_router.spend import SpendEntry, entry_for_attempt, estimate_attempt_cost
 from agent_router.store import Store
 from agent_router.task_profile import (
@@ -454,6 +460,11 @@ class Dispatcher(RecoveryMixin):
             brief = Brief("", "none", 0, None)
         if req.review_of is not None and self.jobs.get(req.review_of) is None:
             raise RequestRejected("bad_review_of", f"unknown job: {req.review_of}")
+        inferred_model_group, inferred_pool = (None, None)
+        if req.kind == "review" and req.review_of is None:
+            inferred_model_group, inferred_pool = inferred_review_targets(
+                self.config, self.jobs, checked.repo_root
+            )
         tier = req.tier or "standard"
         pending = (
             self.config.classifier.mode == "active"
@@ -476,6 +487,8 @@ class Dispatcher(RecoveryMixin):
             prompt_sha256=hashlib.sha256(req.prompt.encode("utf-8")).hexdigest(),
             prompt_chars=len(req.prompt),
             tier_pending=pending,
+            inferred_model_group=inferred_model_group,
+            inferred_pool=inferred_pool,
         )
         with self._lock:
             if self.jobs.count_waiting() >= self.config.tasks.max_queued:
@@ -866,7 +879,12 @@ class Dispatcher(RecoveryMixin):
         caller = job.request.caller
         # a pinned or approved route is not overridden by the review exclusion
         review_of = job.request.review_of
-        model_group, pool = (None, None) if explicit else self._review_targets(review_of)
+        if explicit:
+            model_group, pool = None, None
+        elif review_of is not None:
+            model_group, pool = self._review_targets(review_of)
+        else:
+            model_group, pool = job.inferred_model_group, job.inferred_pool
         request = RouteRequest(
             tier=job.tier,
             mode=job.request.mode,

@@ -268,6 +268,17 @@ to the job's route reason. `review_of` with a kind other than `review` or with a
 is rejected at intake (`bad_review_of`) and by advice (`bad_request`); a reviewed job that has
 not run yet has no route, so nothing is excluded.
 
+An explicit `kind=review` without `review_of` can infer the author at intake. The gateway reads
+tracked paths from `git diff HEAD` in the accepted working tree and considers finished write jobs
+from the same canonical repository root whose stored changed files intersect those paths. Exactly
+one distinct configured model-group/pool pair among the candidates produces the same author
+exclusion. An empty or unavailable diff, no candidates and several distinct pairs produce no
+exclusion; in particular, reviewing only committed changes does not infer an author. The inferred
+pair is persisted with the review, so later tree changes and gateway restarts do not alter it.
+An explicit `review_of` takes precedence over inference, and a pinned route takes precedence over
+both. `GET /advice` accepts `kind=review` with `cwd` to show the same inferred decision before
+submission. The classifier still votes only on the tier; it never supplies the job kind.
+
 Survivors are ordered by a key built from: `prefer` rank (when several routes share a
 `model_key`, `[models."<key>"] prefer = [pools...]` orders their pools), `priority` (lower
 first), pacing score, `quality` (higher first), and route id. The score is
@@ -315,8 +326,9 @@ the window to the current one (for example Dec 6 to Jan 6), and without such a r
 history its length, and so its pace, is unknown. The configured window `duration` never sets
 the pace. The same
 function backs the `advice` API and CLI, so the shown recommendation is exactly what a job with
-the same tier, mode and caller would get. `GET /advice` takes `review_of` as a job id; its
-`preferred` field is always an empty list. Each chosen and excluded entry includes a stable
+the same tier, mode and caller would get. `GET /advice` takes `review_of` as a job id, or
+`kind=review` with `cwd` for author inference; its `preferred` field is always an empty list.
+Each chosen and excluded entry includes a stable
 `code` alongside its display `reason`. The snapshot uses the same codes for active pool
 closures and exhausted windows. See [MCP reason codes](MCP.md#advice-reason-codes).
 
