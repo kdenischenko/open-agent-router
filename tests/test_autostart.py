@@ -456,6 +456,20 @@ def test_parse_task_rejects_doctype_and_entity_declarations(declaration: bytes) 
         autostart._parse_task(declaration + b"<Task />")
 
 
+def test_parse_task_rejects_entity_expansion() -> None:
+    document = (
+        b'<!DOCTYPE Task [<!ENTITY word "agent-router">'
+        b'<!ENTITY line "&word; &word; &word; &word;">]>'
+        b"<Task>&line; &line; &line; &line;</Task>"
+    )
+
+    with pytest.raises(autostart.AutostartError, match="invalid task definition") as caught:
+        autostart._parse_task(document)
+
+    # A parse error would mean the document reached the parser.
+    assert isinstance(caught.value.__cause__, ValueError)
+
+
 def test_parse_task_decodes_utf16_task_documents(tmp_path: Path) -> None:
     home = tmp_path / "gateway-Ω"
     document = _exported_task(home)
@@ -531,6 +545,42 @@ def test_task_scheduler_failure_is_a_clean_error(tmp_path: Path) -> None:
 
     with pytest.raises(autostart.AutostartError, match="access denied"):
         autostart.install(home, executable, user=user, run=fail)
+
+
+def test_scheduler_calls_are_bounded_and_a_timely_command_succeeds(tmp_path: Path) -> None:
+    home, executable, user = _install_fixture(tmp_path)
+    calls: list[tuple[str, object]] = []
+
+    def scheduler(argv: list[str], **kwargs) -> subprocess.CompletedProcess:
+        calls.append((Path(argv[0]).name.lower(), kwargs["timeout"]))
+        return _query_result(argv, home)
+
+    autostart.install(home, executable, user=user, run=scheduler)
+
+    assert autostart.status(home, executable, user=user, run=scheduler) == "installed"
+    assert autostart.remove(home, executable, user=user, run=scheduler) is True
+    assert {program for program, _ in calls} == {"whoami.exe", "schtasks.exe"}
+    assert {timeout for _, timeout in calls} == {autostart._SCHEDULER_TIMEOUT_S}
+
+
+@pytest.mark.parametrize("program", ["schtasks.exe", "whoami.exe"])
+@pytest.mark.parametrize("operation", ["install", "status", "remove"])
+def test_scheduler_timeout_is_a_clean_error(tmp_path: Path, operation: str, program: str) -> None:
+    home, executable, user = _install_fixture(tmp_path)
+
+    def scheduler(argv: list[str], **kwargs) -> subprocess.CompletedProcess:
+        if Path(argv[0]).name.lower() == program:
+            # like subprocess.run, a call gives up only when it was given a timeout
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+        return _query_result(argv, home)
+
+    with pytest.raises(autostart.AutostartError) as raised:
+        getattr(autostart, operation)(home, executable, user=user, run=scheduler)
+
+    assert str(raised.value) == (
+        f"task scheduler failed: {program} timed out after "
+        f"{autostart._SCHEDULER_TIMEOUT_S:g} seconds"
+    )
 
 
 @pytest.mark.parametrize("operation", ["install", "status", "remove"])
