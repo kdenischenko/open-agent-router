@@ -87,6 +87,7 @@ def config_text(
     max_queued: int = 200,
     classifier_kind: str = "none",
     two_routes: bool = False,
+    main_tiers: tuple[str, ...] = ("cheap", "standard", "strong"),
 ) -> str:
     lines = [
         "[tasks]",
@@ -125,7 +126,7 @@ def config_text(
         'pool = "pool-a"',
         'backend = "fake"',
         'model = "model-x"',
-        'tiers = ["cheap", "standard", "strong"]',
+        f"tiers = {json.dumps(list(main_tiers))}",
         "quality = 4",
         'modes = ["read", "write"]',
         f"confirm = {'true' if confirm else 'false'}",
@@ -940,6 +941,38 @@ def test_advice_rejects_unknown_review_of(api, rig) -> None:
     }
 
 
+FRAME_NOTE = "tier frame: no route of the job's own tier was free, so the job runs one tier up"
+
+
+@requires_git
+def test_advice_names_the_tier_frame_and_the_job_runs_it(make_rig) -> None:
+    """The only route serves strong: a standard job is taken one tier up, a cheap one is not."""
+    rig = make_rig(main_tiers=("strong",))
+    with TestClient(rig.app, base_url=BASE_URL) as api:
+        response = api.get(
+            "/api/v1/advice", params={"tier": "standard", "mode": "read"}, headers=cl(rig)
+        )
+
+        assert response.status_code == 200
+        body = response.json()
+        assert body["note"] == FRAME_NOTE
+        assert [(item["route"], item["code"]) for item in body["chosen"]] == [
+            ("fake/main", "usage_unknown")
+        ]
+        assert body["excluded"] == []
+
+        body = api.get("/api/v1/advice", params={"tier": "cheap"}, headers=cl(rig)).json()
+        assert (body["chosen"], body["note"]) == ([], None)
+        assert [(item["route"], item["reason"], item["code"]) for item in body["excluded"]] == [
+            ("fake/main", "does not serve tier cheap", "tier_not_served")
+        ]
+
+        job = run_job(api, rig)
+    assert (job["status"], job["route"]) == ("completed", "fake/main")
+    assert (job["tier"], job["tier_source"]) == ("standard", "default")
+    assert job["reason"] is not None and job["reason"].endswith(f"; {FRAME_NOTE}")
+
+
 @requires_git
 def test_queue_full_is_429(make_rig) -> None:
     rig = make_rig(max_queued=1)
@@ -1024,6 +1057,36 @@ def test_list_filters_by_status_and_checks_params(api, rig) -> None:
         response = api.get(f"/api/v1/jobs?{query}", headers=cl(rig))
         assert response.status_code == 422, query
         assert response.json()["error"]["code"] == "bad_request"
+
+
+@requires_git
+def test_list_filters_by_tier_source_and_rejects_unknown(api, rig) -> None:
+    """The list that labels jobs picks the ones no source was sure about, and only those."""
+    triaged = run_job(api, rig)["id"]
+    queued = post(api, rig)
+    record = rig.jobs.get(triaged)
+    assert record is not None
+    record.tier_source = "needs_triage"  # what the dispatcher stores after an unsure vote
+    rig.jobs.update(record)
+
+    everything = api.get("/api/v1/jobs", headers=cl(rig)).json()["jobs"]
+    assert [job["id"] for job in everything] == [queued, triaged]  # newest first
+    picked = api.get("/api/v1/jobs?tier_source=needs_triage", headers=cl(rig)).json()["jobs"]
+    assert [(job["id"], job["tier"], job["tier_source"]) for job in picked] == [
+        (triaged, "standard", "needs_triage")
+    ]
+    finished = api.get(
+        "/api/v1/jobs",
+        params={"tier_source": "needs_triage", "status": "completed"},
+        headers=cl(rig),
+    ).json()["jobs"]
+    assert [job["id"] for job in finished] == [triaged]
+    assert api.get("/api/v1/jobs?tier_source=caller", headers=cl(rig)).json()["jobs"] == []
+
+    response = api.get("/api/v1/jobs?tier_source=nonsense", headers=cl(rig))
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "bad_request"
+    assert response.json()["error"]["message"] == "unknown tier source: nonsense"
 
 
 # --- ratings ------------------------------------------------------------------------------

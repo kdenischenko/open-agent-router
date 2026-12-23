@@ -361,6 +361,23 @@ to the job's route reason. `review_of` with a kind other than `review` or with a
 is rejected at intake (`bad_review_of`) and by advice (`bad_request`); a reviewed job that has
 not run yet has no route, so nothing is excluded.
 
+The tier frame follows. When the first pass chose no route and no route of the job's own tier is
+at capacity, `decide()` runs a second pass with the tier relaxed by one step: a route then counts
+as serving a job exactly one tier below its lowest served tier, so a `strong`-only route may take a
+`standard` job and a route from `standard` up may take a `cheap` job. Nothing is lifted two tiers
+or ever down. Only the tier exclusion is relaxed; mode, the author of a reviewed job, the
+caller's pool, blocked pools, exhausted windows and the reserve still exclude, and the reserve
+rule reads the job's own tier, so the frame never spends a reserve. A free lifted route is taken
+with the note `tier frame: no route of the job's own tier was free, so the job runs one tier up`,
+which reaches the job's route reason and the attempt's decision like the review note; the job
+keeps its own tier. A route of the job's own tier that is eligible but full keeps the job waiting
+and nothing is lifted, and when the lifted routes are full the job waits for them. For a review
+the frame pass comes before the author fallback, which stays at the job's own tier. Pins stay
+outside the frame. In `advice`, an excluded route the frame could use keeps the code
+`tier_not_served`; its reason names the frame and, when the frame took nothing, what stopped it.
+The route scorecard and the shadow cost optimizer count a lifted job under its own tier, on a
+route that does not list it; the note in the attempt's decision tells it apart.
+
 An explicit `kind=review` without `review_of` can infer the author at intake. The gateway reads
 tracked paths from `git diff HEAD` in the accepted working tree and considers finished write jobs
 from the same canonical repository root whose stored changed files intersect those paths. Exactly
@@ -385,10 +402,10 @@ subscription whose priority is lower than the local pool's wins. A typical cheap
 therefore serves only `cheap` and has a lower numeric priority than its subscription fallbacks.
 
 This intentionally concentrates eligible jobs on an under-used pool until it catches up, even
-when a comfortable pool has a higher-quality route. Tier and mode are hard eligibility checks;
-quality only breaks ties after priority, usage availability and pacing score. A lower `priority`
-on a route, backend or pool places it before the pace comparison, while `weight` offsets its
-pacing score.
+when a comfortable pool has a higher-quality route. Mode is a hard eligibility check, and tier is
+one up to the tier frame; quality only breaks ties after priority, usage availability and pacing
+score. A lower `priority` on a route, backend or pool places it before the pace comparison, while
+`weight` offsets its pacing score.
 
 Pacing compares expected and actual usage per `pace` window, from the provider's facts only: the
 used share, the reset and the length `L` of the limit's period that ends at the reset. With
@@ -621,8 +638,16 @@ Config `[classifier]`: `mode` (`shadow` — votes are recorded but never applied
 `primary` (the deciding model id), `min_confidence` (default 0.6, per-model override possible),
 `write_floor` (default `standard`: write jobs are never classified below this tier),
 `wait_s`, `vram_budget_mb`, and `[[classifier.models]]` entries (`id`, `kind`, `model`, `url`,
-`timeout_s`, `api_key_env`, `live`). In active mode a missing or low-confidence vote falls back to `standard`;
-an unavailable classifier never stops the gateway. In shadow mode the caller's hint or the
+`timeout_s`, `api_key_env`, `live`). In active mode the primary's vote is applied only to a job
+submitted without `--tier`, and never below `write_floor`; an unavailable classifier never stops
+the gateway. A missing, errored or low-confidence vote decides nothing: the job runs at its
+floor — `standard`, or `write_floor` for a write job when that is higher — with the tier source
+`needs_triage`, and is neither rejected nor delayed. Every job stores `tier_source`: `caller`
+(the caller's `--tier`), `classifier` (the vote), `needs_triage`, or `default` where no vote
+decides (shadow mode, no classifier). The value is in the job JSON, the CSV export and the
+attempt's decision snapshot; the job page of the dashboard names it, and every job list
+(`GET /jobs`, the dashboard, the CLI and MCP `list_jobs`) selects jobs by it. The tier a
+`needs_triage` job ran with is never a label for the report. In shadow mode the caller's hint or the
 default decides, and agreement is measured from stored votes.
 
 Votes run through a single priority queue (primary model first; a bounded backlog drops
@@ -914,7 +939,8 @@ HTTP API under `/api/v1` (token in `Authorization: Bearer`; the admin token sati
 routes; only `127.0.0.1`/`localhost` Host headers are accepted):
 
 - Client: `GET /snapshot`, `POST /signals/claude-statusline`, `GET /advice`, `GET /events/stats`,
-  `GET /health` (see below), job operations — `POST /jobs`, `GET /jobs`, `GET /jobs/{id}`,
+  `GET /health` (see below), job operations — `POST /jobs`, `GET /jobs` (newest first; `status`,
+  `tier_source` and `limit`, an unknown value is `422 bad_request`), `GET /jobs/{id}`,
   `GET /jobs/{id}/wait` and `POST /jobs/wait` (long-polls, capped; the latter waits for any of
   up to 50 jobs and accepts known states for delta responses), `GET /jobs/{id}/progress` (live
   attempt state), `POST /jobs/{id}/cancel`, `POST /jobs/{id}/rating`.
@@ -1022,9 +1048,11 @@ and highlights the recorded pool after the redirect and subsequent limits-fragme
 Deny and Cancel ask for confirmation: a dialog with JavaScript, a `GET /jobs/{id}/deny` or
 `/cancel` confirmation page without it;
 both post to the same routes. `GET /jobs` and its refresh fragment `/fragments/jobs` take
-`status`, `route`, `caller`, `q` (job id, or a substring of the prompt, case-insensitive for
-ASCII letters), `sort` (`newest`, `oldest`, `duration`) and `page`; unknown or malformed values
-are ignored, and a page past the end shows the last one. The search is `JobStore.search` in
+`status`, `route`, `tier_source` (where the tier came from: `caller`, `classifier`,
+`needs_triage` or `default`), `caller`, `project`, `q` (job id, or a substring of the prompt,
+case-insensitive for ASCII letters), `sort` (`newest`, `oldest`, `duration`) and `page`; unknown
+or malformed values are ignored, and a page past the end shows the last one. The search is
+`JobStore.search` in
 SQL over the stored job data. The job page refreshes itself, shows the error and lets you rate
 a finished job. An unknown id on `GET /jobs/{id}` renders a 404 page in the normal layout; its
 fragment and the JSON API keep their plain-text and structured error responses. Fragment polling

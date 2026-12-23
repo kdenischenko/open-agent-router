@@ -105,9 +105,12 @@ _PROGRESS_DESCRIPTION = (
     "attempt is null when the job is not running. This lookup returns immediately"
 )
 _LIST_DESCRIPTION = (
-    "List recent jobs, optionally filtered by status; limit defaults to 20. Compact jobs "
+    "List recent jobs, optionally filtered by status and by tier_source, where the tier of the "
+    "job came from: needs_triage lists the jobs no source was sure about, which wait for a "
+    "label; limit defaults to 20. Compact jobs "
     "contain id, status, route, mode, caller, created_at, finished_at and error_code; "
-    "verbose=true returns full job records and increases the response size"
+    "verbose=true returns full job records, with tier, tier_source and the vote on record, "
+    "and increases the response size"
 )
 _CANCEL_DESCRIPTION = (
     "Cancel a queued or running job; returns the job state after cancellation. A running job "
@@ -459,10 +462,19 @@ def build_server(gateway: GatewayClient) -> MCPServer:
     @server.tool(description=_LIST_DESCRIPTION, structured_output=False)
     def list_jobs(
         status: Annotated[str | None, Field(description="Filter by job status")] = None,
+        tier_source: Annotated[
+            str | None,
+            Field(
+                description="Filter by where the tier came from: caller, classifier, "
+                "needs_triage (no source was sure) or default"
+            ),
+        ] = None,
         limit: Annotated[int, Field(description="Maximum number of recent jobs to return")] = 20,
         verbose: Annotated[bool, _LIST_VERBOSE] = False,
     ) -> dict[str, Any]:
-        response = run(lambda: gateway.get("/api/v1/jobs", status=status, limit=limit))
+        response = run(
+            lambda: gateway.get("/api/v1/jobs", status=status, tier_source=tier_source, limit=limit)
+        )
         if verbose:
             return response
         jobs = []

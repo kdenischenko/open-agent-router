@@ -16,6 +16,9 @@ LOCAL_AVAILABLE = "local, available"
 CALLER_POOL_REASON = "caller pool"
 REVIEW_AUTHOR_REASON = "author of reviewed job"
 REVIEW_FALLBACK_NOTE = "review runs on the author's model: nothing else was eligible"
+TIER_FRAME_NOTE = "tier frame: no route of the job's own tier was free, so the job runs one tier up"
+TIER_FRAME_OFFER = "; tier frame could take the job one tier up"
+TIER_FRAME_WAITED = ", but a route of the job's own tier is full"
 
 
 class ReasonCode(StrEnum):
@@ -54,6 +57,9 @@ class RouteRequest:
     # a review never runs on the model group or pool that produced the reviewed code
     reviewed_model_group: str | None = None
     reviewed_pool: str | None = None
+    # tier frame pass only: the tier one step above `tier` that a route must serve to take the
+    # job. `tier` stays the tier of the job: the reserve rule compares that one, never the lift.
+    lifted_tier: Tier | None = None
 
 
 @dataclass(frozen=True)
@@ -123,7 +129,8 @@ class Decision:
     chosen: tuple[Choice, ...]
     excluded: tuple[Exclusion, ...]
     metrics: Mapping[str, RouteMetrics] = field(default_factory=dict, compare=False)
-    # set when an exclusion was dropped to keep the job runnable, e.g. REVIEW_FALLBACK_NOTE
+    # set when the job runs without one of its usual constraints: the review fallback or the
+    # tier frame
     note: str | None = field(default=None, compare=False)
 
     @property
@@ -139,6 +146,27 @@ def _clock(moment: datetime, snapshot: Snapshot) -> str:
 
 def _percent(share: float) -> int:
     return round(share * 100)
+
+
+def _tier_above(tier: Tier) -> Tier | None:
+    """The tier one step above `tier`; None at the top, where nothing can be lifted."""
+    index = TIERS.index(tier) + 1
+    return TIERS[index] if index < len(TIERS) else None
+
+
+def _in_frame(route: Route, lifted: Tier | None) -> bool:
+    """Whether the tier frame could hand a job to this route: its lowest tier is one step up."""
+    if lifted is None or not route.tiers:
+        return False
+    return min(route.tiers, key=TIERS.index) == lifted
+
+
+def _serves(request: RouteRequest, route: Route) -> bool:
+    """Whether the route serves the tier of this pass: the job's own tier, or in the tier frame
+    a job exactly one tier below the route's lowest tier."""
+    if request.lifted_tier is not None:
+        return _in_frame(route, request.lifted_tier)
+    return request.tier in route.tiers
 
 
 def _exclusion(
@@ -159,8 +187,13 @@ def _exclusion(
         or (request.reviewed_pool is not None and route.pool == request.reviewed_pool)
     ):
         return REVIEW_AUTHOR_REASON, ReasonCode.REVIEW_AUTHOR
-    if not request.explicit and request.tier not in route.tiers:
-        return f"does not serve tier {request.tier}", ReasonCode.TIER_NOT_SERVED
+    if not request.explicit and not _serves(request, route):
+        if request.lifted_tier is not None:
+            return f"does not serve tier {request.lifted_tier}", ReasonCode.TIER_NOT_SERVED
+        reason = f"does not serve tier {request.tier}"
+        if _in_frame(route, _tier_above(request.tier)):
+            reason += TIER_FRAME_OFFER
+        return reason, ReasonCode.TIER_NOT_SERVED
     if request.mode is not None and request.mode not in route.modes:
         return f"mode {request.mode} not supported", ReasonCode.MODE_NOT_SUPPORTED
     if route.id in request.excluded_routes or route.pool in request.excluded_pools:
@@ -256,21 +289,74 @@ def decide(request: RouteRequest, snapshot: Snapshot, routes: Sequence[RouteView
 
     A review can fall back to the author's model when no independent route is eligible.
     A review waits when an otherwise eligible independent route is at capacity.
+    The tier frame takes a route one tier up when no route of the job's own tier is free.
     """
     decision = _decide(request, snapshot, routes)
     if decision.chosen or request.explicit:
         return decision
-    if request.reviewed_model_group is None and request.reviewed_pool is None:
-        return decision
-    relaxed = replace(request, reviewed_model_group=None, reviewed_pool=None)
-    retried = _decide(relaxed, snapshot, routes)
-    if not retried.chosen:
-        if retried.at_capacity and not decision.at_capacity:
-            return retried
-        return decision
     if decision.at_capacity:
-        return decision
-    return replace(retried, note=REVIEW_FALLBACK_NOTE)
+        # a route of the job's own tier is eligible but full: the job waits for it and
+        # nothing is lifted
+        return _frame_not_run(decision)
+    lifted = _tier_above(request.tier)
+    frame = None
+    if lifted is not None:
+        frame = _decide(replace(request, lifted_tier=lifted), snapshot, routes)
+        if frame.chosen or frame.at_capacity:
+            return _frame_decision(frame, decision, lifted)
+    final = decision
+    if request.reviewed_model_group is not None or request.reviewed_pool is not None:
+        # the tier frame found nothing: the author's model at the job's own tier is the last resort
+        relaxed = replace(request, reviewed_model_group=None, reviewed_pool=None)
+        retried = _decide(relaxed, snapshot, routes)
+        if retried.chosen:
+            final = replace(retried, note=REVIEW_FALLBACK_NOTE)
+        elif retried.at_capacity:
+            final = retried
+    if frame is None:
+        return final
+    return _lift_stopped(final, frame, lifted)
+
+
+def _frame_not_run(decision: Decision) -> Decision:
+    """A decision that waits for a full route of the job's own tier: the tier frame was not
+    run, so a route it could have taken says what kept the job from it."""
+    excluded = tuple(
+        replace(item, reason=f"{item.reason}{TIER_FRAME_WAITED}")
+        if item.code == ReasonCode.TIER_NOT_SERVED and item.reason.endswith(TIER_FRAME_OFFER)
+        else item
+        for item in decision.excluded
+    )
+    return replace(decision, excluded=excluded)
+
+
+def _frame_decision(frame: Decision, first: Decision, lifted: Tier) -> Decision:
+    """The tier-frame pass as the decision: routes outside the frame keep their first-pass reason,
+    and the note is set only when a lifted route was taken."""
+    own = {item.route.id: item for item in first.excluded}
+    excluded = tuple(
+        item if _in_frame(item.route, lifted) else own.get(item.route.id, item)
+        for item in frame.excluded
+    )
+    note = TIER_FRAME_NOTE if frame.chosen else None
+    return replace(frame, excluded=excluded, note=note)
+
+
+def _lift_stopped(decision: Decision, frame: Decision, lifted: Tier) -> Decision:
+    """A decision at the job's own tier after the tier frame found nothing: a route the frame
+    could use then says what kept it out one tier up."""
+    stopped = {item.route.id: item.reason for item in frame.excluded}
+    excluded = []
+    for item in decision.excluded:
+        reason = stopped.get(item.route.id)
+        if (
+            item.code == ReasonCode.TIER_NOT_SERVED
+            and reason is not None
+            and _in_frame(item.route, lifted)
+        ):
+            item = replace(item, reason=f"{item.reason}, but {reason}")
+        excluded.append(item)
+    return replace(decision, excluded=tuple(excluded))
 
 
 def _decide(request: RouteRequest, snapshot: Snapshot, routes: Sequence[RouteView]) -> Decision:

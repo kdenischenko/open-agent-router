@@ -140,9 +140,36 @@ def test_running_job_has_header_id_badge_and_live_wrapper(web, rig) -> None:
     header = re.search(r'<header\b(?=[^>]*class="job-header")[^>]*>(.*?)</header>', text, re.S)
     assert header is not None, "no header.job-header"
     assert re.search(r"<li>\s*Caller: nightly\s*</li>", header.group(1))
-    assert re.search(r"<li>\s*Tier: cheap\s*</li>", header.group(1))
+    assert re.search(r"<li>\s*Tier: cheap \(fallback\)\s*</li>", header.group(1))
     assert f'action="/jobs/{job.id}/rate"' not in text
     assert "job-rating" not in text
+
+
+@pytest.mark.parametrize("fragment", [False, True], ids=["page", "fragment"])
+@pytest.mark.parametrize(
+    ("tier", "tier_source", "pending", "expected"),
+    [
+        ("cheap", "caller", False, "cheap (caller)"),
+        ("standard", "classifier", False, "standard (vote)"),
+        ("standard", "needs_triage", False, "standard (triage)"),
+        ("standard", "default", False, "standard (fallback)"),
+        ("standard", "default", True, "standard (awaiting the vote)"),
+    ],
+)
+def test_job_header_names_where_the_tier_came_from(
+    web, rig, fragment, tier, tier_source, pending, expected
+) -> None:
+    job = rig.add_job("running", tier=tier, tier_source=tier_source, tier_pending=pending)
+
+    path = f"/fragments/jobs/{job.id}" if fragment else f"/jobs/{job.id}"
+    response = web.get(path)
+
+    assert response.status_code == 200
+    header = re.search(
+        r'<header\b(?=[^>]*class="job-header")[^>]*>(.*?)</header>', response.text, re.S
+    )
+    assert header is not None, "no header.job-header"
+    assert re.search(r"<li>\s*Tier: " + re.escape(expected) + r"\s*</li>", header.group(1))
 
 
 def test_isolated_job_shows_branch_worktree_and_base_commit(web, rig) -> None:

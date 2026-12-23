@@ -108,6 +108,7 @@ class JobStore(Protocol):
         caller: str | None = None,
         project: str | None = None,
         q: str | None = None,
+        tier_source: str | None = None,
         sort: str = "newest",
         limit: int = 50,
         offset: int = 0,
@@ -1128,6 +1129,7 @@ class SqliteJobStore:
         caller: str | None = None,
         project: str | None = None,
         q: str | None = None,
+        tier_source: str | None = None,
         sort: str = "newest",
         limit: int = 50,
         offset: int = 0,
@@ -1147,6 +1149,9 @@ class SqliteJobStore:
         if caller is not None:
             conditions.append("json_extract(data, '$.request.caller') = ?")
             params.append(caller)
+        if tier_source is not None:
+            conditions.append("json_extract(data, '$.tier_source') = ?")
+            params.append(tier_source)
         if project is not None:
             conditions.append(
                 "job_project(json_extract(data, '$.repo_root'),"

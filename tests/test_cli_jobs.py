@@ -921,7 +921,17 @@ def test_jobs_filters_by_status(runner: CliRunner, gateway: FakeGateway) -> None
 
     assert result.exit_code == 0
     assert "job-1" in result.stdout
-    assert gateway.calls == [("GET", "/api/v1/jobs", {"status": "running"})]
+    assert gateway.calls == [("GET", "/api/v1/jobs", {"status": "running", "tier_source": None})]
+
+
+def test_jobs_filters_by_tier_source(runner: CliRunner, gateway: FakeGateway) -> None:
+    result = runner.invoke(cli.app, ["jobs", "--tier-source", "needs_triage"])
+
+    assert result.exit_code == 0
+    assert "job-1" in result.stdout
+    assert gateway.calls == [
+        ("GET", "/api/v1/jobs", {"status": None, "tier_source": "needs_triage"})
+    ]
 
 
 @pytest.mark.parametrize("action", ["approve", "deny"])

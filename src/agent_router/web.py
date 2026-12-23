@@ -53,6 +53,16 @@ STATUS_KIND = {
     "cancelled": "muted",
 }
 TIER_TITLES = {"cheap": "Economy", "standard": "Standard", "strong": "Strong"}
+# how the dashboard names the source of a tier, on the job page and in the list filter: the
+# caller's --tier, the primary's vote, the floor of a job no source is sure about, or no deciding
+# vote at all (shadow mode, no classifier)
+TIER_SOURCE_LABELS = {
+    "caller": "caller",
+    "classifier": "vote",
+    "needs_triage": "triage",
+    "default": "fallback",
+}
+TIER_PENDING_LABEL = "awaiting the vote"
 LIMIT_STALE_AFTER_S = 6 * 3600
 USAGE_MESSAGE_MAX_CHARS = 300  # the flash after a limits refresh, carried in the query
 HEALTH_SEVERITY = health.SEVERITY
@@ -97,6 +107,13 @@ def _countdown(moment: str, now: datetime) -> str:
 def _prompt_preview(prompt: str) -> str:
     preview = " ".join(prompt.split())
     return f"{preview[:119].rstrip()}…" if len(preview) > 120 else preview
+
+
+def tier_origin(job: Job) -> str:
+    """Where the tier of the job came from, as the job page names it."""
+    if job.tier_pending:
+        return TIER_PENDING_LABEL
+    return TIER_SOURCE_LABELS.get(job.tier_source, job.tier_source)
 
 
 TEMPLATES.env.filters["countdown"] = _countdown
@@ -346,6 +363,9 @@ def web_router(deps: Gateway) -> APIRouter:
         route = params.get("route", "")
         if any(item.id == route for item in deps.config.routes):
             filters["route"] = route
+        tier_source = params.get("tier_source", "")
+        if tier_source in TIER_SOURCE_LABELS:
+            filters["tier_source"] = tier_source
         caller = params.get("caller", "").strip()
         if 0 < len(caller) <= JOB_FILTER_MAX_CHARS:
             filters["caller"] = caller
@@ -380,6 +400,7 @@ def web_router(deps: Gateway) -> APIRouter:
         search = {
             "status": filters.get("status"),
             "route": filters.get("route"),
+            "tier_source": filters.get("tier_source"),
             "caller": filters.get("caller"),
             "project": filters.get("project"),
             "q": filters.get("q"),
@@ -435,6 +456,7 @@ def web_router(deps: Gateway) -> APIRouter:
             "now": now,
             "statuses": STATUSES,
             "routes": [item.id for item in deps.config.routes],
+            "tier_sources": list(TIER_SOURCE_LABELS.items()),
             "callers": sorted(deps.config.callers),
             "sorts": JOB_SORTS,
             "sort_labels": JOB_SORT_LABELS,
@@ -802,6 +824,7 @@ def web_router(deps: Gateway) -> APIRouter:
         return {
             "title": f"Job {job.id}",
             "job": job,
+            "tier_origin": tier_origin(job),
             "back_href": job_list_href(job_filters(request), job_page_number(request)),
             "prompt": job.request.prompt[:2000],
             "prompt_truncated": prompt_chars > 2000,

@@ -58,6 +58,7 @@ from agent_router.jobs import (
     RATING_VALUES,
     STATUSES,
     TERMINAL,
+    TIER_SOURCES,
     Attempt,
     Job,
     JobRequest,
@@ -972,14 +973,19 @@ def api_router(
 
     @router.get("/jobs")
     def list_jobs(
-        status: str | None = None, limit: int = 50, role: Identity = client
+        status: str | None = None,
+        limit: int = 50,
+        tier_source: str | None = None,
+        role: Identity = client,
     ) -> dict[str, Any]:
         dispatcher = tasks()
         if status is not None and status not in STATUSES:
             raise ApiError(422, "bad_request", f"unknown status: {status}")
+        if tier_source is not None and tier_source not in TIER_SOURCES:
+            raise ApiError(422, "bad_request", f"unknown tier source: {tier_source}")
         if not 1 <= limit <= JOBS_LIST_MAX:
             raise ApiError(422, "bad_request", f"limit must be between 1 and {JOBS_LIST_MAX}")
-        found = dispatcher.jobs.list(status, limit)
+        found, _total = dispatcher.jobs.search(status=status, tier_source=tier_source, limit=limit)
         return {
             "jobs": [
                 stored_job_json(

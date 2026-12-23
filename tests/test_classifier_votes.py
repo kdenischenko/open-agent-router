@@ -1788,10 +1788,10 @@ ACTIVE = ClassifierSettings(kind="systemone", mode="active")
 @pytest.mark.parametrize(
     ("given", "mode", "expected"),
     [
-        (None, "read", ("standard", "default")),
-        (vote(None, None, "timeout"), "read", ("standard", "default")),
-        (vote("cheap", None), "read", ("standard", "default")),
-        (vote("cheap", 0.59), "read", ("standard", "default")),
+        (None, "read", ("standard", "needs_triage")),
+        (vote(None, None, "timeout"), "read", ("standard", "needs_triage")),
+        (vote("cheap", None), "read", ("standard", "needs_triage")),
+        (vote("cheap", 0.59), "read", ("standard", "needs_triage")),
         (vote("cheap", 0.6), "read", ("cheap", "classifier")),
         (vote("strong", 0.9), "read", ("strong", "classifier")),
         (vote("cheap", 0.9), "write", ("standard", "classifier")),
@@ -1808,6 +1808,16 @@ def test_resolve_tier_write_floor_only_for_write() -> None:
     assert resolve_tier(vote("cheap", 0.9), "read", settings) == ("cheap", "classifier")
 
 
+@pytest.mark.parametrize(
+    "given", [None, vote(None, None, "timeout"), vote("cheap", None), vote("cheap", 0.59)]
+)
+def test_resolve_tier_fallback_is_never_below_the_write_floor(given: Vote | None) -> None:
+    """A job no source is sure about runs at its floor: standard, or write_floor for a write job."""
+    settings = replace(ACTIVE, write_floor="strong")
+    assert resolve_tier(given, "write", settings) == ("strong", "needs_triage")
+    assert resolve_tier(given, "read", settings) == ("standard", "needs_triage")
+
+
 def test_resolve_tier_model_threshold() -> None:
     strict = ClassifierModel(
         "systemone", "systemone", "http://127.0.0.1:11434", "m", 3, min_confidence=0.9
@@ -1817,7 +1827,7 @@ def test_resolve_tier_model_threshold() -> None:
     )
     with_strict = replace(ACTIVE, primary="systemone", models=(strict,))
     with_loose = replace(ACTIVE, primary="systemone", models=(loose,))
-    assert resolve_tier(vote("cheap", 0.8), "read", with_strict) == ("standard", "default")
+    assert resolve_tier(vote("cheap", 0.8), "read", with_strict) == ("standard", "needs_triage")
     assert resolve_tier(vote("cheap", 0.4), "read", with_loose) == ("cheap", "classifier")
 
 
