@@ -183,6 +183,34 @@ disables the classifier.
   `agent-router rate <id> ... --should-tier`, then the caller's tier of jobs rated `good`. The
   caller's tier of unrated jobs is reported separately as a weak label. `--json` adds the tier
   matrix and a split before and after the last `mode` change.
+- Where a classifier is wrong: the same counts per group, for confirmed tiers and for weak labels
+  apart. Each bucket lists its votes, then for each kind of label how many votes were labelled,
+  matched, under (a vote below the label) and over (a vote above it):
+  - **True tier**: `cheap`, `standard` or `strong`. The tier is the label itself: the confirmed
+    tier, or the caller's tier of a weak label.
+  - **Kind** of the job: `code`, `review`, `research`, `other`, and `no_kind` for a job submitted
+    without one.
+  - **Prompt length**: `short` is a prompt of at most 4000 characters, which the classifier
+    receives whole; `long` is a longer one, which it receives cut (see above); `unknown` is a job
+    that stores no length.
+  - **`work`** of the task profile: the values of the taxonomy, and `no_profile` for a job
+    without a profile.
+  - **`scope`** of the task profile: `single_file`, `multi_file`, `multi_module`, `no_scope` for
+    a profile that names none, and `no_profile` for a job without a profile.
+
+  The profile is the one the job shows ([Task profile](TASK_PROFILE.md)): the caller's
+  declaration, else a successful extractor's answer, else the rules profile. A missing value is
+  never filled with another one. `--json` lists every bucket of a group, empty ones included, so
+  two periods have the same keys; the text lists only the buckets with a vote.
+- Why votes fail: every failed vote is counted by its stored error (`timeout`, `unavailable`,
+  `no_api_key`, `bad_answer`, `http_<status>`, `dropped`), next to the error count.
+- Two periods: `--compare-at TIME` cuts the votes at `TIME` (ISO 8601) and shows both periods
+  side by side, with the same counts, for example around a change of the model or of the vote
+  input. `--since` bounds the earlier period. The cut is by the time of the vote, as `--since`
+  is; the split around the `mode` change is by the creation time of the job.
+- `--json` carries the groups under `groups` of each classifier (`true_tier`, `kind`,
+  `prompt_length`, `work`, `scope`), the errors under `errors_by_cause` and the periods under
+  `comparison` (`before` and `after`).
 - `agent-router classifier eval --models ID,...` replays past prompts through the chosen models,
   including `live = false` ones, and stores the votes as offline. Live local Ollama models are
   unloaded from VRAM for the run; cloud models are simply called, so each replayed prompt is a

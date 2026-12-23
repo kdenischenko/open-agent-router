@@ -1510,7 +1510,11 @@ class SqliteJobStore:
             " (SELECT r.value FROM ratings r WHERE r.job_id = v.job_id"
             "  ORDER BY r.id DESC LIMIT 1),"
             " (SELECT r.should_tier FROM ratings r WHERE r.job_id = v.job_id"
-            "  ORDER BY r.id DESC LIMIT 1)"
+            "  ORDER BY r.id DESC LIMIT 1),"
+            " (SELECT work FROM task_profiles WHERE job_id = v.job_id"
+            f" ORDER BY {_PROFILE_ORDER} LIMIT 1),"
+            " (SELECT scope FROM task_profiles WHERE job_id = v.job_id"
+            f" ORDER BY {_PROFILE_ORDER} LIMIT 1)"
             " FROM classifier_votes v JOIN jobs j ON j.id = v.job_id"
             " WHERE v.at >= ?"
         )
@@ -1541,6 +1545,10 @@ class SqliteJobStore:
                     created_at=from_us(row[10]),
                     rating_value=row[11],
                     rating_should_tier=row[12],
+                    job_kind=request.get("kind"),
+                    prompt_chars=data.get("prompt_chars"),
+                    profile_work=row[13],
+                    profile_scope=row[14],
                 )
             )
         return result
