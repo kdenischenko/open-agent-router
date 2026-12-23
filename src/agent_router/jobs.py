@@ -9,7 +9,7 @@ from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PureWindowsPath
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, get_args
 
 from agent_router.config import TIERS, Config, Mode, SpendSource, TaskSettings, Tier
 from agent_router.config_model import TIMEOUT_MAX_S, TIMEOUT_MIN_S
@@ -44,7 +44,12 @@ TERMINAL: frozenset[Status] = frozenset({"completed", "partial", "failed", "decl
 MODES: tuple[Mode, ...] = ("read", "write")
 KINDS: tuple[str, ...] = ("code", "review", "research", "other")
 Refusal = Literal["content_refused", "model_unavailable"]
-TierSource = Literal["caller", "default", "classifier"]
+# where the tier of a job came from: the caller's --tier (`caller`); the primary's vote in active
+# mode (`classifier`); the floor of a job that no source is sure about (`needs_triage`); or no
+# deciding vote at all, as in shadow mode or without a classifier (`default`)
+TierSource = Literal["caller", "default", "classifier", "needs_triage"]
+# every value of `tier_source`: what a list filter by it accepts
+TIER_SOURCES: tuple[TierSource, ...] = get_args(TierSource)
 # an idempotent submit key: safe in URLs and file names, never ambiguous
 REQUEST_ID_PATTERN = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 

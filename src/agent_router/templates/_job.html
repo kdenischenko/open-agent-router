@@ -6,7 +6,7 @@
     <li>Route: {{ job.approval_route or job.route or 'not chosen yet' }}</li>
     <li>Caller: {{ caller or '—' }}</li>
     <li>Mode: {{ job.request.mode }}</li>
-    <li>Tier: {{ job.tier or '—' }}</li>
+    <li>Tier: {{ job.tier or '—' }} ({{ tier_origin }})</li>
     <li>Directory: {{ job.request.cwd }}</li>
     {% if job.worktree_path %}
     <li>Worktree: <code>{{ job.worktree_path }}</code></li>

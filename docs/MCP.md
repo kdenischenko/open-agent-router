@@ -20,7 +20,7 @@ The server exposes exactly these 10 tools:
 | `wait_many` | Wait until any of up to 50 jobs finishes or awaits approval, returning changed compact job records; `known` omits states already seen |
 | `job_result` | Get a compact job result by `job_id` or `request_id` without waiting or submitting work. `verbose=true` returns the full job record |
 | `job_progress` | Get live progress of a job: status and, while an attempt runs, its route, elapsed time, last sign of life, time left before the idle and hard-cap limits, and the end of the output |
-| `list_jobs` | List compact jobs: `id`, `status`, `route`, `mode`, `caller`, `created_at`, `finished_at` and `error_code`, optionally filtered by status, with a limit; `verbose=true` returns full job records |
+| `list_jobs` | List compact jobs: `id`, `status`, `route`, `mode`, `caller`, `created_at`, `finished_at` and `error_code`, optionally filtered by status and by `tier_source` (where the tier came from: `needs_triage` lists the jobs no source was sure about), with a limit; `verbose=true` returns full job records |
 | `cancel_job` | Cancel a queued or running job |
 | `rate_job` | Rate a result: `good`, `bad` or `partial`, with an optional tier hint; returns only `id`, `status` and `rating` |
 | `advice` | Ask which route a tier, mode or caller would take, including an explicit or inferred review-author exclusion |
@@ -50,7 +50,7 @@ human-readable `reason`. Use the code to decide how to respond.
 | `model_unavailable_cooldown` | The route is cooling down after a model-unavailable report |
 | `error_cooldown` | The route is cooling down after consecutive errors |
 | `review_author` | The route shares the model group or pool of the reviewed job |
-| `tier_not_served` | The route does not serve the requested tier |
+| `tier_not_served` | The route does not serve the requested tier. When the tier frame could take the job one tier up on this route, the reason names the frame and, if it took nothing, what stopped it |
 | `mode_not_supported` | The route does not support the requested mode |
 | `excluded_for_job` | The job excludes the route or pool |
 | `caller_pool` | The route uses the caller's own pool |
@@ -58,6 +58,10 @@ human-readable `reason`. Use the code to decide how to respond.
 | `window_exhausted` | A usage window is at or above its blocking threshold |
 | `reserve` | Remaining usage is reserved for jobs at a higher tier |
 | `at_capacity` | The route or its pool is at its `max_parallel` limit; the job waits for a slot |
+
+When no route of the requested tier is free, the gateway takes the job one tier up, never more,
+and never over a pool's reserve: the decision's `note` then says so, and the job's `reason` ends
+with the same note. A route of the requested tier that is only full keeps the job waiting.
 
 In `status`, an active pool closure has `block.code = "pool_limit_hit"`. A blocked
 window has `windows[].code = "window_exhausted"`. An unblocked window has a null
@@ -251,7 +255,14 @@ block rather than dropping only that finding.
   `isolation_requires_write`, and an invalid parent, existing target, Windows overlong cwd or
   checkout failure returns `worktree_unavailable`.
 - `tier` is `cheap`, `standard` (default) or `strong`. The gateway picks the route
-  itself by the remaining subscription limits.
+  itself by the remaining subscription limits. Omit `tier` and, with a classifier in `active`
+  mode, the primary's vote sets it; a job no source is sure about runs at `standard` (at
+  `write_floor` for a write job when that is higher) and is marked for triage. The full job
+  record that `job_result` returns with `verbose=true` carries the tier and `tier_source`:
+  `caller`, `classifier` (the vote), `needs_triage` (no sure source; confirm or correct it
+  with `rate_job`) or `default` (no vote decides); the compact result has neither.
+  `list_jobs` takes the same values as `tier_source`, so `needs_triage` lists the jobs that
+  wait for a label; `verbose=true` adds the vote on record to each line.
 - `cwd` is an absolute path inside one of the gateway's `tasks.allowed_roots`.
 - `caller` is identified from the MCP `clientInfo` for Claude Code, Codex, OpenCode, Cline,
   Kimi Code and ZCode; a conflicting `caller` argument is ignored. For an unrecognized MCP client,

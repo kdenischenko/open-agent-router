@@ -53,6 +53,34 @@ def test_search_filters_by_request_caller(jobstore) -> None:
     assert total == 1
 
 
+def test_search_filters_by_tier_source(jobstore) -> None:
+    """The list that labels jobs picks them by the source of their tier; status narrows it."""
+    triaged_done = make_job("j_triaged_done", status="completed")
+    triaged_done.tier_source = "needs_triage"
+    triaged_done.classifier_tier = "cheap"
+    triaged_done.classifier_confidence = 0.59
+    triaged_queued = make_job("j_triaged_queued")
+    triaged_queued.tier_source = "needs_triage"
+    callers = make_job("j_callers")
+    callers.tier_source = "caller"
+    plain = make_job("j_plain")
+    for job in (triaged_done, triaged_queued, callers, plain):
+        jobstore.create(job)
+
+    jobs, total = jobstore.search(tier_source="needs_triage")
+
+    assert [job.id for job in jobs] == ["j_triaged_queued", "j_triaged_done"]  # newest first
+    assert (jobs[1].classifier_tier, jobs[1].classifier_confidence) == ("cheap", 0.59)
+    assert total == 2
+
+    jobs, total = jobstore.search(tier_source="needs_triage", status="completed")
+    assert ([job.id for job in jobs], total) == (["j_triaged_done"], 1)
+    jobs, total = jobstore.search(tier_source="caller")
+    assert ([job.id for job in jobs], total) == (["j_callers"], 1)
+    jobs, total = jobstore.search(tier_source="default")
+    assert ([job.id for job in jobs], total) == (["j_plain"], 1)
+
+
 def test_search_q_matches_exact_job_id(jobstore) -> None:
     jobstore.create(make_job("j_exact"))
     jobstore.create(make_job("j_exact_suffix"))

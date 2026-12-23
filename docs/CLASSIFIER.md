@@ -13,9 +13,10 @@ them against the tiers you confirm.
 - `shadow` (start here): votes are recorded, but the tier still comes from the caller or the
   default. Use it to measure the classifiers on your own jobs.
 - `active`: the `primary` vote sets the tier of a job submitted without `--tier`. The job waits
-  for the vote up to `wait_s` (by default the primary's `timeout_s` plus 0.5 seconds). A missing
-  vote, an error or a confidence below `min_confidence` gives `standard`. A write job is never
-  classified below `write_floor` (`standard` by default).
+  for the vote up to `wait_s` (by default the primary's `timeout_s` plus 0.5 seconds). A vote is
+  never applied below `write_floor` (`standard` by default). A missing vote, an error or a
+  confidence below `min_confidence` decides nothing: the job runs at its floor — `standard`, or
+  `write_floor` for a write job when that is higher — with the tier source `needs_triage`.
 
 An unavailable classifier never stops the gateway or rejects a job.
 
@@ -24,6 +25,37 @@ aborts a load when the client gives up. When a vote of a local model times out, 
 therefore loads that model in the background with a request that waits up to 300 seconds, and
 the following votes find it loaded. That vote stays a `timeout`. No load starts while
 `classifier eval` runs.
+
+## Where the tier comes from
+
+The sources are tried in a fixed order: the caller's `--tier` decides first, then the primary's
+vote; a job neither decides has no sure source. Every job stores the one that decided in
+`tier_source`, in the job record, the CSV export, the attempt's decision and the job page of the
+dashboard.
+
+| `tier_source` | Dashboard | The tier is |
+|---|---|---|
+| `caller` | caller | the caller's `--tier` |
+| `classifier` | vote | the primary's vote, raised to `write_floor` for a write job when the vote is below it |
+| `needs_triage` | triage | the floor of the job: `standard`, or `write_floor` for a write job when that is higher |
+| `default` | fallback | `standard`, because no vote decides the tier: `shadow` mode or no classifier |
+
+A `needs_triage` job is neither rejected nor delayed: it starts when a job with a vote starts,
+and the vote on record stays with it (`classifier_tier`, `classifier_confidence`). The tier it
+ran with is not a label: `classifier report` counts it neither as confirmed nor as weak. Confirm
+or correct it with `agent-router rate <id> ... --should-tier`, as for any other job.
+
+To list the jobs that wait for a label, filter a job list by the tier source `needs_triage`:
+`agent-router jobs --tier-source needs_triage --status completed`, the **Tier source** filter of
+the dashboard's job list (`triage`), `GET /api/v1/jobs?tier_source=needs_triage`, or the MCP tool
+`list_jobs` with `tier_source = "needs_triage"`. Every list takes the other values too
+(`caller`, `classifier`, `default`).
+
+The tier decides which routes may take the job. When no route of the job's own tier can take it
+and none is merely full, the job takes a free route one tier up, never more, and its reason says
+so; a route of the job's own tier that is full keeps the job waiting and nothing is lifted, and
+when the routes one tier up are full too the job waits for them (the tier frame in
+[DESIGN.md](DESIGN.md)).
 
 ## What the classifier receives
 
@@ -181,7 +213,7 @@ the job goes to a weaker model.
 
 - `tev1:4b` was the most accurate, and its confidence separates right from wrong answers, but it
   rarely exceeds 0.6 (maximum 0.66). With the default `min_confidence = 0.6` almost every job
-  in `active` mode would fall back to `standard`; use about 0.4 for it.
+  in `active` mode would get `needs_triage` and run at `standard`; use about 0.4 for it.
 - The self-reported confidence of the chat models does not depend on the answer, which is why
   the `ollama` kind recomputes it from token log-probabilities.
 - `tev1:0.8b` never answered `cheap`; `d1-omni` underestimated 7 of 20.

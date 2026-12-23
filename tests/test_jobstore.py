@@ -12,7 +12,7 @@ import pytest
 
 from agent_router import jobstore as jobstore_module
 from agent_router.config import ConfigError, StorageSettings
-from agent_router.jobs import Attempt, AttemptResult, Job, JobRequest, Rating
+from agent_router.jobs import Attempt, AttemptResult, Job, JobRequest, Rating, Vote
 from agent_router.jobstore import GatewayUsage, SqliteJobStore, open_jobstore
 from agent_router.policy import PoolBlock
 from agent_router.review_findings import Evidence, FileEvidence, ReviewFinding
@@ -1033,6 +1033,27 @@ def test_tier_pending_and_classifier_source_roundtrip(jobstore) -> None:
     again = jobstore.get("j_a")
     assert again is not None
     assert (again.tier, again.tier_source, again.tier_pending) == ("cheap", "classifier", False)
+
+    # a job no source is sure about keeps the vote on record next to the triage source
+    again.tier_source = "needs_triage"
+    again.classifier_tier = "cheap"
+    again.classifier_confidence = 0.59
+    jobstore.update(again)
+    jobstore.add_vote("j_a", Vote("systemone", "m", "cheap", 0.59, 100, None), T0)
+    triaged = jobstore.get("j_a")
+    assert triaged is not None
+    assert (triaged.tier_source, triaged.classifier_tier, triaged.classifier_confidence) == (
+        "needs_triage",
+        "cheap",
+        0.59,
+    )
+    [row] = jobstore.votes_since(T0)
+    assert (row.job_id, row.tier_source, row.tier, row.confidence) == (
+        "j_a",
+        "needs_triage",
+        "cheap",
+        0.59,
+    )
 
 
 # --- ratings ------------------------------------------------------------------------

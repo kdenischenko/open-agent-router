@@ -41,21 +41,30 @@ __all__ = [
 ]
 
 
+def _fallback_tier(mode: Mode, s: ClassifierSettings) -> Tier:
+    """The tier of a job that no source is sure about: `standard`, never below `write_floor`."""
+    if mode == "write":
+        return TIERS[max(TIERS.index("standard"), TIERS.index(s.write_floor))]
+    return "standard"
+
+
 def resolve_tier(vote: Vote | None, mode: Mode, s: ClassifierSettings) -> tuple[Tier, TierSource]:
-    """Tier from the primary vote in active mode; without a usable vote falls back to standard.
+    """Tier from the primary vote in active mode; without a usable vote the floor of the job.
 
     The threshold is the `min_confidence` of the model in `effective_models` with
     `id == vote.classifier_id` when set, otherwise `s.min_confidence`. In `write` mode
-    the tier is never below `write_floor`.
+    the tier is never below `write_floor`. A missing, failed or unsure vote decides nothing:
+    the job runs at the floor (`standard` by default) with the tier source `needs_triage`,
+    so that it can be picked up for a label.
     """
     if vote is None or vote.error is not None or vote.tier is None or vote.confidence is None:
-        return "standard", "default"
+        return _fallback_tier(mode, s), "needs_triage"
     threshold = s.min_confidence
     model = next((item for item in s.effective_models if item.id == vote.classifier_id), None)
     if model is not None and model.min_confidence is not None:
         threshold = model.min_confidence
     if vote.confidence < threshold:
-        return "standard", "default"
+        return _fallback_tier(mode, s), "needs_triage"
     tier = vote.tier
     if mode == "write":
         tier = TIERS[max(TIERS.index(tier), TIERS.index(s.write_floor))]

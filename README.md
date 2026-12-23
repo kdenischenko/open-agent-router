@@ -37,8 +37,8 @@ gateway that keeps your subscriptions busy without surprises:
   attempt that already changed files ends `partial` and is not retried.
 - **Jobs go where they are cheap enough.** Each job gets a tier — `cheap`, `standard` or
   `strong` — and the gateway picks a route for that tier by priority and by how far each
-  subscription is behind its pace. An optional classifier — a local model or a cloud one —
-  can assign the tier for you.
+  subscription is behind its pace; only when no route of that tier is free does the job run one
+  tier up. An optional classifier — a local model or a cloud one — can assign the tier for you.
 
 It is for you if you have two or more subscriptions to agentic coding CLIs (such as Claude Code,
 Kimi Code, OpenCode, Codex, Cline or ZCode) and an orchestrator agent that delegates jobs to others.
@@ -273,8 +273,11 @@ a decision or chat model in [Ollama](https://ollama.com), or any OpenAI-compatib
 such as LM Studio — or a cloud provider over HTTPS with a key from an environment variable.
 Several models can vote side by side: in `shadow` mode they only record votes, and
 `agent-router classifier report` compares them with the tiers you confirm before you let one
-of them decide. Configuration examples, what the classifier receives and measured results are
-in [docs/CLASSIFIER.md](https://github.com/kdenischenko/open-agent-router/blob/main/docs/CLASSIFIER.md).
+of them decide. In `active` mode the vote sets the tier of a job submitted without `--tier`; a
+job the vote is not sure about runs at `standard` and is marked for triage, and every job page
+shows where its tier came from. Configuration examples, what the classifier receives and measured
+results are in
+[docs/CLASSIFIER.md](https://github.com/kdenischenko/open-agent-router/blob/main/docs/CLASSIFIER.md).
 
 Independent of tier classification, the gateway records a shadow task profile (`work`, skill tags
 and scope) and resolves bounded local Markdown briefs. Local rules and optional parallel OpenAI-compatible extractors profile every job. This is observation
@@ -310,8 +313,9 @@ with a login link instead.
 - **Jobs** — each row links to the job by project, any linked Git worktree name and a one-line
   prompt preview. Linked worktrees appear under their repository in the project filter. The status
   sits beside the link and the job ID appears in the metadata below it.
-  Filter by status, route, caller or project, search by full job id or a prompt fragment, and sort
-  by newest or oldest creation time or longest completed duration. The list shows 50 jobs per page.
+  Filter by status, route, tier source (caller, vote, triage or fallback), caller or project,
+  search by full job id or a prompt fragment, and sort by newest or oldest creation time or
+  longest completed duration. The list shows 50 jobs per page.
   With a classifier configured, the page also shows how many of its hints matched the tier
   the caller chose and its vote health over the health window: a line while it works, and a panel
   with the error kinds and the last successful vote when its checks warn or fail.
@@ -321,9 +325,10 @@ with a login link instead.
   tier (empty lets the gateway decide), the prompt and an optional timeout. It works without JavaScript,
   shows validation errors beside the fields while keeping your values, and on success redirects to the
   new job's page; a route with `confirm = true` still waits for approval before the job runs.
-- **Job page** — refreshes itself while the job runs; shows attempt, token, cost and duration
-  totals, a per-attempt timeline, the error, and the prompt, final text and per-attempt output
-  in expandable blocks with copy buttons; lets you rate a finished job. An isolated write also
+- **Job page** — refreshes itself while the job runs; shows the tier and where it came from
+  (caller, vote, triage or fallback), attempt, token, cost and duration totals, a per-attempt
+  timeline, the error, and the prompt, final text and per-attempt output in expandable blocks
+  with copy buttons; lets you rate a finished job. An isolated write also
   shows its worktree path, branch and base commit. An unknown job id returns
   a 404 page with a **Back to jobs** link.
 - **Calibrate** — record what your subscription page shows. Errors are shown per field and,
@@ -402,7 +407,7 @@ option.
 | `logs JOB_ID` | Print the live output of the running attempt (route, elapsed time, last sign of life, tail of the attempt log); `--follow` keeps printing new lines until the job ends |
 | `result [JOB_ID]` | Print the status and result of a job without waiting. Use `--request-id ID` to look up an existing job by its submit key. `--verbose` includes all shadow profiles |
 | `rate JOB_ID good\|bad\|partial` | Rate a finished job; the last rating wins, a `--note` is stored as hash and length only |
-| `jobs` | List jobs with status, route, tier and creation time, optionally by `--status` |
+| `jobs` | List jobs with status, route, tier and creation time, optionally by `--status` and `--tier-source` (`needs_triage` lists the jobs that wait for a label) |
 | `cancel JOB_ID` | Cancel a queued or running job |
 | `revert JOB_ID` | Reverse a completed or partial write job after checking its saved after-state; `--dry-run` only prints intended paths; patches are capped at 20 MiB per attempt and later edits or `HEAD` movement are refused; requires SQLite storage |
 | `worktree remove JOB_ID` | Remove a finished isolated job's worktree and uncommitted output while keeping its branch; `--delete-branch` also deletes the branch |

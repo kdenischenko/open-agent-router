@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
+from html import unescape
 from pathlib import Path
 
 import pytest
@@ -173,6 +174,42 @@ def test_advice_fragment_requires_session(client):
     response = client.get("/fragments/advice", follow_redirects=False)
     assert response.status_code == 303
     assert response.headers["location"] == "/login"
+
+
+FRAME_NOTE = "tier frame: no route of the job's own tier was free, so the job runs one tier up"
+
+
+def test_advice_names_the_tier_frame_on_the_lifted_tier(tmp_path, config, clock, tokens, home):
+    """Every route serves strong only: a standard job is lifted, a cheap one is two tiers below."""
+    strong_only = replace(
+        config, routes=[replace(item, tiers=frozenset({"strong"})) for item in config.routes]
+    )
+    with TestClient(
+        create_app(
+            strong_only,
+            SqliteStore(tmp_path / "agent-router.sqlite"),
+            clock,
+            tokens,
+            home=home,
+            background=False,
+        ),
+        base_url=BASE_URL,
+    ) as client:
+        assert login(client, tokens.admin).status_code == 303
+        text = unescape(client.get("/fragments/advice").text)
+
+    def article(tier: str) -> str:
+        found = re.search(
+            r'<article class="panel" data-tier="' + tier + r'">(.*?)</article>', text, re.DOTALL
+        )
+        assert found is not None, f"no advice for {tier}"
+        return found.group(1)
+
+    recommended, excluded = article("standard").split("<h4>Excluded routes</h4>", maxsplit=1)
+    assert FRAME_NOTE in recommended  # the note sits with the routes it explains
+    assert FRAME_NOTE not in excluded
+    assert FRAME_NOTE not in article("cheap")
+    assert FRAME_NOTE not in article("strong")
 
 
 def standard_advice_sections(text: str) -> tuple[str, str]:

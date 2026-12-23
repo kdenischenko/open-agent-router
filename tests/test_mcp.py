@@ -949,6 +949,13 @@ def test_list_jobs_missing_error_returns_null_error_code() -> None:
     assert payload["jobs"][0]["error_code"] is None
 
 
+def test_list_jobs_offers_the_tier_source_filter() -> None:
+    """A client picks the jobs no source was sure about with `tier_source="needs_triage"`."""
+    tools = {tool.name: tool for tool in _tools(FakeGateway())}
+
+    assert "tier_source" in tools["list_jobs"].input_schema["properties"]
+
+
 @pytest.mark.parametrize(
     ("name", "arguments", "call"),
     [
@@ -959,6 +966,15 @@ def test_list_jobs_missing_error_returns_null_error_code() -> None:
             "list_jobs",
             {"status": "completed", "limit": 5},
             ("GET", "/api/v1/jobs", {"status": "completed", "limit": 5}),
+        ),
+        (
+            "list_jobs",
+            {"status": "completed", "tier_source": "needs_triage"},
+            (
+                "GET",
+                "/api/v1/jobs",
+                {"status": "completed", "tier_source": "needs_triage", "limit": 20},
+            ),
         ),
         (
             "advice",

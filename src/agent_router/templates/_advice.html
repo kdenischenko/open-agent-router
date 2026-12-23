@@ -29,6 +29,9 @@
           <li><code>{{ item.route }}</code> — {{ item.reason }}</li>
           {% endfor %}
         </ol>
+        {% if decision.note %}
+        <p class="hint">{{ decision.note }}</p>
+        {% endif %}
         {% else %}
         <p>No routes available.</p>
         {% endif %}

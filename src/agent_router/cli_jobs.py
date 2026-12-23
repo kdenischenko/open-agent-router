@@ -502,9 +502,17 @@ def cancel(job_id: str = typer.Argument(..., help="Job identifier")) -> None:
 
 def jobs(
     status: str | None = typer.Option(None, "--status", help="Job status filter"),
+    tier_source: str | None = typer.Option(
+        None,
+        "--tier-source",
+        help="Only jobs whose tier came from this source: caller, classifier, needs_triage or "
+        "default",
+    ),
 ) -> None:
-    """List jobs, optionally by status."""
-    found = _job_request(lambda: _gateway().get("/api/v1/jobs", status=status))
+    """List jobs, optionally by status and by the source of their tier."""
+    found = _job_request(
+        lambda: _gateway().get("/api/v1/jobs", status=status, tier_source=tier_source)
+    )
     for job in found["jobs"]:
         fields = (job.get("route"), job.get("tier"), format_local(job.get("created_at")))
         typer.echo("\t".join([job["id"], job["status"], *(value or "—" for value in fields)]))

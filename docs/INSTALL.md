@@ -292,7 +292,7 @@ Open the file whose path was printed by `init`. At minimum, configure the follow
    [classifier]
    mode = "shadow"          # only record votes; "active" lets the classifier choose the tier
    primary = "tev1"         # the vote that decides in active mode and is recorded in the job
-   min_confidence = 0.6     # below this, use the default standard tier
+   min_confidence = 0.6     # below this the vote abstains: the job runs at its floor (needs_triage)
    write_floor = "standard" # writing jobs must not be below this tier
    vram_budget_mb = 5300    # total size_vram of live local Ollama models; doctor warns if exceeded
 
@@ -355,11 +355,14 @@ Open the file whose path was printed by `init`. At minimum, configure the follow
 
    Enable `active` mode after a week of `shadow` data and checking
    `agent-router classifier report` (see [classifier reporting](CLASSIFIER.md#measuring)). In
-   `shadow` mode, votes and errors are only recorded. In `active` mode, a missing, failed, or
-   low-confidence primary vote gives the job `standard`; write jobs remain at or above
-   `write_floor`. If the classifier does not respond within `wait_s` (by default, the `primary`
-   timeout plus 0.5 seconds), the job starts with `standard`. An unavailable classifier never
-   rejects a job.
+   `shadow` mode, votes and errors are only recorded. In `active` mode, the primary's vote sets
+   the tier of a job submitted without `--tier`; write jobs are never classified below
+   `write_floor`. A missing, failed, or low-confidence primary vote decides nothing: the job runs
+   at its floor — `standard`, or `write_floor` for a write job when that is higher — with the
+   tier source `needs_triage`, and the job page shows its tier as `triage`. If the classifier
+   does not respond within `wait_s` (by default, the `primary` timeout plus 0.5 seconds), the
+   job starts the same way. Such a job is neither rejected nor delayed. An unavailable classifier
+   never rejects a job.
 
    Local rules record a shadow profile at submit. Add one or more OpenAI-compatible extractors
    using `[[task_profile.extractors]]` and pick their primary by ID in `[task_profile]`.

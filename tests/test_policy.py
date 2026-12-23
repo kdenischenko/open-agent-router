@@ -318,6 +318,241 @@ def test_review_fallback_keeps_original_decision_when_retry_also_empty():
     assert reasons(decision) == {"r-author": "author of reviewed job"}
 
 
+# --- tier frame: one tier up, only when no route of the job's own tier is free ----
+
+
+FRAME_NOTE = "tier frame: no route of the job's own tier was free, so the job runs one tier up"
+FRAME_OFFER = "does not serve tier standard; tier frame could take the job one tier up"
+# the frame is not consulted while a route of the job's own tier is full
+FRAME_WAITED = f"{FRAME_OFFER}, but a route of the job's own tier is full"
+STRONG_ONLY = {"tiers": ("strong",)}
+
+
+def test_tier_frame_takes_a_route_one_tier_up_with_a_note():
+    snap = snapshot(status("a", 0.2), status("b", 0.3))
+    routes = views(route("lifted", "a", **STRONG_ONLY), route("below", "b", tiers=("cheap",)))
+    decision = decide(REQ, snap, routes)
+    assert ids(decision) == ["lifted"]
+    assert decision.note == FRAME_NOTE
+    assert decision.chosen[0].code == "behind_pace"
+    assert reasons(decision) == {"below": "does not serve tier standard"}
+    assert [item.code for item in decision.excluded] == ["tier_not_served"]
+
+
+def test_tier_frame_lifts_exactly_one_tier_and_never_down():
+    snap = snapshot(status("a", 0.2))
+    cheap = RouteRequest(tier="cheap")
+    strong = RouteRequest(tier="strong")
+
+    # two tiers up: a cheap job never runs on a route that serves strong only
+    decision = decide(cheap, snap, views(route("r", "a", **STRONG_ONLY)))
+    assert (decision.chosen, decision.note) == ((), None)
+    assert reasons(decision) == {"r": "does not serve tier cheap"}
+    # down: a standard job never runs on a route that serves cheap only
+    decision = decide(REQ, snap, views(route("r", "a", tiers=("cheap",))))
+    assert (decision.chosen, decision.note) == ((), None)
+    assert reasons(decision) == {"r": "does not serve tier standard"}
+    # at the top tier nothing can be lifted
+    decision = decide(strong, snap, views(route("r", "a", tiers=("cheap", "standard"))))
+    assert (decision.chosen, decision.note) == ((), None)
+    assert reasons(decision) == {"r": "does not serve tier strong"}
+    # a route whose lowest tier is standard takes a cheap job
+    decision = decide(cheap, snap, views(route("r", "a", tiers=("standard", "strong"))))
+    assert (ids(decision), decision.note) == (["r"], FRAME_NOTE)
+
+
+def test_tier_frame_waits_for_a_full_route_of_the_jobs_own_tier():
+    # no job pays a higher tier to get ahead of a queue
+    snap = replace(snapshot(status("a", 0.2)), route_running={"own": 1})
+    routes = views(route("own", "a", max_parallel=1), route("lifted", "a", **STRONG_ONLY))
+    decision = decide(REQ, snap, routes)
+    assert (decision.chosen, decision.note) == ((), None)
+    assert decision.at_capacity
+    assert reasons(decision) == {
+        "own": "route concurrency limit reached (1/1)",
+        "lifted": FRAME_WAITED,
+    }
+    # the exclusions are sorted by route id
+    assert [item.code for item in decision.excluded] == ["tier_not_served", "at_capacity"]
+
+
+def test_tier_frame_waits_for_a_full_lifted_route():
+    snap = replace(snapshot(status("a", 0.2)), route_running={"lifted": 1})
+    decision = decide(REQ, snap, views(route("lifted", "a", max_parallel=1, **STRONG_ONLY)))
+    assert (decision.chosen, decision.note) == ((), None)
+    assert decision.at_capacity
+    assert reasons(decision) == {"lifted": "route concurrency limit reached (1/1)"}
+    assert decision.excluded[0].code == "at_capacity"
+
+
+def test_tier_frame_waits_when_only_one_of_the_lifted_routes_is_full():
+    snap = replace(snapshot(status("a", 0.2)), route_running={"full": 1})
+    routes = views(
+        route("full", "a", max_parallel=1, **STRONG_ONLY), route("free", "a", **STRONG_ONLY)
+    )
+    decision = decide(REQ, snap, routes)
+    assert ids(decision) == ["free"]
+    assert decision.note == FRAME_NOTE
+    assert reasons(decision) == {"full": "route concurrency limit reached (1/1)"}
+
+
+@pytest.mark.parametrize(
+    ("route_fields", "view_fields", "expected", "code"),
+    [
+        (
+            {"modes": ("read",)},
+            {},
+            f"{FRAME_OFFER}, but mode write not supported",
+            "tier_not_served",
+        ),
+        ({"enabled": False}, {}, "route disabled", "route_disabled"),
+        (
+            {},
+            {"available": False, "unavailable_reason": "kimi not found in PATH"},
+            "harness unavailable: kimi not found in PATH",
+            "harness_unavailable",
+        ),
+    ],
+)
+def test_tier_frame_keeps_every_other_exclusion(route_fields, view_fields, expected, code):
+    """Only the tier exclusion is relaxed: a lifted route that fails another check is not taken,
+    and the decision stays the one of the job's own tier."""
+    snap = snapshot(status("a", 0.2))
+    view = RouteView(route("r", "a", **(STRONG_ONLY | route_fields)), **view_fields)
+    decision = decide(RouteRequest(tier="standard", mode="write"), snap, [view])
+    assert (decision.chosen, decision.note) == ((), None)
+    assert decision.at_capacity is False
+    assert reasons(decision) == {"r": expected}
+    assert decision.excluded[0].code == code
+
+
+def test_tier_frame_keeps_exclusions_of_the_request_and_the_caller_pool():
+    snap = snapshot(status("a", 0.2), status("b", 0.3))
+    lifted = route("lifted", "a", **STRONG_ONLY)
+    excluded_route = decide(
+        RouteRequest(tier="standard", excluded_routes=frozenset({"lifted"})), snap, views(lifted)
+    )
+    assert (excluded_route.chosen, excluded_route.note) == ((), None)
+    assert reasons(excluded_route) == {"lifted": f"{FRAME_OFFER}, but excluded for this job"}
+    own_caller = decide(RouteRequest(tier="standard", caller_pool="a"), snap, views(lifted))
+    assert (own_caller.chosen, own_caller.note) == ((), None)
+    assert reasons(own_caller) == {"lifted": f"{FRAME_OFFER}, but caller pool"}
+    other_caller = decide(RouteRequest(tier="standard", caller_pool="b"), snap, views(lifted))
+    assert (ids(other_caller), other_caller.note) == (["lifted"], FRAME_NOTE)
+
+
+def test_tier_frame_keeps_a_blocked_pool_and_an_exhausted_window():
+    block = PoolBlock("a", NOW + timedelta(hours=1), "limit hit")
+    routes = views(route("r", "a", **STRONG_ONLY))
+    blocked = decide(REQ, snapshot(blocks=[block]), routes)
+    assert (blocked.chosen, blocked.note) == ((), None)
+    assert reasons(blocked) == {"r": f"{FRAME_OFFER}, but pool closed until 16:00: limit hit"}
+    # 12:00 UTC + 5 h = 20:00 +03
+    exhausted = decide(REQ, snapshot(status("a", 0.2, guard=0.95)), routes)
+    assert (exhausted.chosen, exhausted.note) == ((), None)
+    assert reasons(exhausted) == {"r": f"{FRAME_OFFER}, but window 5h exhausted until 20:00"}
+
+
+def test_tier_frame_reserve_reads_the_tier_of_the_job_not_the_lifted_one():
+    hit = snapshot(status("a", 0.86, elapsed=0.9, reserve=0.15, reserve_tier="strong"))
+    # a standard job is below reserve_tier: the frame must not spend the reserve
+    decision = decide(REQ, hit, views(route("r", "a", **STRONG_ONLY)))
+    assert (decision.chosen, decision.note) == ((), None)
+    assert reasons(decision) == {"r": f"{FRAME_OFFER}, but reserve 15% for strong tier jobs"}
+    assert decision.excluded[0].code == "tier_not_served"
+    # a strong job is at reserve_tier: its own tier needs no frame
+    both = views(route("r", "a", tiers=("standard", "strong")))
+    decision = decide(RouteRequest(tier="strong"), hit, both)
+    assert (ids(decision), decision.note) == (["r"], None)
+
+    for_standard = snapshot(status("a", 0.86, elapsed=0.9, reserve=0.15, reserve_tier="standard"))
+    # a standard job is at reserve_tier: the frame may take it to a strong route
+    decision = decide(REQ, for_standard, views(route("r", "a", **STRONG_ONLY)))
+    assert (ids(decision), decision.note) == (["r"], FRAME_NOTE)
+    # a cheap job is below reserve_tier even after the lift
+    cheap_lift = "does not serve tier cheap; tier frame could take the job one tier up"
+    decision = decide(RouteRequest(tier="cheap"), for_standard, both)
+    assert (decision.chosen, decision.note) == ((), None)
+    assert reasons(decision) == {"r": f"{cheap_lift}, but reserve 15% for standard tier jobs"}
+
+
+def test_tier_frame_keeps_the_usual_order_so_priority_decides():
+    snap = snapshot(status("a", 0.2), status("b", 0.3))
+    routes = [
+        RouteView(route("z-first", "b", **STRONG_ONLY), priority=0),
+        RouteView(route("a-second", "a", **STRONG_ONLY), priority=1),
+    ]
+    decision = decide(REQ, snap, routes)
+    assert ids(decision) == ["z-first", "a-second"]
+    assert [item.code for item in decision.chosen] == ["behind_pace", "behind_pace"]
+
+
+def test_tier_frame_keeps_the_reasons_of_routes_outside_the_frame():
+    snap = snapshot(status("a", 0.2))
+    routes = views(
+        route("own", "a", modes=("read",)),  # the job's tier, but not its mode
+        route("lifted", "a", **STRONG_ONLY),
+        route("below", "a", tiers=("cheap",)),
+    )
+    decision = decide(RouteRequest(tier="standard", mode="write"), snap, routes)
+    assert ids(decision) == ["lifted"]
+    assert reasons(decision) == {
+        "own": "mode write not supported",
+        "below": "does not serve tier standard",
+    }
+
+
+def test_route_one_tier_up_names_the_frame_while_it_is_excluded():
+    snap = snapshot(status("a", 0.2), status("b", 0.3))
+    routes = views(
+        route("own", "a"),
+        route("lifted", "b", **STRONG_ONLY),
+        route("below", "b", tiers=("cheap",)),
+    )
+    decision = decide(REQ, snap, routes)
+    assert (ids(decision), decision.note) == (["own"], None)
+    assert reasons(decision) == {"lifted": FRAME_OFFER, "below": "does not serve tier standard"}
+    assert [item.code for item in decision.excluded] == ["tier_not_served"] * 2
+    # an explicit route skips the tier check: there is nothing to name
+    explicit = decide(
+        RouteRequest(tier="standard", explicit=True), snap, views(route("r", "a", **STRONG_ONLY))
+    )
+    assert (ids(explicit), explicit.note) == (["r"], None)
+    assert reasons(explicit) == {}
+
+
+def test_tier_frame_of_a_review_runs_before_the_author_fallback():
+    request = RouteRequest(tier="standard", reviewed_model_group="mk-a", reviewed_pool="pool-a")
+    snap = snapshot(status("pool-a", 0.2), status("pool-b", 0.2))
+    author = route("r-author", "pool-a", model_key="mk-a")
+    independent = route("r-strong", "pool-b", model_key="mk-b", **STRONG_ONLY)
+
+    # an independent model one tier up keeps the review independent
+    decision = decide(request, snap, views(author, independent))
+    assert (ids(decision), decision.note) == (["r-strong"], FRAME_NOTE)
+    assert reasons(decision) == {"r-author": "author of reviewed job"}
+
+    # nothing independent one tier up either: the author's model, as before; a route that is
+    # unavailable is excluded before its tier is looked at, so the frame is not named
+    down = RouteView(independent, available=False, unavailable_reason="kimi not found in PATH")
+    decision = decide(request, snap, [*views(author), down])
+    assert ids(decision) == ["r-author"]
+    assert decision.note == "review runs on the author's model: nothing else was eligible"
+    assert reasons(decision) == {"r-strong": "harness unavailable: kimi not found in PATH"}
+
+    # the author's model one tier up is no independent route: the lift is refused, and the
+    # review falls back to the author's route of its own tier
+    strong_author = route("r-strong", "pool-a", model_key="mk-a", **STRONG_ONLY)
+    decision = decide(request, snap, views(author, strong_author))
+    assert ids(decision) == ["r-author"]
+    assert decision.note == "review runs on the author's model: nothing else was eligible"
+    assert reasons(decision) == {"r-strong": f"{FRAME_OFFER}, but author of reviewed job"}
+    # without that route there is nothing to run on, and the message names the author
+    decision = decide(request, snap, views(strong_author))
+    assert (decision.chosen, decision.note) == ((), None)
+    assert reasons(decision) == {"r-strong": "author of reviewed job"}
+
+
 # --- chosen routes: order and reasons --------------------------------------------
 
 

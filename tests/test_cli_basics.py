@@ -346,6 +346,74 @@ def test_advice_omits_exclude_pools_without_the_option(
     assert "exclude_pools" not in gateway.params
 
 
+FRAME_NOTE = "tier frame: no route of the job's own tier was free, so the job runs one tier up"
+
+
+class FrameAdviceGateway:
+    """Answers /advice as the policy does when only a route one tier up could take the job."""
+
+    def __init__(self) -> None:
+        self.params: dict | None = None
+
+    def get(self, path: str, **params) -> dict:
+        self.params = params
+        lifted = {"route": "claude-cli/opus", "pool": "claude-pro"}
+        below = {"route": "opencode-cli/glm-5.3", "pool": "opencode"}
+        if params["mode"] == "write":
+            return {
+                "tier": "standard",
+                "mode": "write",
+                "chosen": [],
+                "excluded": [
+                    dict(below, reason="mode write not supported", code="mode_not_supported"),
+                    dict(
+                        lifted,
+                        reason="does not serve tier standard; tier frame could take the job "
+                        "one tier up, but mode write not supported",
+                        code="tier_not_served",
+                    ),
+                ],
+                "note": None,
+            }
+        return {
+            "tier": "standard",
+            "mode": params["mode"],
+            "chosen": [dict(lifted, reason="no data, calibrate", code="usage_unknown")],
+            "excluded": [
+                dict(below, reason="does not serve tier standard", code="tier_not_served")
+            ],
+            "note": FRAME_NOTE,
+        }
+
+
+def test_advice_prints_the_tier_frame(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch, config, tokens
+) -> None:
+    """The frame is named in the note of a lifted job and in the reason of a route it could use."""
+    gateway = FrameAdviceGateway()
+    monkeypatch.setattr(cli_common, "make_client", lambda base_url, token: gateway)
+
+    lifted = runner.invoke(cli.app, ["advice"])
+    assert lifted.exit_code == 0
+    assert lifted.output.splitlines() == [
+        "Tier: standard",
+        "Matching: claude-cli/opus (claude-pro) — no data, calibrate",
+        "Excluded: opencode-cli/glm-5.3 (opencode) — does not serve tier standard",
+        f"Note: {FRAME_NOTE}",
+    ]
+
+    stopped = runner.invoke(cli.app, ["advice", "--mode", "write"])
+    assert stopped.exit_code == 0
+    assert stopped.output.splitlines() == [
+        "Tier: standard",
+        "Mode: write",
+        "Excluded: opencode-cli/glm-5.3 (opencode) — mode write not supported",
+        "Excluded: claude-cli/opus (claude-pro) — does not serve tier standard; tier frame "
+        "could take the job one tier up, but mode write not supported",
+    ]
+    assert "Note:" not in stopped.output
+
+
 def test_advice_sends_review_of(
     runner: CliRunner, monkeypatch: pytest.MonkeyPatch, config, tokens
 ) -> None:

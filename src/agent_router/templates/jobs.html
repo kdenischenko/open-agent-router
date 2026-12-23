@@ -19,6 +19,14 @@
       {% endfor %}
     </select>
   </label>
+  <label>Tier source
+    <select name="tier_source">
+      <option value="">any</option>
+      {% for value, label in tier_sources %}
+      <option value="{{ value }}"{% if filters.tier_source == value %} selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  </label>
   <label>Caller
     <input name="caller" value="{{ filters.caller or '' }}" list="job-callers" autocomplete="off">
   </label>

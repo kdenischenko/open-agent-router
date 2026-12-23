@@ -75,7 +75,7 @@ _METRIC_FIELDS = (
 
 
 def reason_with_note(choice: Choice, decision: Decision) -> str:
-    """The choice reason with the decision's note appended, e.g. a review fallback."""
+    """The choice reason with the decision's note appended: a review fallback or the tier frame."""
     if decision.note is None:
         return choice.reason
     return f"{choice.reason}; {decision.note}"

@@ -950,7 +950,10 @@ def test_active_keeps_caller_tier(make_rig) -> None:
 
 
 @requires_git
-def test_active_low_confidence_default(make_rig) -> None:
+def test_active_low_confidence_needs_triage(make_rig) -> None:
+    """A vote below the threshold decides nothing: the job runs at its floor, stored for triage."""
+    from agent_router.api import job_json
+
     votes = FakeVotes(tier="cheap", confidence=0.59)  # secondary lfm3 is confident, not decisive
     rig = active_rig(make_rig, votes)
     job = rig.submit(rig.plain())
@@ -958,13 +961,49 @@ def test_active_low_confidence_default(make_rig) -> None:
     rig.tick()
     current = rig.job(job)
     assert current.status == "running"  # primary vote arrived: nothing left to wait for
-    assert (current.tier, current.tier_source) == ("standard", "default")
+    assert (current.tier, current.tier_source) == ("standard", "needs_triage")
     assert current.tier_pending is False
+    # the vote on record stays with the job: the triage list shows what the model answered
     assert current.classifier_tier == "cheap" and current.classifier_confidence == 0.59
+    record = job_json(current, [])
+    assert (record["tier"], record["tier_source"]) == ("standard", "needs_triage")
+    assert (record["classifier_tier"], record["classifier_confidence"]) == ("cheap", 0.59)
+    [attempt] = rig.attempts(job)
+    assert attempt.decision is not None
+    assert (attempt.decision["tier"], attempt.decision["tier_source"]) == (
+        "standard",
+        "needs_triage",
+    )
 
 
 @requires_git
-def test_active_primary_error_starts_at_once_default(make_rig) -> None:
+def test_triaged_job_is_picked_by_tier_source(make_rig) -> None:
+    """Bulk labelling picks the finished jobs with `tier_source = needs_triage`, and only those."""
+    votes = FakeVotes(tier="cheap", confidence=0.59)  # below the threshold: no source is sure
+    rig = active_rig(make_rig, votes)
+    triaged = rig.submit(rig.plain()).id
+    decided = rig.submit(rig.plain("уровень задан"), tier="cheap").id  # non-ascii on purpose
+    votes.run_all()
+    rig.tick(2)
+
+    stored = {job_id: rig.jobs.get(job_id) for job_id in (triaged, decided)}
+    assert {job.status for job in stored.values()} == {"completed"}
+    picked, total = rig.jobs.search(tier_source="needs_triage", status="completed")
+    assert ([job.id for job in picked], total) == ([triaged], 1)
+    # the line of the list shows the tier the job ran with and the vote on record
+    assert (picked[0].tier, picked[0].classifier_tier, picked[0].classifier_confidence) == (
+        "standard",
+        "cheap",
+        0.59,
+    )
+    callers, _ = rig.jobs.search(tier_source="caller")
+    assert [job.id for job in callers] == [decided]
+    undecided, _ = rig.jobs.search(tier_source="default")
+    assert undecided == []
+
+
+@requires_git
+def test_active_primary_error_starts_at_once_needs_triage(make_rig) -> None:
     votes = FakeVotes(tier=None, confidence=None)
     votes.error = "timeout"
     rig = active_rig(make_rig, votes)
@@ -974,9 +1013,12 @@ def test_active_primary_error_starts_at_once_default(make_rig) -> None:
     votes.run_all()
     rig.tick()
     current = rig.job(job)
-    assert current.status == "running"  # primary error came in: no deadline wait
-    assert (current.tier, current.tier_source) == ("standard", "default")
+    assert current.status == "running"  # primary error came in: no deadline wait, no rejection
+    assert (current.tier, current.tier_source) == ("standard", "needs_triage")
     assert current.tier_pending is False
+    assert current.classifier_tier is None  # a failed vote leaves its error with the votes
+    primary = next(item for item in rig.jobs.votes(job.id) if item.classifier_id == "systemone")
+    assert primary.error == "timeout"
 
 
 @requires_git
@@ -998,7 +1040,7 @@ def test_active_model_threshold_overrides_global(make_rig) -> None:
     rig.tick()
     current = rig.job(job)
     assert current.status == "running"
-    assert (current.tier, current.tier_source) == ("standard", "default")
+    assert (current.tier, current.tier_source) == ("standard", "needs_triage")
     assert current.tier_pending is False
 
 
@@ -1012,6 +1054,19 @@ def test_active_write_floor(make_rig) -> None:
     current = rig.job(job)
     assert current.status == "running"
     assert (current.tier, current.tier_source) == ("standard", "classifier")
+
+
+@requires_git
+def test_active_fallback_of_a_write_job_stays_at_the_write_floor(make_rig) -> None:
+    votes = FakeVotes(tier="cheap", confidence=0.5)  # below min_confidence: no source is sure
+    rig = active_rig(make_rig, votes, write_floor="strong")
+    job = rig.submit(rig.repo(), mode="write")
+    votes.run_all()
+    rig.tick()
+    current = rig.job(job)
+    assert (current.status, current.route) == ("running", "a/main")  # the only route with strong
+    assert (current.tier, current.tier_source) == ("strong", "needs_triage")
+    assert (current.classifier_tier, current.classifier_confidence) == ("cheap", 0.5)
 
 
 @requires_git
@@ -1033,14 +1088,14 @@ def test_active_ollama_down_starts_after_wait_s(make_rig) -> None:
     rig.tick()
     current = rig.job(job)
     assert current.status == "running"
-    assert (current.tier, current.tier_source) == ("standard", "default")
+    assert (current.tier, current.tier_source) == ("standard", "needs_triage")
     assert current.tier_pending is False
 
     late = Vote("systemone", "systemone-model", "strong", 0.99, 5000, None)
     votes.ready.append((job.id, late))  # a late vote no longer changes the tier
     rig.tick()
     current = rig.job(job)
-    assert (current.tier, current.tier_source) == ("standard", "default")
+    assert (current.tier, current.tier_source) == ("standard", "needs_triage")
     assert current.classifier_tier == "strong"
 
 
@@ -1119,7 +1174,7 @@ def test_pending_tier_after_restart_resolved(make_rig) -> None:
     rig.tick()
     current = rig.job(job)
     assert current.status == "running"
-    assert (current.tier, current.tier_source) == ("standard", "default")
+    assert (current.tier, current.tier_source) == ("standard", "needs_triage")
     assert current.tier_pending is False
 
 
@@ -1399,14 +1454,162 @@ def test_explicit_route_without_mode_or_with_blocked_pool_fails(make_rig) -> Non
 
 @requires_git
 def test_no_routes_fails_with_reasons(make_rig) -> None:
+    # a strong job has nothing above it: the tier frame cannot help it
     rig = make_rig()
-    job = rig.submit(rig.plain(), tier="cheap", caller="agent-b")
+    job = rig.submit(rig.plain(), tier="strong", caller="agent-a")
     rig.tick()
     done = rig.job(job)
     assert (done.status, done.error_code) == ("failed", "no_route")
     message = done.error_message or ""
-    assert "b/main: caller pool" in message
-    assert "a/main: does not serve tier cheap" in message
+    assert "a/main: caller pool" in message
+    assert "b/main: does not serve tier strong" in message
+
+
+# --- tier frame: one tier up, only when no route of the job's own tier is free -------------
+
+
+FRAME_NOTE = "tier frame: no route of the job's own tier was free, so the job runs one tier up"
+FRAME_OFFER = "does not serve tier standard; tier frame could take the job one tier up"
+
+
+def advice_gateway(rig: Rig, tokens) -> Gateway:
+    """The dashboard's advice on the rig's routes: the same decision the dispatcher makes."""
+    return Gateway(
+        rig.config,
+        rig.store,
+        rig.clock,
+        tokens,
+        home=rig.home,
+        tz=rig.dispatcher.tz,
+        bus=rig.bus,
+        dispatcher=rig.dispatcher,
+    )
+
+
+@requires_git
+def test_tier_frame_runs_a_job_one_tier_up_when_no_route_serves_its_tier(make_rig, tokens) -> None:
+    routes = (
+        route("a/strong", "pool-a", 5, tiers=("strong",)),
+        route("b/cheap", "pool-b", 4, tiers=("cheap",)),
+    )
+    rig = make_rig(routes=routes)
+    decision = advice_gateway(rig, tokens).advise("standard", None, "read")
+    assert [choice.route.id for choice in decision.chosen] == ["a/strong"]
+    assert decision.note == FRAME_NOTE
+
+    job = rig.submit(rig.plain())
+    rig.tick(2)
+    done = rig.job(job)
+    assert (done.status, done.route) == ("completed", "a/strong")
+    # the lift changes the route, never the tier of the job
+    assert (done.tier, done.tier_source) == ("standard", "default")
+    assert done.reason is not None and done.reason.endswith(f"; {FRAME_NOTE}")
+    [attempt] = rig.attempts(job)
+    assert attempt.decision is not None
+    assert attempt.decision["note"] == FRAME_NOTE
+    assert (attempt.decision["tier"], attempt.decision["tier_source"]) == ("standard", "default")
+    assert attempt.decision["chosen"]["route"] == "a/strong"
+    assert attempt.decision["excluded"] == [
+        {"route": "b/cheap", "reason": "does not serve tier standard"}
+    ]
+
+
+@requires_git
+def test_tier_frame_waits_for_a_lifted_route_at_capacity(make_rig) -> None:
+    executor = ManualExecutor()
+    strong_only = {"tiers": ("strong",)}
+    rig = make_rig(
+        executor, routes=(route("a/strong", "pool-a", 5, max_parallel=1, **strong_only),)
+    )
+    holder = rig.submit(rig.plain(), tier="strong")
+    lifted = rig.submit(rig.plain())
+    rig.tick()
+    assert rig.status(holder) == "running"
+    assert (rig.status(lifted), rig.job(lifted).error_code) == ("queued", None)
+    assert not rig.attempts(lifted)
+
+    executor.run_all()
+    rig.tick()
+    assert rig.status(holder) == "completed"
+    assert (rig.status(lifted), rig.job(lifted).route) == ("running", "a/strong")
+    assert rig.job(lifted).reason is not None
+    assert rig.job(lifted).reason.endswith(f"; {FRAME_NOTE}")
+
+
+@requires_git
+def test_tier_frame_does_not_lift_a_job_over_a_queue(make_rig, tokens) -> None:
+    executor = ManualExecutor()
+    routes = (
+        route("a/main", "pool-a", 5, max_parallel=1),
+        route("s/strong", "pool-b", 4, tiers=("strong",)),
+    )
+    rig = make_rig(executor, routes=routes)
+    first = rig.submit(rig.plain())
+    second = rig.submit(rig.plain())
+    rig.tick()
+    assert rig.job(first).route == "a/main"
+    # a route of the job's own tier is full: the job waits for it and pays nothing higher
+    assert (rig.status(second), rig.job(second).error_code) == ("queued", None)
+    decision = advice_gateway(rig, tokens).advise("standard", None, "read")
+    assert (decision.chosen, decision.note, decision.at_capacity) == ((), None, True)
+    assert {item.route.id: item.reason for item in decision.excluded} == {
+        "a/main": "route concurrency limit reached (1/1)",
+        # advice says why the frame takes nothing: the route of the job's own tier is full
+        "s/strong": f"{FRAME_OFFER}, but a route of the job's own tier is full",
+    }
+
+    executor.run_all()
+    rig.tick()
+    assert rig.job(second).route == "a/main"
+    assert FRAME_NOTE not in (rig.job(second).reason or "")
+
+
+@requires_git
+def test_no_route_message_names_what_stopped_the_tier_frame(make_rig) -> None:
+    routes = (
+        route("b/main", "pool-b", 4, modes=("read",)),
+        route("a/strong", "pool-a", 5, tiers=("strong",), modes=("read",)),
+    )
+    rig = make_rig(routes=routes)
+    job = rig.submit(rig.repo(), mode="write", caller="agent-b")
+    rig.tick()
+    done = rig.job(job)
+    assert (done.status, done.error_code) == ("failed", "no_route")
+    message = done.error_message or ""
+    assert "b/main: mode write not supported" in message
+    assert f"a/strong: {FRAME_OFFER}, but mode write not supported" in message
+
+
+@requires_git
+def test_tier_frame_keeps_the_caller_pool_and_the_reserve(make_rig, tokens) -> None:
+    routes = (route("b/main", "pool-b", 4), route("a/strong", "pool-a", 5, tiers=("strong",)))
+
+    # the standard route is the caller's own pool: the job goes one tier up
+    rig = make_rig(routes=routes)
+    job = rig.submit(rig.plain(), caller="agent-b")
+    rig.tick(2)
+    assert (rig.job(job).status, rig.job(job).route) == ("completed", "a/strong")
+
+    # pool-a keeps its last 15% for strong jobs: the frame does not spend the reserve
+    rig = make_rig(routes=routes)
+    now = rig.clock.now()
+    rig.store.add_observation(
+        Observation("pool-a", "week", 0.9, now, now + timedelta(days=3), "manual")
+    )
+    assert rig.dispatcher.snapshot().pools["pool-a"].reserve_hit
+    decision = advice_gateway(rig, tokens).advise("standard", "agent-b", "read")
+    assert (decision.chosen, decision.note) == ((), None)
+    assert {item.route.id: item.reason for item in decision.excluded} == {
+        "b/main": "caller pool",
+        "a/strong": f"{FRAME_OFFER}, but reserve 15% for strong tier jobs",
+    }
+    job = rig.submit(rig.plain("второй"), caller="agent-b")  # non-ascii on purpose
+    rig.tick()
+    done = rig.job(job)
+    assert (done.status, done.error_code) == ("failed", "no_route")
+    assert f"a/strong: {FRAME_OFFER}, but reserve 15% for strong tier jobs" in (
+        done.error_message or ""
+    )
 
 
 @requires_git
@@ -4749,10 +4952,32 @@ def test_review_runs_on_author_model_when_nothing_else_is_eligible(make_rig) -> 
     assert (done.status, done.route) == ("completed", "a/main")
     note = "review runs on the author's model: nothing else was eligible"
     assert done.reason is not None and done.reason.endswith(f"; {note}")
-    (attempt,) = rig.attempts(review)
+    [attempt] = rig.attempts(review)
     assert attempt.decision is not None
     assert attempt.decision["note"] == note
     assert attempt.decision["excluded"] == []
+
+
+@requires_git
+def test_review_is_offered_one_tier_up_before_the_authors_model(make_rig) -> None:
+    # the author's route is the only one at the review's tier; an independent model sits one tier up
+    routes = (
+        route("a/main", "pool-a", 5, model_key="mk-author"),
+        route("c/strong", "pool-c", 3, model_key="mk-c", tiers=("strong",)),
+    )
+    rig = make_rig(routes=routes)
+    author = reviewed(rig)
+
+    review = rig.submit(rig.plain(), kind="review", review_of=author.id)
+    rig.tick(2)
+
+    done = rig.job(review)
+    assert (done.status, done.route) == ("completed", "c/strong")
+    assert done.reason is not None and done.reason.endswith(f"; {FRAME_NOTE}")
+    [attempt] = rig.attempts(review)
+    assert attempt.decision is not None
+    assert attempt.decision["note"] == FRAME_NOTE
+    assert attempt.decision["excluded"] == [{"route": "a/main", "reason": "author of reviewed job"}]
 
 
 @requires_git

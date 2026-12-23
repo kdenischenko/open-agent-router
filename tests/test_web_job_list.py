@@ -66,6 +66,40 @@ def test_caller_filter(web, rig) -> None:
     assert listed(web.get("/jobs?caller=claude-code").text) == [mine.id]
 
 
+def test_tier_source_filter_picks_the_jobs_that_need_triage(web, rig) -> None:
+    """The list that labels jobs selects them by the source of their tier."""
+    triaged = finish(rig, rig.add_job("running", tier_source="needs_triage"), 5)
+    callers = rig.add_job("queued", tier_source="caller")
+    rig.add_job("queued", tier_source="default")
+
+    text = web.get("/jobs", params={"tier_source": "needs_triage"}).text
+
+    assert listed(text) == [triaged.id]
+    assert '<option value="needs_triage" selected>triage</option>' in text
+    # the filter stays in the address when a job is opened from the list
+    assert f'<a href="/jobs/{triaged.id}?tier_source=needs_triage" class="job-row__title">' in text
+    assert listed(web.get("/jobs?tier_source=needs_triage&status=queued").text) == []
+    assert listed(web.get("/jobs?tier_source=caller").text) == [callers.id]
+
+
+def test_filter_form_offers_every_tier_source(web, rig) -> None:
+    rig.add_job("queued")
+
+    text = web.get("/jobs").text
+
+    form = re.search(r'<form method="get" action="/jobs".*?</form>', text, re.S)
+    assert form is not None, "no filter form"
+    assert re.search(r"<label>\s*Tier source\s*<select name=\"tier_source\">", form.group(0))
+    for value, label in [
+        ("", "any"),
+        ("caller", "caller"),
+        ("classifier", "vote"),
+        ("needs_triage", "triage"),
+        ("default", "fallback"),
+    ]:
+        assert f'<option value="{value}">{label}</option>' in form.group(0)
+
+
 def test_project_marker_has_full_cwd_and_filter_groups_worktrees(web, rig, monkeypatch) -> None:
     monkeypatch.setattr(web_module, "JOBS_PAGE_SIZE", 1)
     repo = PureWindowsPath(r"C:\repos\Atlas")
@@ -260,6 +294,7 @@ def test_row_links_keep_validated_filters_and_page(web, rig, monkeypatch) -> Non
     [
         "status=nope",
         "route=missing/route",
+        "tier_source=nope",
         "sort=sideways",
         "page=abc",
         "page=-1",
