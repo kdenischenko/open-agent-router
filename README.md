@@ -416,6 +416,7 @@ option.
 | `profile report` | Compare extractor agreement, errors and latency; show shadow work/skill/source distributions and model-family × work outcomes; good ratings exclude technical failures, cells with fewer than 5 jobs are marked; `--json` prints all aggregates |
 | `report optimizer` | Compare recorded shadow cost choices, quota shares, substitutions and observed outcomes; `--json` prints aggregates |
 | `report routes` | Scorecard with one row per route, tier and mode: job and attempt outcomes, rating shares, duration/token/cost medians (estimates marked `~`); rows with at least 5 jobs are ranked by good share, the rest are listed as unranked; `--since DATE` limits the window, `--json` prints the rows |
+| `plan check FILE` | Check the `## Classification` block of an issue written for automatic routing and print its `tier`, `work`, `scope` and `ready`; a block that is missing, ambiguous, invalid, blocked or at a tier its signals do not allow exits `1` with its `plan_block_*` code, `--json` prints the plan or the error as JSON; the grammar is in [docs/TASK_PROFILE.md](https://github.com/kdenischenko/open-agent-router/blob/main/docs/TASK_PROFILE.md) |
 
 After a lost submit response, run `agent-router result --request-id ID` to recover the job
 without submitting work. If the submit specified a caller, add `--caller NAME` with that
