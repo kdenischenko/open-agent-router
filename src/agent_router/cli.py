@@ -759,6 +759,49 @@ def report_routes(
         typer.echo(_report_row_line(row, result["min_jobs"]))
 
 
+plan_app = typer.Typer(help="Check an issue written for automatic routing")
+app.add_typer(plan_app, name="plan")
+
+
+@plan_app.command("check")
+def plan_check(
+    path: Path = typer.Argument(
+        ..., exists=True, dir_okay=False, help="UTF-8 Markdown file with the issue body"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Print the plan or the error as JSON"),
+) -> None:
+    """Check the Classification block of an issue body and print its routing fields."""
+    from agent_router import plan_block
+
+    failure: tuple[str, str] | None
+    try:
+        # a byte order mark is dropped, as in a prompt file; the validator splits any line ending
+        text = path.read_bytes().decode("utf-8-sig")
+        plan = plan_block.check_plan(text)
+    except plan_block.PlanBlockError as exc:
+        failure = (exc.code, exc.detail)
+    except OSError as exc:
+        failure = ("read_error", f"could not read plan file: {exc.strerror or type(exc).__name__}")
+    except UnicodeDecodeError:
+        failure = ("read_error", "plan file is not UTF-8")
+    else:
+        failure = None
+    if failure is not None:
+        code, detail = failure
+        if as_json:
+            typer.echo(json.dumps({"error": code, "detail": detail}, ensure_ascii=False))
+        else:
+            typer.echo(f"{code}: {detail}", err=True)
+        raise typer.Exit(1)
+    if as_json:
+        typer.echo(json.dumps(plan, ensure_ascii=False))
+        return
+    typer.echo(f"Tier: {plan['tier']}")
+    typer.echo(f"Work: {plan['work']}")
+    typer.echo(f"Scope: {plan['scope']}")
+    typer.echo(f"Ready: {'true' if plan['ready'] else 'false'}")
+
+
 def _doctor_classifier(config: Config) -> None:
     """Local Ollama memory and budget; other classifier endpoints report their key state."""
     from agent_router import classifier

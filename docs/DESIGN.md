@@ -638,7 +638,8 @@ rate, and a before/after split around the last `mode` change.
 Rules profile every job at submission. Each cloud extractor gets its own bounded queue.
 The job detail selects a single profile from the persisted rows by caller declaration,
 successful primary, remaining successful extractors in configuration order, then rules.
-See [Task profiles](TASK_PROFILE.md) for collection limits and report definitions.
+See [Task profiles](TASK_PROFILE.md) for collection limits, report definitions and the issue plan
+block.
 
 ## Shadow cost optimizer
 
@@ -1092,7 +1093,7 @@ gateway wait after admission.
 | `classifier_eval.py` | offline evaluation and live-model unloading |
 | `classifier_report.py` | classifier accuracy/latency report |
 | `classifier_votes.py` | vote queue and flag coordination |
-| `cli.py` | `agent-router` root app and the `advice`, `calibrate`, `purge`, `backup`, `export`, `usage`, `classifier`, `profile`, `report`, `doctor`, `worktree` and `mcp` commands |
+| `cli.py` | `agent-router` root app and the `advice`, `calibrate`, `purge`, `backup`, `export`, `usage`, `classifier`, `profile`, `report`, `plan`, `doctor`, `worktree` and `mcp` commands |
 | `cli_common.py` | Helpers shared by the CLI command modules (config loading, gateway client, quoting) |
 | `cli_gateway.py` | CLI commands `init`, `serve`, `restart`, `status`, `self-update` and `autostart` with their helpers |
 | `cli_jobs.py` | CLI job commands: `run`, `wait`, `logs`, `result`, `rate`, `cancel`, `revert`, `jobs`, `approve`, `deny`, `unblock` |
@@ -1118,6 +1119,7 @@ gateway wait after admission.
 | `optimizer.py` | Shadow cost optimizer: monthly quota shares, smoothed route success, exploration cap, report |
 | `pacing.py` | Expected vs used usage, lag, reserve and block computation |
 | `periods.py` | Window durations and boundary arithmetic |
+| `plan_block.py` | Grammar and validator of the `## Classification` block of an issue: location of the block, vocabulary and signal checks behind `plan check` |
 | `plugins.py` | Entry-point loading for harnesses, counters, storage, sinks |
 | `policy.py` | Deterministic route filters and ordering |
 | `prices.py` | Price-file parsing and token-based cost estimation |
