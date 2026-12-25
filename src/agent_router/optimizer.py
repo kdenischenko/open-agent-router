@@ -69,26 +69,32 @@ class History:
     def update(self, rows):
         labels = {}
         technical = set()
-        for (
-            job,
-            status,
-            route,
-            tier,
-            mode,
-            code,
-            work,
-            rating,
-            rid,
-            pool,
-            outcome,
-            tin,
-            tout,
-            n,
-            work_state,
-        ) in rows:
+        for row in rows:
+            (
+                job,
+                status,
+                route,
+                tier,
+                mode,
+                code,
+                work,
+                rating,
+                rid,
+                pool,
+                outcome,
+                tin,
+                tout,
+                n,
+                work_state,
+            ) = row[:15]
+            has_rating = bool(row[15]) if len(row) > 15 else rating is not None
             if code in TECHNICAL or outcome in TECHNICAL:
                 technical.add(job)
-            if route and (rating or status in {"completed", "partial", "failed"}):
+            if (
+                not (has_rating and rating is None)
+                and route
+                and (rating or status in {"completed", "partial", "failed"})
+            ):
                 good = (
                     rating == "good"
                     if rating

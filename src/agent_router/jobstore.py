@@ -22,7 +22,7 @@ from agent_router.adapters.base import (
     WORK_STATES,
 )
 from agent_router.clock import to_utc
-from agent_router.config import ConfigError, StorageSettings
+from agent_router.config import ConfigError, StorageSettings, Tier
 from agent_router.jobs import (
     OUTCOMES,
     Attempt,
@@ -31,6 +31,7 @@ from agent_router.jobs import (
     JobRequest,
     Rating,
     Status,
+    TierLabelJob,
     Vote,
     VoteRow,
 )
@@ -155,6 +156,22 @@ class JobStore(Protocol):
 
     def last_rating(self, job_id: str) -> Rating | None:
         """Latest rating for the whole job; None when there are none."""
+        ...
+
+    def label_tier(self, job_id: str, should_tier: Tier, at: datetime) -> tuple[Rating, bool]:
+        """Store only a tier label, preserving the outcome; the flag marks a no-op repeat."""
+        ...
+
+    def tier_label_jobs(
+        self,
+        *,
+        kind: str | None = None,
+        since: datetime | None = None,
+        until: datetime | None = None,
+        unlabelled: bool = True,
+        limit: int = 50,
+    ) -> builtins.list[TierLabelJob]:
+        """Finished jobs with votes, oldest first, optionally only those without a tier label."""
         ...
 
     def add_vote(self, job_id: str, vote: Vote, at: datetime) -> None: ...
@@ -400,6 +417,25 @@ _SCHEMA_V17 = (
     """,
 )
 
+_SCHEMA_V19 = (
+    """
+    CREATE TABLE ratings_v19 (
+        id INTEGER PRIMARY KEY,
+        job_id TEXT NOT NULL,
+        value TEXT,
+        should_tier TEXT,
+        by TEXT,
+        note_sha256 TEXT,
+        note_chars INTEGER,
+        at TEXT NOT NULL
+    )
+    """,
+    "INSERT INTO ratings_v19 SELECT * FROM ratings",
+    "DROP TABLE ratings",
+    "ALTER TABLE ratings_v19 RENAME TO ratings",
+    "CREATE INDEX ratings_job_id ON ratings (job_id, id)",
+)
+
 
 def _newer(alias: str, condition: str = "") -> str:
     """SQL: an observation of the candidate's window recorded after the candidate."""
@@ -466,6 +502,7 @@ def migrate_jobs_schema(store: Store) -> None:
     store.migrate(16, _SCHEMA_V16)
     store.migrate(17, ["ALTER TABLE attempts ADD COLUMN session_id TEXT"])
     store.migrate(18, _SCHEMA_V17)
+    store.migrate(19, _SCHEMA_V19)
     # a new migration also raises store.LATEST_SCHEMA
 
 
@@ -1046,7 +1083,8 @@ class SqliteJobStore:
             f"ORDER BY {_PROFILE_ORDER} LIMIT 1), "
             "(SELECT value FROM ratings WHERE job_id=j.id ORDER BY id DESC LIMIT 1), "
             "a.route,a.pool,a.outcome,a.tokens_in,a.tokens_out,a.n, "
-            "json_extract(j.data,'$.work_state') "
+            "json_extract(j.data,'$.work_state'), "
+            "EXISTS (SELECT 1 FROM ratings r WHERE r.job_id=j.id) "
             "FROM jobs j LEFT JOIN attempts a ON a.job_id=j.id WHERE j.finished_at IS NOT NULL"
         )
         params = []
@@ -1474,6 +1512,73 @@ class SqliteJobStore:
             .fetchone()
         )
         return None if row is None else _rating(row)
+
+    def label_tier(self, job_id: str, should_tier: Tier, at: datetime) -> tuple[Rating, bool]:
+        with self._store.transaction() as conn:
+            row = conn.execute(
+                f"SELECT {_RATING_COLUMNS} FROM ratings WHERE job_id = ? ORDER BY id DESC LIMIT 1",
+                (job_id,),
+            ).fetchone()
+            previous = None if row is None else _rating(row)
+            if previous is not None and previous.should_tier == should_tier:
+                return previous, True
+            rating = Rating(
+                job_id=job_id,
+                value=None if previous is None else previous.value,
+                should_tier=should_tier,
+                by=None,
+                note_sha256=None,
+                note_chars=None,
+                at=at,
+            )
+            conn.execute(
+                f"INSERT INTO ratings ({_RATING_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                _rating_values(rating),
+            )
+        return rating, False
+
+    def tier_label_jobs(
+        self,
+        *,
+        kind: str | None = None,
+        since: datetime | None = None,
+        until: datetime | None = None,
+        unlabelled: bool = True,
+        limit: int = 50,
+    ) -> builtins.list[TierLabelJob]:
+        conditions = [
+            "j.finished_at IS NOT NULL",
+            "EXISTS (SELECT 1 FROM classifier_votes v WHERE v.job_id = j.id)",
+        ]
+        params: list[Any] = []
+        if unlabelled:
+            conditions.append(
+                "(SELECT r.should_tier FROM ratings r WHERE r.job_id = j.id"
+                " ORDER BY r.id DESC LIMIT 1) IS NULL"
+            )
+        if kind is not None:
+            conditions.append("json_extract(j.data, '$.request.kind') = ?")
+            params.append(kind)
+        if since is not None:
+            conditions.append("j.created_at >= ?")
+            params.append(to_us(since))
+        if until is not None:
+            conditions.append("j.created_at < ?")
+            params.append(to_us(until))
+        params.append(int(limit))
+        rows = self._store.connection().execute(
+            f"SELECT {self._JOB_COLUMNS},"
+            " (SELECT r.should_tier FROM ratings r WHERE r.job_id = j.id"
+            " ORDER BY r.id DESC LIMIT 1)"
+            f" FROM jobs j WHERE {' AND '.join(conditions)}"
+            " ORDER BY j.created_at, j.seq LIMIT ?",
+            params,
+        )
+        found = []
+        for row in rows.fetchall():
+            job = _job(row[:5])
+            found.append(TierLabelJob(job, tuple(self.votes(job.id)), row[5]))
+        return found
 
     # --- classifier votes --------------------------------------------------------
 

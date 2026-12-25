@@ -296,6 +296,22 @@ def test_export_jsonl_files_and_fields(tmp_path: Path) -> None:
     assert block["job_id"] == "j_secret"
 
 
+def test_export_tier_only_label_has_null_outcome(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    store, jobs = open_db(home)
+    try:
+        jobs.create(make_job("j_label"))
+        jobs.add_rating(Rating("j_label", None, "strong", None, None, None, T0))
+    finally:
+        store.close()
+
+    run_export(home / "agent-router.sqlite", tmp_path / "out")
+
+    [job] = read_jsonl(tmp_path / "out" / "jobs.jsonl")
+    assert job["rating"]["value"] is None
+    assert job["rating"]["should_tier"] == "strong"
+
+
 def test_export_includes_timeout_kind(tmp_path: Path) -> None:
     home = tmp_path / "home"
     store, jobs = open_db(home)

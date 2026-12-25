@@ -129,6 +129,33 @@ def test_history_ignores_technical_and_uses_medians():
     assert history.probability(r, "fix") == 1
 
 
+def test_history_tier_only_label_is_not_implicitly_good() -> None:
+    route = NS(id="r", pool="p", quality=1)
+    history = History([route])
+    row = (
+        "labelled",
+        "completed",
+        "r",
+        "cheap",
+        "read",
+        None,
+        "fix",
+        None,
+        "r",
+        "p",
+        "ok",
+        1,
+        2,
+        1,
+        "completed",
+    )
+
+    history.update([row + (True,), ("unrated", *row[1:], False)])
+
+    assert history.count["route", "r"] == 1
+    assert history.good["route", "r"] == 1
+
+
 def test_history_needs_input_and_incomplete_are_not_implicitly_good() -> None:
     route = NS(id="r", pool="p", quality=1)
     history = History([route])

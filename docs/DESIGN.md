@@ -656,8 +656,8 @@ of that model (up to 300 s), because Ollama aborts a cold load when the vote req
 `classifier eval` replays past job prompts through selected models
 offline: it unloads live local Ollama models from VRAM and marks the votes `offline`; live
 voting resumes afterwards. `classifier report` computes, per classifier and split by
-live/offline: accuracy against ground truth (manual `should_tier` ratings, then caller tiers of
-jobs rated `good`), the tier confusion matrix, the underestimation rate, latency p50/p95, error
+live/offline: accuracy against ground truth (manual `should_tier` ratings or outcome-free labels
+from `label`, then caller tiers of jobs rated `good`), the tier confusion matrix, the underestimation rate, latency p50/p95, error
 rate, and a before/after split around the last `mode` change. It also counts the failed votes by
 their stored error and the labelled votes per true tier, job kind, prompt length and the `work`
 and `scope` of the profile the job shows, each with an explicit bucket for a missing value;
@@ -693,7 +693,8 @@ leaves the route without a cost estimate.
 Input and output medians come from successful attempts with both token counts. The first
 group with enough samples wins, in order of route/tier/mode, route, pool and global history.
 Success uses the latest explicit rating (good = 1), otherwise completion counts as good unless
-the agent reported `needs_input` or `incomplete`, and partial or failed jobs count as bad.
+the agent reported `needs_input` or `incomplete`, and partial or failed jobs count as bad. A
+rating row with a null outcome is a tier-only label and does not use that implicit fallback.
 A job with any technical failure (executor error, timeout, limit, no route, gateway restart)
 is left out of the quality estimate, even if a later attempt succeeded. The initial global
 prior is 0.85. Quality and route rates
@@ -875,13 +876,14 @@ One SQLite database (`agent-router.sqlite` in the gateway home; WAL, schema vers
 and `prompt_chars` let exports omit the text), `attempts` (one row per attempt with result, git
 snapshots, log tail, spend source, decision snapshot, observed model, model evidence,
 `patch_unavailable` and harness `session_id`), `pool_blocks`, `model_unavailable_marks` (route,
-exact model and expiry), `spend`, `ratings` (note kept as hash + length only), `classifier_votes`,
+exact model and expiry), `spend`, `ratings` (nullable outcome value for tier-only labels; note kept as hash + length only), `classifier_votes`,
 `task_profiles` (shadow work, skills, scope, source, taxonomy and extractor versions, brief
 status/hash, extractor error and latency), and `settings` (atomic flags, panel epoch, export
 salt). Schema version 13 added `task_profiles` and `optimizer_decisions`; version 14 adds
 `attempts.containment`; version 15 adds `attempts.patch_unavailable` for revert capture failures;
 version 16 adds the attempt's observed model and model evidence; version 17 adds the attempt's
-harness `session_id`; version 18 adds persistent model availability marks. Purge removes both
+harness `session_id`; version 18 adds persistent model availability marks; version 19 makes the
+rating outcome nullable so a row can carry only a confirmed tier. Purge removes both
 tables' rows with their jobs.
 The `jobs` table also carries the idempotency key of a submit in the columns `request_caller` and
 `request_id`, with a UNIQUE index on the pair: a second job with the same key cannot be inserted,
@@ -947,7 +949,10 @@ routes; only `127.0.0.1`/`localhost` Host headers are accepted):
   `tier_source` and `limit`, an unknown value is `422 bad_request`), `GET /jobs/{id}`,
   `GET /jobs/{id}/wait` and `POST /jobs/wait` (long-polls, capped; the latter waits for any of
   up to 50 jobs and accepts known states for delta responses), `GET /jobs/{id}/progress` (live
-  attempt state), `POST /jobs/{id}/cancel`, `POST /jobs/{id}/rating`.
+  attempt state), `POST /jobs/{id}/cancel`, `POST /jobs/{id}/rating`, `GET /tier-labels`
+  (finished jobs with votes, oldest first; `kind`, aware-ISO `since`/`until`, `unlabelled` and
+  `limit`), `POST /jobs/{id}/tier-label` (stores `should_tier` while preserving the latest outcome;
+  repeats return `already_labelled`).
 - Admin: `POST /observations` (calibration), `POST /jobs/{id}/approve`, `POST /jobs/{id}/deny`,
   `POST /pools/{id}/unblock`, `POST /restart` (drain and process handoff).
 - `GET /healthz` is unauthenticated. Its `status` says that the process answers (`ok`, or
@@ -1010,7 +1015,7 @@ rejected with `bad_resume_of`; a target whose route is no longer in the config i
 parameters with `routing_override` and reports other invalid query values — an unknown tier,
 mode or reviewed job — as `bad_request`.
 
-Not-found answers use two codes: `job_not_found` for a `404` from `POST /jobs/{id}/rating`,
+Not-found answers use two codes: `job_not_found` for a `404` from `POST /jobs/{id}/rating` or `POST /jobs/{id}/tier-label`,
 and `not_found` for a `404` from the other job and pool endpoints and for unknown routes.
 
 `POST /jobs` takes an optional `request_id`: 1–128 characters of `[A-Za-z0-9._:-]`; any other

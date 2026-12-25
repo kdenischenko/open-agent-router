@@ -80,6 +80,14 @@ def test_unrated_jobs_have_no_rating_share() -> None:
     assert row["ratings"] == {"good": 0, "partial": 0, "bad": 0}
 
 
+def test_tier_only_label_has_no_outcome_rating() -> None:
+    row = only_row(build([job(rating=None)], [], quality={"a/main": 3}))
+
+    assert row["rated"] == 0
+    assert row["ratings"] == {"good": 0, "partial": 0, "bad": 0}
+    assert row["good_share"] is None
+
+
 def test_rows_split_by_route_tier_and_mode() -> None:
     jobs = [job(), job(tier="strong"), job(mode="write"), job("b/main")]
 
