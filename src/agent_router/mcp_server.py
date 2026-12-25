@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import time
 import uuid
 from collections.abc import Callable
@@ -12,10 +13,11 @@ from anyio import CapacityLimiter, to_thread
 from anyio.lowlevel import RunVar
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.context import Context
-from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.server.transport_security import TransportSecuritySettings
-from pydantic import Field
+from mcp.types import CallToolResult, InputRequiredResult, TextContent, Tool, ToolAnnotations
+from pydantic import Field, ValidationError
 from starlette.applications import Starlette
 
 from agent_router.auth import Tokens
@@ -27,6 +29,7 @@ request_token: ContextVar[str | None] = ContextVar("request_token", default=None
 
 retry_pause = time.sleep  # pause between submit retries; tests monkeypatch it
 
+_log = logging.getLogger(__name__)
 _UNAVAILABLE = "gateway unavailable: check that agent-router serve is running"
 _REJECTED = "gateway rejected the token"
 
@@ -223,6 +226,465 @@ _INCLUDE_TEXT = Field(
     "of any job; by default a file result returns only its head"
 )
 
+_READ_ONLY = ToolAnnotations(read_only_hint=True, destructive_hint=False)
+_WAIT = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True)
+_WRITE = ToolAnnotations(read_only_hint=False, destructive_hint=True, idempotent_hint=False)
+
+_STRING = {"type": "string"}
+_NULLABLE_STRING = {"type": ["string", "null"]}
+_INTEGER = {"type": "integer"}
+_NULLABLE_INTEGER = {"type": ["integer", "null"]}
+_NUMBER = {"type": "number"}
+_NULLABLE_NUMBER = {"type": ["number", "null"]}
+_BOOLEAN = {"type": "boolean"}
+_NULLABLE_BOOLEAN = {"type": ["boolean", "null"]}
+_STRINGS = {"type": "array", "items": _STRING}
+
+
+def _object_schema(
+    required: dict[str, Any], optional: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    return {
+        "type": "object",
+        "properties": {**required, **(optional or {})},
+        "required": list(required),
+    }
+
+
+def _nullable_object(schema: dict[str, Any]) -> dict[str, Any]:
+    return {**schema, "type": ["object", "null"]}
+
+
+_RATING = _object_schema(
+    {
+        "job_id": _STRING,
+        "value": _STRING,
+        "should_tier": _NULLABLE_STRING,
+        "by": _NULLABLE_STRING,
+        "note_sha256": _NULLABLE_STRING,
+        "note_chars": _NULLABLE_INTEGER,
+        "at": _NULLABLE_STRING,
+    }
+)
+_ERROR = _object_schema({"code": _STRING, "message": _STRING})
+_ATTEMPT = _object_schema(
+    {
+        "n": _INTEGER,
+        "route": _STRING,
+        "pool": _STRING,
+        "started_at": _NULLABLE_STRING,
+        "finished_at": _NULLABLE_STRING,
+        "outcome": _NULLABLE_STRING,
+        "duration_s": _NULLABLE_NUMBER,
+        "tokens_in": _NULLABLE_INTEGER,
+        "tokens_out": _NULLABLE_INTEGER,
+        "cost_usd": _NULLABLE_NUMBER,
+        "patch_unavailable": _NULLABLE_STRING,
+        "timeout_kind": _NULLABLE_STRING,
+        "observed_model": _NULLABLE_STRING,
+        "model_evidence": _STRING,
+        "session_id": _NULLABLE_STRING,
+        "resumed": _BOOLEAN,
+    }
+)
+_TASK_PROFILE_SCHEMA = _object_schema(
+    {
+        "extractor_id": _STRING,
+        "work": _STRING,
+        "skills": _STRINGS,
+        "scope": _NULLABLE_STRING,
+        "source": _STRING,
+        "taxonomy_version": _STRING,
+        "extractor_version": _STRING,
+        "brief_resolved": _STRING,
+        "brief_count": _INTEGER,
+        "brief_sha256": _NULLABLE_STRING,
+        "extractor_error": _NULLABLE_STRING,
+        "extractor_latency_ms": _NULLABLE_INTEGER,
+    }
+)
+_FILE_EVIDENCE = _object_schema({"path": _STRING, "lines": _NULLABLE_STRING})
+_COMMAND_EVIDENCE = _object_schema({"command": _STRING, "self_reported": _BOOLEAN})
+_REVIEW_FINDING = _object_schema(
+    {
+        "severity": _STRING,
+        "category": _STRING,
+        "claim": _STRING,
+        "evidence": _object_schema(
+            {
+                "files": {"type": "array", "items": _FILE_EVIDENCE},
+                "commands": {"type": "array", "items": _COMMAND_EVIDENCE},
+            }
+        ),
+        "status": _STRING,
+    }
+)
+_RESULT_FILE_FIELDS = {
+    "result_path": _NULLABLE_STRING,
+    "result_size": _NULLABLE_INTEGER,
+    "result_head": _NULLABLE_STRING,
+}
+_ISOLATION_FIELDS = {
+    "isolation": _NULLABLE_STRING,
+    "worktree_path": _NULLABLE_STRING,
+    "worktree_branch": _NULLABLE_STRING,
+    "base_commit": _NULLABLE_STRING,
+}
+_REVIEW_RESULT_FIELDS = {
+    "review_findings": {
+        "type": ["array", "null"],
+        "items": _REVIEW_FINDING,
+    },
+    "blockers": _INTEGER,
+    "with_evidence": _INTEGER,
+    "without_evidence": _INTEGER,
+}
+_JOB_FIELDS = {
+    "mode": _STRING,
+    **_ISOLATION_FIELDS,
+    "tier": _STRING,
+    "tier_source": _STRING,
+    "classifier_tier": _NULLABLE_STRING,
+    "classifier_confidence": _NULLABLE_NUMBER,
+    "prompt_sha256": _NULLABLE_STRING,
+    "prompt_chars": _NULLABLE_INTEGER,
+    "kind": _NULLABLE_STRING,
+    "caller": _NULLABLE_STRING,
+    "reason": _NULLABLE_STRING,
+    "approval": _nullable_object(_object_schema({"route": _STRING, "deadline": _NULLABLE_STRING})),
+    "attempts": {"type": "array", "items": _ATTEMPT},
+    "work_state": _NULLABLE_STRING,
+    "work_state_inputs": _STRINGS,
+    "work_state_provenance": _NULLABLE_STRING,
+    **_REVIEW_RESULT_FIELDS,
+    **_RESULT_FILE_FIELDS,
+    "no_changes": _NULLABLE_BOOLEAN,
+    "violations": _STRINGS,
+    "log_tail": _NULLABLE_STRING,
+    "created_at": _STRING,
+    "finished_at": _NULLABLE_STRING,
+    "rating": _nullable_object(_RATING),
+    "cancel_requested": _BOOLEAN,
+    "same_model": _BOOLEAN,
+    "task_profile": _nullable_object(_TASK_PROFILE_SCHEMA),
+}
+_JOB_REQUIRED = {
+    "id": _STRING,
+    "status": _STRING,
+    "route": _NULLABLE_STRING,
+    "text": _NULLABLE_STRING,
+    "resume_of": _NULLABLE_STRING,
+    "resumed": _BOOLEAN,
+    "changed_files": {"type": ["array", "null"], "items": _STRING},
+    "error": _nullable_object(_ERROR),
+}
+_JOB_RESULT = _object_schema(
+    _JOB_REQUIRED,
+    {
+        **_JOB_FIELDS,
+        "changed_files_total": _NULLABLE_INTEGER,
+        "task_profiles": {"type": "array", "items": _TASK_PROFILE_SCHEMA},
+    },
+)
+_WAIT_JOB = _object_schema(
+    _JOB_REQUIRED,
+    {
+        **_JOB_FIELDS,
+        "changed_files_total": _NULLABLE_INTEGER,
+        "progress": _object_schema(
+            {
+                "route": _NULLABLE_STRING,
+                "elapsed_s": _NULLABLE_NUMBER,
+                "last_signal": _NULLABLE_STRING,
+                "tail_line": _STRING,
+            }
+        ),
+    },
+)
+_CANCEL_JOB = _object_schema(
+    {**_JOB_REQUIRED, "cancel_requested": _BOOLEAN},
+    _JOB_FIELDS,
+)
+_LIST_JOB = _object_schema(
+    {
+        "id": _STRING,
+        "status": _STRING,
+        "route": _NULLABLE_STRING,
+        "mode": _STRING,
+        "caller": _NULLABLE_STRING,
+        "created_at": _STRING,
+        "finished_at": _NULLABLE_STRING,
+    },
+    {
+        **{
+            key: value
+            for key, value in _JOB_REQUIRED.items()
+            if key not in {"id", "status", "route"}
+        },
+        **_JOB_FIELDS,
+        "error_code": _NULLABLE_STRING,
+    },
+)
+_WAIT_MANY_JOB = _object_schema(
+    {
+        "id": _STRING,
+        "status": _STRING,
+        "route": _NULLABLE_STRING,
+        "text": _NULLABLE_STRING,
+        "text_truncated": _BOOLEAN,
+        "changed_files": {"type": ["array", "null"], "items": _STRING},
+        "changed_files_total": _NULLABLE_INTEGER,
+        "changed_files_truncated": _BOOLEAN,
+        "error": _nullable_object(_ERROR),
+    },
+    {**_RESULT_FILE_FIELDS, **_ISOLATION_FIELDS},
+)
+_LIVE_ATTEMPT = _nullable_object(
+    _object_schema(
+        {
+            "n": _INTEGER,
+            "route": _STRING,
+            "elapsed_s": _INTEGER,
+            "last_signal": _NULLABLE_STRING,
+            "last_signal_age_s": _NULLABLE_INTEGER,
+            "idle_left_s": _NULLABLE_INTEGER,
+            "cap_left_s": _INTEGER,
+            "tail": _STRING,
+        }
+    )
+)
+_ADVICE_ENTRY = _object_schema(
+    {
+        "route": _STRING,
+        "pool": _STRING,
+        "reason": _STRING,
+        "code": _STRING,
+        "note": _NULLABLE_STRING,
+    }
+)
+_ADVICE_ITEMS = {"type": "array", "items": _ADVICE_ENTRY}
+_DRAIN_FIELDS = {"status": _STRING, "running_jobs": _STRINGS}
+_POOL_SUMMARY = {
+    "type": "object",
+    "additionalProperties": {
+        "type": "array",
+        "items": _object_schema(
+            {
+                "id": _STRING,
+                "used": _NULLABLE_NUMBER,
+                "expected": _NULLABLE_NUMBER,
+                "lag": _NULLABLE_NUMBER,
+                "resets_at": _NULLABLE_STRING,
+            }
+        ),
+    },
+}
+_POOL_WINDOW = _object_schema(
+    {
+        "id": _STRING,
+        "kind": _STRING,
+        "role": _STRING,
+        "known": _BOOLEAN,
+        "used": _NULLABLE_NUMBER,
+        "expected": _NULLABLE_NUMBER,
+        "lag": _NULLABLE_NUMBER,
+        "urgency": _NULLABLE_NUMBER,
+        "forecast": _NULLABLE_NUMBER,
+        "length_s": _NULLABLE_NUMBER,
+        "resets_at": _NULLABLE_STRING,
+        "source": _NULLABLE_STRING,
+        "figure_source": _STRING,
+        "observed_at": _NULLABLE_STRING,
+        "age_s": _NULLABLE_NUMBER,
+        "estimated": _BOOLEAN,
+        "estimated_prices": _BOOLEAN,
+        "blocked": _BOOLEAN,
+        "code": _NULLABLE_STRING,
+        "note": _NULLABLE_STRING,
+    }
+)
+_POOL = _object_schema(
+    {
+        "id": _STRING,
+        "title": _STRING,
+        "kind": _STRING,
+        "unit": _STRING,
+        "known": _BOOLEAN,
+        "lag": _NULLABLE_NUMBER,
+        "urgency": _NULLABLE_NUMBER,
+        "blocked_by": _NULLABLE_STRING,
+        "blocked_until": _NULLABLE_STRING,
+        "reserve_hit": _BOOLEAN,
+        "block": _nullable_object(
+            _object_schema({"until": _NULLABLE_STRING, "reason": _STRING, "code": _STRING})
+        ),
+        "via_gateway": _nullable_object(
+            _object_schema(
+                {
+                    "since": _NULLABLE_STRING,
+                    "jobs": _INTEGER,
+                    "minutes": _NUMBER,
+                    "requests": _INTEGER,
+                    "tokens": _INTEGER,
+                    "cost_usd": _NUMBER,
+                }
+            )
+        ),
+        "counter_sampled_at": _NULLABLE_STRING,
+        "windows": {"type": "array", "items": _POOL_WINDOW},
+        "usage": _nullable_object(
+            _object_schema(
+                {
+                    "source": _NULLABLE_STRING,
+                    "mode": _STRING,
+                    "last_attempt_at": _NULLABLE_STRING,
+                    "last_success_at": _NULLABLE_STRING,
+                    "last_error": _NULLABLE_STRING,
+                    "warning": _NULLABLE_STRING,
+                    "age_s": _NULLABLE_NUMBER,
+                    "stale": _BOOLEAN,
+                    "missing_fields": _STRINGS,
+                    "format_changed": _BOOLEAN,
+                }
+            )
+        ),
+        "renewal": _nullable_object(
+            _object_schema({"renews_on": _STRING, "days_left": _INTEGER, "warning": _BOOLEAN})
+        ),
+        "plan_type": _NULLABLE_STRING,
+    }
+)
+_CLASSIFIER = _object_schema(
+    {"kind": _STRING, "matched": _INTEGER, "compared": _INTEGER},
+    {
+        "mode": _STRING,
+        "models": {
+            "type": "array",
+            "items": _object_schema(
+                {"id": _STRING, "kind": _STRING, "model": _STRING, "live": _BOOLEAN}
+            ),
+        },
+    },
+)
+_HEALTH_DETAILS = {
+    **_object_schema(
+        {},
+        {
+            "model": _STRING,
+            "votes": _INTEGER,
+            "errors": _INTEGER,
+            "error_kinds": {"type": "object", "additionalProperties": _INTEGER},
+            "source": _STRING,
+            "last_error": _NULLABLE_STRING,
+            "missing_fields": _STRINGS,
+            "format_changed": _BOOLEAN,
+            "delivered": _INTEGER,
+            "consecutive_errors": _INTEGER,
+            "job": _STRING,
+            "age_s": _NUMBER,
+            "warn_after_s": _NUMBER,
+        },
+    ),
+    "additionalProperties": False,
+}
+_HEALTH_CHECK = _object_schema(
+    {
+        "id": _STRING,
+        "status": _STRING,
+        "reason": _STRING,
+        "since": _NULLABLE_STRING,
+        "last_ok": _NULLABLE_STRING,
+        "details": _HEALTH_DETAILS,
+    }
+)
+_CONCURRENCY_COUNTS = {
+    "type": "object",
+    "additionalProperties": _object_schema({"running": _INTEGER, "max_parallel": _INTEGER}),
+}
+_OUTPUT_SCHEMAS = {
+    "submit_job": _object_schema({"job_id": _STRING, "status": _STRING}),
+    "wait_job": _WAIT_JOB,
+    "wait_many": _object_schema({"jobs": {"type": "array", "items": _WAIT_MANY_JOB}}),
+    "job_result": _JOB_RESULT,
+    "job_progress": _object_schema({"job": _STRING, "status": _STRING, "attempt": _LIVE_ATTEMPT}),
+    "list_jobs": _object_schema({"jobs": {"type": "array", "items": _LIST_JOB}}),
+    "cancel_job": _CANCEL_JOB,
+    "rate_job": _object_schema({"id": _STRING, "status": _STRING, "rating": _RATING}),
+    "advice": _object_schema(
+        {
+            "tier": _STRING,
+            "mode": _NULLABLE_STRING,
+            "chosen": _ADVICE_ITEMS,
+            "excluded": _ADVICE_ITEMS,
+            "preferred": _ADVICE_ITEMS,
+            "note": _NULLABLE_STRING,
+            "pool_summary": _POOL_SUMMARY,
+            **_DRAIN_FIELDS,
+        }
+    ),
+    "status": _object_schema(
+        {"now": _STRING, "pools": {"type": "array", "items": _POOL}, **_DRAIN_FIELDS},
+        {
+            "classifier": _CLASSIFIER,
+            "health": _object_schema(
+                {
+                    "status": _STRING,
+                    "checks": {"type": "array", "items": _HEALTH_CHECK},
+                }
+            ),
+            "concurrency": _object_schema(
+                {"routes": _CONCURRENCY_COUNTS, "pools": _CONCURRENCY_COUNTS}
+            ),
+        },
+    ),
+}
+
+
+class _ToolFailure(ToolError):
+    def __init__(
+        self, code: str, message: str, *, retryable: bool = False, text: str | None = None
+    ) -> None:
+        super().__init__(text if text is not None else f"{code}: {message}")
+        self.details = {"code": code, "message": message, "retryable": retryable}
+
+
+class _GatewayMCPServer(MCPServer):
+    async def list_tools(self) -> list[Tool]:
+        tools = await super().list_tools()
+        return [
+            tool.model_copy(update={"output_schema": _OUTPUT_SCHEMAS[tool.name]}) for tool in tools
+        ]
+
+    async def call_tool(
+        self, name: str, arguments: dict[str, Any], context: Context | None = None
+    ) -> CallToolResult | InputRequiredResult:
+        try:
+            return await super().call_tool(name, arguments, context)
+        except ToolError as exc:
+            cause = exc.__cause__
+            if isinstance(cause, _ToolFailure):
+                _log.info("Tool %r failed: %r", name, str(exc))
+                details = cause.details
+            elif isinstance(cause, ValidationError):
+                fields = sorted(
+                    {".".join(str(part) for part in err["loc"]) for err in cause.errors()}
+                )
+                _log.info("Tool %r rejected arguments: %r", name, fields)
+                details = {
+                    "code": "invalid_arguments",
+                    "message": "tool arguments failed validation",
+                    "retryable": False,
+                }
+            else:
+                if isinstance(exc, UnexpectedToolError):
+                    _log.exception("tool %r raised an unexpected exception", name)
+                details = {"code": "tool_error", "message": str(exc), "retryable": False}
+            return CallToolResult(
+                content=[TextContent(type="text", text=str(exc))],
+                structured_content=details,
+                is_error=True,
+            )
+
 
 def _caller(context: Context, declared: str | None) -> str | None:
     params = context.session.client_params
@@ -234,19 +696,23 @@ def _caller(context: Context, declared: str | None) -> str | None:
 
 def build_server(gateway: GatewayClient) -> MCPServer:
     """Build the MCP server over an already-configured gateway client."""
-    server = MCPServer(name="agent-router", instructions=_INSTRUCTIONS)
+    server = _GatewayMCPServer(name="agent-router", instructions=_INSTRUCTIONS)
 
-    def run(action: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+    def run(action: Callable[[], dict[str, Any]], *, retryable: bool = True) -> dict[str, Any]:
         try:
             return action()
         except GatewayUnavailable as exc:
-            raise ToolError(_UNAVAILABLE) from exc
+            raise _ToolFailure(
+                "gateway_unavailable", _UNAVAILABLE, retryable=retryable, text=_UNAVAILABLE
+            ) from exc
         except GatewayError as exc:
             if exc.status in (401, 403):
-                raise ToolError(_REJECTED) from exc
+                raise _ToolFailure(
+                    exc.code or "gateway_rejected", _REJECTED, text=_REJECTED
+                ) from exc
             if exc.code:
-                raise ToolError(f"{exc.code}: {exc.message}") from exc
-            raise ToolError(exc.message) from exc
+                raise _ToolFailure(exc.code, exc.message, retryable=exc.status == 429) from exc
+            raise _ToolFailure("gateway_error", exc.message, text=exc.message) from exc
 
     def submit(body: dict[str, Any]) -> dict[str, Any]:
         """POST the job; a lost answer is retried up to twice with the same request_id.
@@ -263,7 +729,7 @@ def build_server(gateway: GatewayClient) -> MCPServer:
                 retries += 1
                 retry_pause(retries)
 
-    @server.tool(description=_SUBMIT_DESCRIPTION, structured_output=False)
+    @server.tool(description=_SUBMIT_DESCRIPTION, annotations=_WRITE)
     def submit_job(
         prompt: Annotated[str, Field(description="Goal, context, expected result and constraints")],
         cwd: Annotated[str, _CWD],
@@ -288,7 +754,8 @@ def build_server(gateway: GatewayClient) -> MCPServer:
         overwrite: Annotated[bool, _OVERWRITE] = False,
     ) -> dict[str, Any]:
         if review_of is not None and kind not in (None, "review"):
-            raise ToolError("review_of requires kind=review")
+            message = "review_of requires kind=review"
+            raise _ToolFailure("invalid_arguments", message, text=message)
         caller = _caller(context, caller)
         body: dict[str, Any] = {"prompt": prompt, "cwd": cwd, "mode": mode}
         if isolation is not None:
@@ -321,7 +788,7 @@ def build_server(gateway: GatewayClient) -> MCPServer:
         if resume_of is not None:
             body["resume_of"] = resume_of
         body["request_id"] = uuid.uuid4().hex if request_id is None else request_id
-        return run(lambda: submit(body))
+        return run(lambda: submit(body), retryable=False)
 
     def compact_job(job: dict[str, Any]) -> dict[str, Any]:
         compact = {key: job.get(key) for key in ("id", "status", "route", "text", "error")}
@@ -347,7 +814,7 @@ def build_server(gateway: GatewayClient) -> MCPServer:
             compact["same_model"] = True
         return compact
 
-    @server.tool(description=_PROGRESS_DESCRIPTION)
+    @server.tool(description=_PROGRESS_DESCRIPTION, annotations=_READ_ONLY)
     def job_progress(job_id: Annotated[str, _JOB_ID]) -> dict[str, Any]:
         return run(lambda: gateway.get(f"/api/v1/jobs/{job_id}/progress"))
 
@@ -368,7 +835,7 @@ def build_server(gateway: GatewayClient) -> MCPServer:
             "tail_line": tail_line,
         }
 
-    @server.tool(description=_WAIT_DESCRIPTION, structured_output=False)
+    @server.tool(description=_WAIT_DESCRIPTION, annotations=_WAIT)
     async def wait_job(
         job_id: Annotated[str, _JOB_ID],
         timeout_s: Annotated[float, _WAIT_TIMEOUT] = 50,
@@ -376,7 +843,8 @@ def build_server(gateway: GatewayClient) -> MCPServer:
         include_text: Annotated[bool | None, _INCLUDE_TEXT] = None,
     ) -> dict[str, Any]:
         if timeout_s < 0:
-            raise ToolError("timeout must not be negative")
+            message = "timeout must not be negative"
+            raise _ToolFailure("invalid_arguments", message, text=message)
 
         def wait() -> dict[str, Any]:
             params = {} if include_text is None else {"include_text": include_text}
@@ -404,14 +872,15 @@ def build_server(gateway: GatewayClient) -> MCPServer:
             _wait_limiter.set(limiter)
         return await to_thread.run_sync(wait, limiter=limiter)
 
-    @server.tool(description=_WAIT_MANY_DESCRIPTION, structured_output=False)
+    @server.tool(description=_WAIT_MANY_DESCRIPTION, annotations=_WAIT)
     async def wait_many(
         job_ids: Annotated[list[str], _WAIT_MANY_JOB_IDS],
         timeout_s: Annotated[float, _WAIT_TIMEOUT] = 50,
         known: Annotated[dict[str, str] | None, _WAIT_MANY_KNOWN] = None,
     ) -> dict[str, Any]:
         if not timeout_s >= 0:
-            raise ToolError("timeout must not be negative")
+            message = "timeout must not be negative"
+            raise _ToolFailure("invalid_arguments", message, text=message)
 
         def wait() -> dict[str, Any]:
             return run(
@@ -431,7 +900,7 @@ def build_server(gateway: GatewayClient) -> MCPServer:
             _wait_limiter.set(limiter)
         return await to_thread.run_sync(wait, limiter=limiter)
 
-    @server.tool(description=_RESULT_DESCRIPTION, structured_output=False)
+    @server.tool(description=_RESULT_DESCRIPTION, annotations=_READ_ONLY)
     def job_result(
         context: Context | None = None,
         job_id: Annotated[str | None, _JOB_ID] = None,
@@ -441,7 +910,8 @@ def build_server(gateway: GatewayClient) -> MCPServer:
         include_text: Annotated[bool | None, _INCLUDE_TEXT] = None,
     ) -> dict[str, Any]:
         if (job_id is None) == (request_id is None):
-            raise ToolError("provide exactly one of job_id and request_id")
+            message = "provide exactly one of job_id and request_id"
+            raise _ToolFailure("invalid_arguments", message, text=message)
         params = {} if include_text is None else {"include_text": include_text}
         if request_id is None:
             response = run(lambda: gateway.get(f"/api/v1/jobs/{job_id}", **params))
@@ -459,7 +929,7 @@ def build_server(gateway: GatewayClient) -> MCPServer:
             return response
         return compact_job(response)
 
-    @server.tool(description=_LIST_DESCRIPTION, structured_output=False)
+    @server.tool(description=_LIST_DESCRIPTION, annotations=_READ_ONLY)
     def list_jobs(
         status: Annotated[str | None, Field(description="Filter by job status")] = None,
         tier_source: Annotated[
@@ -495,11 +965,11 @@ def build_server(gateway: GatewayClient) -> MCPServer:
             jobs.append(compact)
         return {**response, "jobs": jobs}
 
-    @server.tool(description=_CANCEL_DESCRIPTION, structured_output=False)
+    @server.tool(description=_CANCEL_DESCRIPTION, annotations=_WRITE)
     def cancel_job(job_id: Annotated[str, _JOB_ID]) -> dict[str, Any]:
-        return run(lambda: gateway.post(f"/api/v1/jobs/{job_id}/cancel"))
+        return run(lambda: gateway.post(f"/api/v1/jobs/{job_id}/cancel"), retryable=False)
 
-    @server.tool(description=_RATE_DESCRIPTION, structured_output=False)
+    @server.tool(description=_RATE_DESCRIPTION, annotations=_WRITE)
     def rate_job(
         job_id: Annotated[str, _JOB_ID],
         value: Annotated[str, Field(description="Outcome: good, bad or partial")],
@@ -515,10 +985,10 @@ def build_server(gateway: GatewayClient) -> MCPServer:
             body["should_tier"] = should_tier
         if note is not None:
             body["note"] = note
-        response = run(lambda: gateway.post(f"/api/v1/jobs/{job_id}/rating", body))
+        response = run(lambda: gateway.post(f"/api/v1/jobs/{job_id}/rating", body), retryable=False)
         return {key: response[key] for key in ("id", "status", "rating")}
 
-    @server.tool(description=_ADVICE_DESCRIPTION, structured_output=False)
+    @server.tool(description=_ADVICE_DESCRIPTION, annotations=_READ_ONLY)
     def advice(
         context: Context,
         tier: Annotated[str, _TIER] = "standard",
@@ -549,7 +1019,7 @@ def build_server(gateway: GatewayClient) -> MCPServer:
             params["cwd"] = cwd
         return run(lambda: gateway.get("/api/v1/advice", **params))
 
-    @server.tool(description=_STATUS_DESCRIPTION, structured_output=False)
+    @server.tool(description=_STATUS_DESCRIPTION, annotations=_READ_ONLY)
     def status() -> dict[str, Any]:
         return run(lambda: _with_health(gateway, gateway.get("/api/v1/snapshot")))
 

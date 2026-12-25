@@ -37,7 +37,26 @@ EXPECTED_TOOLS = {
     "advice",
     "status",
 }
-JOB = {"id": "j_1", "status": "running", "text": None}
+JOB = {
+    "id": "j_1",
+    "status": "running",
+    "route": None,
+    "text": None,
+    "resume_of": None,
+    "resumed": False,
+    "changed_files": None,
+    "error": None,
+    "mode": "read",
+    "caller": None,
+    "created_at": "2026-11-25T12:00:00+00:00",
+    "finished_at": None,
+}
+SNAPSHOT = {
+    "now": "2026-11-25T12:00:00+00:00",
+    "pools": [],
+    "status": "ok",
+    "running_jobs": [],
+}
 
 
 class FakeGateway:
@@ -46,19 +65,61 @@ class FakeGateway:
     def __init__(self) -> None:
         self.calls: list[tuple[str, str, Any]] = []
         self.error: Exception | None = None
-        self.answer: dict[str, Any] = JOB
+        self.answer: dict[str, Any] | None = None
 
     def get(self, path: str, **params: Any) -> dict:
         self.calls.append(("GET", path, params))
         if self.error is not None:
             raise self.error
-        return self.answer
+        if self.answer is not None:
+            return self.answer
+        if path == "/api/v1/snapshot":
+            return SNAPSHOT
+        if path == "/api/v1/health":
+            return {"status": "ok", "checks": []}
+        if path == "/api/v1/jobs":
+            return {"jobs": []}
+        if path.endswith("/progress"):
+            return {"job": "j_1", "status": "running", "attempt": None}
+        if path == "/api/v1/advice":
+            return {
+                "tier": params["tier"],
+                "mode": params["mode"],
+                "chosen": [],
+                "excluded": [],
+                "preferred": [],
+                "note": None,
+                "pool_summary": {},
+                "status": "ok",
+                "running_jobs": [],
+            }
+        return JOB
 
     def post(self, path: str, body: dict | None = None) -> dict:
         self.calls.append(("POST", path, body))
         if self.error is not None:
             raise self.error
-        return self.answer
+        if self.answer is not None:
+            return self.answer
+        if path == "/api/v1/jobs":
+            return {"job_id": "j_1", "status": "queued"}
+        if path == "/api/v1/jobs/wait":
+            return {"jobs": []}
+        if path.endswith("/rating"):
+            return {
+                "id": "j_1",
+                "status": "completed",
+                "rating": {
+                    "job_id": "j_1",
+                    "value": body["value"],
+                    "should_tier": body.get("should_tier"),
+                    "by": None,
+                    "note_sha256": None,
+                    "note_chars": None,
+                    "at": "2026-11-25T12:00:00+00:00",
+                },
+            }
+        return {**JOB, "cancel_requested": True}
 
 
 def _call(gateway: FakeGateway, name: str, arguments: dict[str, Any]):
@@ -83,7 +144,9 @@ def _tools(gateway: FakeGateway):
 
 def _payload(result) -> dict:
     assert not result.is_error, result.content
-    return json.loads(result.content[0].text)
+    payload = json.loads(result.content[0].text)
+    assert result.structured_content == payload
+    return payload
 
 
 def _error(result) -> str:
@@ -96,6 +159,23 @@ def test_tool_list_is_fixed() -> None:
 
     assert names == EXPECTED_TOOLS
     assert not names & {"approve_job", "deny_job", "approve", "deny", "calibrate", "unblock"}
+
+
+def test_tool_list_declares_output_schemas_and_annotations() -> None:
+    tools = {tool.name: tool for tool in _tools(FakeGateway())}
+
+    assert set(tools) == EXPECTED_TOOLS
+    for name, tool in tools.items():
+        assert tool.output_schema is not None
+        assert tool.output_schema["type"] == "object"
+        assert tool.annotations is not None
+        if name in {"submit_job", "cancel_job", "rate_job"}:
+            assert tool.annotations.read_only_hint is False
+        else:
+            assert tool.annotations.read_only_hint is True
+            assert tool.annotations.destructive_hint is False
+    for name in ("wait_job", "wait_many"):
+        assert tools[name].annotations.idempotent_hint is True
 
 
 def test_descriptions_keep_human_decisions_with_the_human() -> None:
@@ -404,8 +484,28 @@ def test_wait_many_caps_timeout_and_forwards_ids_and_known() -> None:
     gateway = FakeGateway()
     answer = {
         "jobs": [
-            {"id": "j_1", "status": "completed"},
-            {"id": "j_3", "status": "running"},
+            {
+                "id": "j_1",
+                "status": "completed",
+                "route": "kimi-cli/k3.1-pro",
+                "text": "done",
+                "text_truncated": False,
+                "changed_files": [],
+                "changed_files_total": 0,
+                "changed_files_truncated": False,
+                "error": None,
+            },
+            {
+                "id": "j_3",
+                "status": "running",
+                "route": None,
+                "text": None,
+                "text_truncated": False,
+                "changed_files": None,
+                "changed_files_total": None,
+                "changed_files_truncated": False,
+                "error": None,
+            },
         ]
     }
     gateway.answer = answer
@@ -722,6 +822,8 @@ def _job_answer() -> dict[str, Any]:
         "route": "opencode-cli/glm-5.3",
         "reason": "most capacity",
         "text": "A long result",
+        "resume_of": None,
+        "resumed": False,
         "work_state": "needs_input",
         "work_state_inputs": ["choose the output directory"],
         "work_state_provenance": "footer_unverified",
@@ -729,7 +831,26 @@ def _job_answer() -> dict[str, Any]:
         "no_changes": False,
         "error": None,
         "log_tail": "executor output",
-        "attempts": [{"route": "opencode-cli/glm-5.3"}],
+        "attempts": [
+            {
+                "n": 1,
+                "route": "opencode-cli/glm-5.3",
+                "pool": "opencode-go",
+                "started_at": "2026-11-25T12:00:00+00:00",
+                "finished_at": "2026-11-25T12:01:00+00:00",
+                "outcome": "ok",
+                "duration_s": 60.0,
+                "tokens_in": 10,
+                "tokens_out": 20,
+                "cost_usd": 0.01,
+                "patch_unavailable": None,
+                "timeout_kind": None,
+                "observed_model": "glm-5.3",
+                "model_evidence": "reported",
+                "session_id": None,
+                "resumed": False,
+            }
+        ],
         "created_at": "2026-11-25T12:00:00+00:00",
         "finished_at": "2026-11-25T12:01:00+00:00",
     }
@@ -895,10 +1016,32 @@ def _list_answer() -> dict[str, Any]:
                 "created_at": "2026-11-25T12:00:00+00:00",
                 "finished_at": "2026-11-25T12:01:00+00:00",
                 "error": {"code": "timeout", "message": "job timed out"},
+                "resume_of": None,
+                "resumed": False,
+                "changed_files": None,
                 "prompt": "Describe the repository",
                 "text": "A long result",
                 "log_tail": "executor output",
-                "attempts": [{"route": "opencode-cli/glm-5.3"}],
+                "attempts": [
+                    {
+                        "n": 1,
+                        "route": "opencode-cli/glm-5.3",
+                        "pool": "opencode-go",
+                        "started_at": "2026-11-25T12:00:00+00:00",
+                        "finished_at": "2026-11-25T12:01:00+00:00",
+                        "outcome": "ok",
+                        "duration_s": 60.0,
+                        "tokens_in": 10,
+                        "tokens_out": 20,
+                        "cost_usd": 0.01,
+                        "patch_unavailable": None,
+                        "timeout_kind": None,
+                        "observed_model": "glm-5.3",
+                        "model_evidence": "reported",
+                        "session_id": None,
+                        "resumed": False,
+                    }
+                ],
             }
         ],
         "outer": "preserved",  # stands for any outer key
@@ -992,8 +1135,6 @@ def test_tool_maps_to_api(name: str, arguments: dict, call: tuple) -> None:
     gateway = FakeGateway()
     if name == "list_jobs":
         gateway.answer = {"jobs": []}
-    if name == "status":  # the snapshot and the health answer share one canned reply
-        gateway.answer = {"status": "ok", "checks": []}
 
     _payload(_call(gateway, name, arguments))
 
@@ -1008,12 +1149,26 @@ def test_tool_maps_to_api(name: str, arguments: dict, call: tuple) -> None:
 def test_status_adds_checks_that_are_not_ok() -> None:
     gateway = FakeGateway()
     answers = {
-        "/api/v1/snapshot": {"pools": []},
+        "/api/v1/snapshot": SNAPSHOT,
         "/api/v1/health": {
             "status": "fail",
             "checks": [
-                {"id": "classifier:lfm3", "status": "fail", "reason": "all failed"},
-                {"id": "classifier:tev1", "status": "ok", "reason": "fine"},
+                {
+                    "id": "classifier:lfm3",
+                    "status": "fail",
+                    "reason": "all failed",
+                    "since": None,
+                    "last_ok": None,
+                    "details": {},
+                },
+                {
+                    "id": "classifier:tev1",
+                    "status": "ok",
+                    "reason": "fine",
+                    "since": None,
+                    "last_ok": None,
+                    "details": {},
+                },
             ],
         },
     }
@@ -1022,10 +1177,19 @@ def test_status_adds_checks_that_are_not_ok() -> None:
     payload = _payload(_call(gateway, "status", {}))
 
     assert payload == {
-        "pools": [],
+        **SNAPSHOT,
         "health": {
             "status": "fail",
-            "checks": [{"id": "classifier:lfm3", "status": "fail", "reason": "all failed"}],
+            "checks": [
+                {
+                    "id": "classifier:lfm3",
+                    "status": "fail",
+                    "reason": "all failed",
+                    "since": None,
+                    "last_ok": None,
+                    "details": {},
+                }
+            ],
         },
     }
 
@@ -1036,11 +1200,11 @@ def test_status_without_health_endpoint_returns_the_snapshot() -> None:
     def get(path: str, **params: Any) -> dict:
         if path == "/api/v1/health":
             raise GatewayError(404, "not_found", "not found")
-        return {"pools": []}
+        return SNAPSHOT
 
     gateway.get = get  # type: ignore[method-assign]
 
-    assert _payload(_call(gateway, "status", {})) == {"pools": []}
+    assert _payload(_call(gateway, "status", {})) == SNAPSHOT
 
 
 def test_rate_job_posts_the_rating() -> None:
@@ -1074,7 +1238,26 @@ def test_rate_job_returns_compact_response() -> None:
         "rating": rating,
         "prompt": "Describe the repository",
         "text": "A long result",
-        "attempts": [{"route": "opencode-cli/glm-5.3"}],
+        "attempts": [
+            {
+                "n": 1,
+                "route": "opencode-cli/glm-5.3",
+                "pool": "opencode-go",
+                "started_at": "2026-11-25T12:00:00+00:00",
+                "finished_at": "2026-11-25T12:01:00+00:00",
+                "outcome": "ok",
+                "duration_s": 60.0,
+                "tokens_in": 10,
+                "tokens_out": 20,
+                "cost_usd": 0.01,
+                "patch_unavailable": None,
+                "timeout_kind": None,
+                "observed_model": "glm-5.3",
+                "model_evidence": "reported",
+                "session_id": None,
+                "resumed": False,
+            }
+        ],
     }
 
     payload = _payload(_call(gateway, "rate_job", {"job_id": "j_1", "value": "good"}))
@@ -1248,6 +1431,8 @@ def test_tools_describe_the_two_routing_modes() -> None:
 def test_advice_returns_pool_summary() -> None:
     gateway = FakeGateway()
     gateway.answer = {
+        "tier": "standard",
+        "mode": None,
         "pool_summary": {
             "kimi-code": [
                 {"id": "month", "used": 0.6, "expected": 0.5, "lag": -0.1, "resets_at": None}
@@ -1255,6 +1440,10 @@ def test_advice_returns_pool_summary() -> None:
         },
         "chosen": [],
         "excluded": [],
+        "preferred": [],
+        "note": None,
+        "status": "ok",
+        "running_jobs": [],
     }
 
     assert _payload(_call(gateway, "advice", {})) == gateway.answer

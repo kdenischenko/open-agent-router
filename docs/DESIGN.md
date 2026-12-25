@@ -1074,6 +1074,8 @@ FastAPI server and port as the REST API (`server.port`), loopback only — one p
 serves the API, the dashboard and the MCP endpoint. The transport is stateful and
 answers with JSON: the session retains `clientInfo` from the initialize handshake for
 legacy MCP clients. A gateway restart drops sessions, and clients initialize new ones.
+Both transports advertise the same output schemas and annotations and return the same
+structured and text tool results, including structured error details with retry hints.
 `server.mcp_http` (default `true`) turns the endpoint off; a non-boolean value is a
 config error.
 
