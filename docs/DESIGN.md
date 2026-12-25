@@ -1085,7 +1085,8 @@ and `serve` starts again with `AGENT_ROUTER_SKIP_UPDATE=1`, so an install that l
 version in place cannot loop; `serve` removes the variable before it runs jobs. On Windows the
 running executable cannot be replaced, so a detached PowerShell waits for the process to exit,
 installs and starts `serve`; elsewhere the install runs in place and the process `exec`s the new
-version. Any failure leaves the installed version running.
+version. Any failure leaves the installed version running. The user-facing backup and restore
+steps are in [INSTALL.md](INSTALL.md#back-up-before-upgrading).
 
 Auth is `Authorization: Bearer` with the client, admin or live job credential through the same
 identity check as the API routes; the dashboard session cookie is not accepted on `/mcp`. The

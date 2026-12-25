@@ -177,7 +177,8 @@ back to the journal; update agent-router or switch the pool to mode = "manual" a
   calibration or a read that reports the field again refreshes it. Fields the source returns that
   the mapping does not use are ignored and never warn.
 - The vendor renamed or removed a meter (for example after a plan change). Update agent-router to
-  a version that understands the new fields.
+  a version that understands the new fields; first follow
+  [Back up before upgrading](INSTALL.md#back-up-before-upgrading).
 - Or switch the pool to `mode = "manual"` in `[pools.usage]` and record the usage yourself with
   `agent-router calibrate <pool> <window> <percent>` until you update.
 
