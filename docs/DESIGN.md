@@ -657,7 +657,7 @@ of that model (up to 300 s), because Ollama aborts a cold load when the vote req
 offline: it unloads live local Ollama models from VRAM and marks the votes `offline`; live
 voting resumes afterwards. `classifier report` computes, per classifier and split by
 live/offline: accuracy against ground truth (manual `should_tier` ratings or outcome-free labels
-from `label`, then caller tiers of jobs rated `good`), the tier confusion matrix, the underestimation rate, latency p50/p95, error
+from `tier-label`, then caller tiers of jobs rated `good`), the tier confusion matrix, the underestimation rate, latency p50/p95, error
 rate, and a before/after split around the last `mode` change. It also counts the failed votes by
 their stored error and the labelled votes per true tier, job kind, prompt length and the `work`
 and `scope` of the profile the job shows, each with an explicit bucket for a missing value;

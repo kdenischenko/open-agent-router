@@ -43,10 +43,10 @@ dashboard.
 A `needs_triage` job is neither rejected nor delayed: it starts when a job with a vote starts,
 and the vote on record stays with it (`classifier_tier`, `classifier_confidence`). The tier it
 ran with is not a label: `classifier report` counts it neither as confirmed nor as weak. Confirm
-or correct it with `agent-router label`, as for any other job with recorded votes. The older
+or correct it with `agent-router tier-label`, as for any other job with recorded votes. The older
 `agent-router rate <id> ... --should-tier` form still works when you also give an outcome rating.
 
-`agent-router labels` lists all finished jobs with recorded votes that still need a label. To focus
+`agent-router tier-labels` lists all finished jobs with recorded votes that still need a label. To focus
 on triage alone, keep using `agent-router jobs --tier-source needs_triage --status completed`, the
 **Tier source** filter of the dashboard's job list (`triage`), or the MCP tool `list_jobs` with
 `tier_source = "needs_triage"`. Every list takes the other values too (`caller`, `classifier`,
@@ -181,7 +181,7 @@ disables the classifier.
 
 - `agent-router classifier report` — per classifier: votes, errors, latency p50/p95, accuracy
   and the share of underestimated tiers. Ground truth is the tier you set with
-  `agent-router label` (or `rate <id> ... --should-tier`), then the caller's tier of jobs rated
+  `agent-router tier-label` (or `rate <id> ... --should-tier`), then the caller's tier of jobs rated
   `good`. The caller's tier of unrated jobs is reported separately as a weak label. `--json` adds
   the tier matrix and a split before and after the last `mode` change.
 - Where a classifier is wrong: the same counts per group, for confirmed tiers and for weak labels
@@ -221,27 +221,27 @@ disables the classifier.
 
 ### Build a labelled set
 
-Run `agent-router labels` to see finished jobs that have recorded classifier votes but no confirmed
+Run `agent-router tier-labels` to see finished jobs that have recorded classifier votes but no confirmed
 tier. Each oldest-first line shows the job id and creation date, kind, assigned tier and its source,
 each classifier's vote or failure, and a single-line prompt preview of at most 120 characters.
 Filter with `--kind code|review|research|other`, `--since DATE`, `--until DATE` (an inclusive start
-and exclusive end on the job's creation time) and `--limit N`. `labels --json` returns the same rows
-as data. `labels --all` includes labelled jobs for review.
+and exclusive end on the job's creation time) and `--limit N`. `tier-labels --json` returns the same rows
+as data. `tier-labels --all` includes labelled jobs for review.
 
-Run `agent-router label` to walk that list. Enter confirms the assigned tier shown on the line;
+Run `agent-router tier-label` to walk that list. Enter confirms the assigned tier shown on the line;
 typing `cheap`, `standard` or `strong` corrects it, `s` skips the job, and `q` stops. An unknown
 tier is explained and the same job is prompted again. Every answer is stored immediately, and the
-next bare `label` starts with the remaining unlabelled jobs, so stopping or rejecting one line never
+next bare `tier-label` starts with the remaining unlabelled jobs, so stopping or rejecting one line never
 loses earlier work.
 
 For scripts, give one tier and any number of ids:
 
 ```bash
-agent-router label --tier standard j_0123456789ab j_123456789abc
+agent-router tier-label --tier standard j_0123456789ab j_123456789abc
 ```
 
-Or pass `id tier` pairs on standard input, one per line, with `agent-router label -`. For example,
-`agent-router label - < labels.txt` reads that file. Blank lines are ignored. The command continues
+Or pass `id tier` pairs on standard input, one per line, with `agent-router tier-label -`. For example,
+`agent-router tier-label - < labels.txt` reads that file. Blank lines are ignored. The command continues
 after malformed lines, unknown tiers, unknown or unfinished jobs, and prints `labelled`,
 `already labelled` and `rejected` counts; it exits `1` if anything was rejected. Repeating the same
 label counts as `already labelled` and adds no row. A different later label replaces the earlier

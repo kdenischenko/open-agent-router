@@ -892,7 +892,7 @@ def test_labels_lists_text_and_forwards_filters(runner: CliRunner, gateway: Fake
     result = runner.invoke(
         cli.app,
         [
-            "labels",
+            "tier-labels",
             "--kind",
             "research",
             "--since",
@@ -926,7 +926,7 @@ def test_labels_lists_text_and_forwards_filters(runner: CliRunner, gateway: Fake
 def test_labels_json_returns_the_same_job_data(runner: CliRunner, gateway: FakeGateway) -> None:
     gateway.label_jobs = [make_label_job("job-1")]
 
-    result = runner.invoke(cli.app, ["labels", "--json"])
+    result = runner.invoke(cli.app, ["tier-labels", "--json"])
 
     assert result.exit_code == 0
     assert json.loads(result.stdout) == {"jobs": gateway.label_jobs}
@@ -936,8 +936,8 @@ def test_labels_json_returns_the_same_job_data(runner: CliRunner, gateway: FakeG
 def test_label_ids_posts_each_and_a_repeat_is_already_labelled(
     runner: CliRunner, gateway: FakeGateway
 ) -> None:
-    first = runner.invoke(cli.app, ["label", "job-1", "job-2", "--tier", "strong"])
-    second = runner.invoke(cli.app, ["label", "job-1", "--tier", "strong"])
+    first = runner.invoke(cli.app, ["tier-label", "job-1", "job-2", "--tier", "strong"])
+    second = runner.invoke(cli.app, ["tier-label", "job-1", "--tier", "strong"])
 
     assert first.exit_code == 0, first.output
     assert first.stdout.count("labelled:") == 2
@@ -955,7 +955,7 @@ def test_label_stdin_continues_and_reports_all_counts(
 
     result = runner.invoke(
         cli.app,
-        ["label", "-"],
+        ["tier-label", "-"],
         input="job-1 cheap\njob-2 huge\nmissing standard\nbadline\njob-1 cheap\n",
     )
 
@@ -970,7 +970,7 @@ def test_label_stdin_continues_and_reports_all_counts(
 def test_label_bad_common_tier_rejects_every_id_without_writes(
     runner: CliRunner, gateway: FakeGateway
 ) -> None:
-    result = runner.invoke(cli.app, ["label", "job-1", "job-2", "--tier", "huge"])
+    result = runner.invoke(cli.app, ["tier-label", "job-1", "job-2", "--tier", "huge"])
 
     assert result.exit_code == 1
     assert "labelled 0, already labelled 0, rejected 2" in result.stdout
@@ -982,7 +982,7 @@ def test_label_interactive_confirm_correct_and_stop(
 ) -> None:
     gateway.label_jobs = [make_label_job(f"job-{n}") for n in (1, 2, 3)]
 
-    result = runner.invoke(cli.app, ["label"], input="\nstrong\nq\n")
+    result = runner.invoke(cli.app, ["tier-label"], input="\nstrong\nq\n")
 
     assert result.exit_code == 0, result.output
     assert gateway.stored_labels == {"job-1": "standard", "job-2": "strong"}
@@ -996,7 +996,7 @@ def test_label_interactive_bad_tier_reprompts_and_skip_stores_nothing(
 ) -> None:
     gateway.label_jobs = [make_label_job("job-1")]
 
-    result = runner.invoke(cli.app, ["label"], input="huge\ns\n")
+    result = runner.invoke(cli.app, ["tier-label"], input="huge\ns\n")
 
     assert result.exit_code == 0, result.output
     assert "unknown tier: huge; choose cheap, standard or strong" in result.stderr
@@ -1006,7 +1006,7 @@ def test_label_interactive_bad_tier_reprompts_and_skip_stores_nothing(
 
 
 def test_label_interactive_empty_list(runner: CliRunner, gateway: FakeGateway) -> None:
-    result = runner.invoke(cli.app, ["label"])
+    result = runner.invoke(cli.app, ["tier-label"])
 
     assert result.exit_code == 0
     assert result.stdout == "no jobs to label\n"
@@ -1015,10 +1015,10 @@ def test_label_interactive_empty_list(runner: CliRunner, gateway: FakeGateway) -
 @pytest.mark.parametrize(
     "arguments",
     [
-        ["label", "--tier", "cheap"],
-        ["label", "job-1"],
-        ["label", "-", "job-1"],
-        ["label", "-", "--tier", "cheap"],
+        ["tier-label", "--tier", "cheap"],
+        ["tier-label", "job-1"],
+        ["tier-label", "-", "job-1"],
+        ["tier-label", "-", "--tier", "cheap"],
     ],
 )
 def test_label_rejects_ambiguous_arguments(

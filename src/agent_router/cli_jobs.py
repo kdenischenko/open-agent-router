@@ -1,4 +1,4 @@
-"""Job commands: run, wait, logs, result, rate, label, list, cancel, revert and approvals."""
+"""Job commands: run, wait, logs, result, rate, tier labels, cancel, revert and approvals."""
 
 from __future__ import annotations
 
@@ -611,7 +611,7 @@ def _interactive_labels(client: GatewayClient, params: dict[str, Any]) -> None:
     _label_summary(counts)
 
 
-def label(
+def tier_label(
     job_ids: list[str] = typer.Argument(
         [], help="Job identifiers, or - for 'id tier' lines on stdin"
     ),
@@ -679,7 +679,7 @@ def jobs(
         typer.echo("\t".join([job["id"], job["status"], *(value or "—" for value in fields)]))
 
 
-def labels(
+def tier_labels(
     kind: str | None = typer.Option(None, "--kind", help="Job kind filter"),
     since: str | None = typer.Option(None, "--since", help="Created at or after this date"),
     until: str | None = typer.Option(None, "--until", help="Created before this date"),
@@ -821,8 +821,8 @@ def register(app: typer.Typer) -> None:
     app.command()(logs)
     app.command()(result)
     app.command()(rate)
-    app.command()(label)
-    app.command()(labels)
+    app.command()(tier_label)
+    app.command()(tier_labels)
     app.command()(cancel)
     app.command()(revert)
     app.command()(jobs)

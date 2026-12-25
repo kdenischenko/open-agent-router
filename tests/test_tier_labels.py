@@ -256,9 +256,9 @@ def test_cli_labels_through_gateway_and_resumes(rig, monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(rig.store, "close", lambda: None)
     runner = CliRunner()
 
-    before = runner.invoke(cli.app, ["labels", "--json"])
-    written = runner.invoke(cli.app, ["label", "-"], input="j_a strong\nj_b standard\n")
-    after = runner.invoke(cli.app, ["labels", "--json"])
+    before = runner.invoke(cli.app, ["tier-labels", "--json"])
+    written = runner.invoke(cli.app, ["tier-label", "-"], input="j_a strong\nj_b standard\n")
+    after = runner.invoke(cli.app, ["tier-labels", "--json"])
     reported = runner.invoke(cli.app, ["classifier", "report", "--json"])
 
     assert before.exit_code == 0, before.output

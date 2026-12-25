@@ -407,8 +407,8 @@ option.
 | `logs JOB_ID` | Print the live output of the running attempt (route, elapsed time, last sign of life, tail of the attempt log); `--follow` keeps printing new lines until the job ends |
 | `result [JOB_ID]` | Print the status and result of a job without waiting. Use `--request-id ID` to look up an existing job by its submit key. `--verbose` includes all shadow profiles |
 | `rate JOB_ID good\|bad\|partial` | Rate a finished job; the last rating wins, a `--note` is stored as hash and length only |
-| `labels` | List finished jobs with classifier votes and no confirmed tier, oldest first; filter with `--kind`, `--since`, `--until` and `--limit`, include labelled jobs with `--all`, or emit data with `--json` |
-| `label [JOB_ID ...]` | Confirm or correct tiers without setting an outcome: bare `label` is interactive, `--tier TIER` labels the given ids, and `label -` reads `id tier` pairs from stdin |
+| `tier-labels` | List finished jobs with classifier votes and no confirmed tier, oldest first; filter with `--kind`, `--since`, `--until` and `--limit`, include labelled jobs with `--all`, or emit data with `--json` |
+| `tier-label [JOB_ID ...]` | Confirm or correct tiers without setting an outcome: bare `tier-label` is interactive, `--tier TIER` labels the given ids, and `tier-label -` reads `id tier` pairs from stdin |
 | `jobs` | List jobs with status, route, tier and creation time, optionally by `--status` and `--tier-source` (`needs_triage` lists the jobs that wait for triage) |
 | `cancel JOB_ID` | Cancel a queued or running job |
 | `revert JOB_ID` | Reverse a completed or partial write job after checking its saved after-state; `--dry-run` only prints intended paths; patches are capped at 20 MiB per attempt and later edits or `HEAD` movement are refused; requires SQLite storage |
