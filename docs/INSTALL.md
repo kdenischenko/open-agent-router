@@ -58,35 +58,63 @@ uv tool install --constraints constraints.txt <source>
 
 Use `.` as `<source>` to install the cloned repository, or `open-agent-router` to install the
 released version from PyPI. The `--editable` option makes `git pull`
-update the installed version immediately. If `agent-router` is not found, run `uv tool update-shell`
+update the installed version immediately; [back up before upgrading](#back-up-before-upgrading)
+first. If `agent-router` is not found, run `uv tool update-shell`
 and open a new terminal. `agent-router <command> --help` describes a command and its options; the
 “Commands” section in [README](../README.md) has examples.
 
-To upgrade or reinstall later, run `uv tool install --force open-agent-router`
-(with the same source you installed from) and restart `agent-router serve`: a running
-gateway keeps the old code until restarted. Harnesses that connect to the MCP server
-over HTTP at `/mcp` pick up the new version with the gateway restart alone; a stdio
-client keeps one `agent-router mcp` process per harness, and each harness must be
-restarted or reconfigured. Both transports are described in [MCP.md](MCP.md).
+### Back up before upgrading
 
-A new version may migrate the database to a newer schema on its first start; the
-migration is one-way. To downgrade, restore a backup taken with the older version
-(`agent-router backup`, see [Backup and restore](#backup-and-restore)). An older
-version refuses a database written by a newer one, before changing anything in it:
-`serve` and the other commands that open the store exit with `database schema is
-version N, this build supports up to M`, and `export` fails with the same message.
+1. Back up the built-in SQLite store:
 
-**Update automatically from PyPI.** With `server.auto_update = true` in `config.toml` (default
-`false`), `serve` asks PyPI for the latest release before it starts. If a newer release exists,
-it runs `uv tool install open-agent-router==<version>` and starts `serve` again with the same
-arguments on the new version. On Windows `agent-router.exe` is locked while it runs, so a
-detached PowerShell waits for the gateway to exit, appends the installation output to
-`serve.log`, and starts the gateway again. The restarted gateway resumes rotation. A failed check
-(no network, `uv` not on PATH, an install that is not a uv tool or a development build) prints
+   ```powershell
+   agent-router backup
+   ```
+
+   The backup contains only the database: job history, ratings, classifier votes, calibrations
+   and the spend ledger. See [Backup and restore](#backup-and-restore) for the destination and
+   backup options.
+
+2. Copy the files that the backup does not contain to a separate location: `config.toml`, any
+   `prices-*.toml` files, `client.token`, `admin.token`, and any `jobs/<job-id>/` directories,
+   isolated job worktrees, `serve.log` or rotated gateway logs that you need. Keep the token
+   copies private.
+
+3. Upgrade or reinstall with the same source you installed from:
+
+   ```powershell
+   uv tool install --force open-agent-router
+   ```
+
+   Restart `agent-router serve`: a running gateway keeps the old code until restarted. Harnesses
+   that connect to the MCP server over HTTP at `/mcp` pick up the new version with the gateway
+   restart alone; a stdio client keeps one `agent-router mcp` process per harness, and each
+   harness must be restarted or reconfigured. Both transports are described in [MCP.md](MCP.md).
+
+To use `agent-router self-update` instead, complete steps 1 and 2, then run:
+
+```powershell
+agent-router self-update
+```
+
+On Windows stop the gateway first, or the running process keeps the file locked. The command
+installs the latest PyPI release without starting the gateway.
+
+**Update automatically from PyPI.** Complete steps 1 and 2 before enabling automatic updates,
+and use [scheduled backups](#backup-and-restore) for later upgrades. With
+`server.auto_update = true` in `config.toml` (default `false`), `serve` asks PyPI for the latest
+release before it starts. If a newer release exists, it runs
+`uv tool install open-agent-router==<version>` and starts `serve` again with the same arguments
+on the new version. On Windows `agent-router.exe` is locked while it runs, so a detached
+PowerShell waits for the gateway to exit, appends the installation output to `serve.log`, and
+starts the gateway again. The restarted gateway resumes rotation. A failed check (no network,
+`uv` not on PATH, an install that is not a uv tool or a development build) prints
 `auto-update skipped: <reason>` and the gateway starts on the installed version; a failed install
 starts it on the installed version too. The update replaces an install from a local directory
-with the PyPI release. `agent-router self-update` does the same once without starting the
-gateway; on Windows stop the gateway first, or the running process keeps the file locked.
+with the PyPI release.
+
+A new version may migrate the database to a newer schema on its first start. See
+[Downgrade](#downgrade) before replacing the older version.
 
 ## 3. Create the config and tokens
 
@@ -1259,7 +1287,10 @@ What the backup does not cover:
   database; copy them yourself if you need them.
 - The two token files are secrets and are never part of the backup; if you lose
   them, `agent-router init` creates them again.
-- Job directories `jobs/<job-id>/` with attempt logs are not included.
+- Job directories `jobs/<job-id>/` with attempt logs and isolated job worktrees
+  (`worktrees/` by default) are not included.
+- The gateway logs `serve.log` and `serve.log.1`, `serve.log.2`, `serve.log.3` are
+  not included.
 
 To restore from a backup:
 
@@ -1286,6 +1317,160 @@ The same on Linux and macOS with cron (adjust the path to your install):
 Because the backup is consistent while the gateway writes, neither schedule needs
 to stop `agent-router serve`. If you set `AGENT_ROUTER_HOME`, set it in the
 scheduled task or crontab environment too.
+
+## Downgrade
+
+SQLite schema migrations are one-way. When an older build opens a database with schema version N
+and supports only versions up to M, where N is greater than M, it reads the schema version and
+refuses the database before changing anything in it. `serve` and other commands that open the
+store exit with code 1; `export` also fails with code 1. The error contains:
+
+```text
+database schema is version N, this build supports up to M: upgrade agent-router or restore a backup taken with this version
+```
+
+To return to an older release, use the backup taken before the upgrade:
+
+1. Stop the gateway.
+2. Reinstall the older release over the uv tool installation, replacing `<version>` with the
+   release number:
+
+   ```powershell
+   uv tool install --force open-agent-router==<version>
+   ```
+
+3. Follow [Backup and restore](#backup-and-restore) to replace `agent-router.sqlite` with the
+   backup taken before the upgrade and remove its `-wal` and `-shm` sidecars. If you changed
+   `config.toml` or price files for the newer release, restore the copies made before upgrading
+   as well.
+4. Start the older build:
+
+   ```powershell
+   agent-router serve
+   ```
+
+## Uninstall
+
+Follow these steps in order. The last step is an explicit choice to keep or delete the gateway
+home and its data.
+
+1. **Stop the gateway.** If `agent-router serve` runs in a terminal, press Ctrl+C there. If
+   the built-in Windows autostart runs it, end the `agent-router.exe` process. For the Linux
+   `systemd --user` unit from section 5, run:
+
+   ```bash
+   systemctl --user stop agent-router.service
+   ```
+
+   Check that the gateway has stopped:
+
+   ```powershell
+   agent-router status
+   ```
+
+   The command must print `gateway unavailable: check that agent-router serve is running` and
+   exit with code 5.
+
+2. **Remove autostart.** On Windows, remove the scheduled task and hidden launcher belonging to
+   this installation:
+
+   ```powershell
+   agent-router autostart remove
+   ```
+
+   The `agent-router autostart` command is available only on Windows. For the Linux `systemd
+   --user` unit from section 5, disable it and remove its unit file:
+
+   ```bash
+   systemctl --user disable agent-router.service
+   ```
+
+   ```bash
+   rm ~/.config/systemd/user/agent-router.service
+   ```
+
+   ```bash
+   systemctl --user daemon-reload
+   ```
+
+3. **Remove the MCP registration** from each harness where you added it, for either stdio or
+   HTTP. The registration settings are in [MCP.md](MCP.md#connecting-a-harness).
+
+   - Claude Code (repeat in each project or scope where it was registered):
+
+     ```bash
+     claude mcp remove agent-router
+     ```
+
+   - Codex:
+
+     ```bash
+     codex mcp remove agent-router
+     ```
+
+   - OpenCode: delete the `agent-router` entry under `mcp` or `mcp.servers` in the
+     `opencode.json` where you added it.
+   - Cline: delete `agent-router` under `mcpServers` in its MCP settings.
+   - Kimi Code: delete `agent-router` under `mcpServers` in `~/.kimi-code/mcp.json`.
+   - ZCode: delete `agent-router` under `mcpServers` in `~/.agents/mcp.json` or the project's
+     `.agents/mcp.json`.
+
+   Close or restart each harness so that any stdio `agent-router mcp` process from the old
+   installation exits.
+
+4. **Remove the delegation skill.** Delete the `agent-router-delegate` directory from each
+   skills directory where you copied it in section 9:
+
+   - `$HOME/.claude/skills/agent-router-delegate`
+   - `$HOME/.kimi-code/skills/agent-router-delegate`
+   - `$HOME/.config/opencode/skills/agent-router-delegate`
+   - `$HOME/.cline/skills/agent-router-delegate`
+   - `$HOME/.agents/skills/agent-router-delegate` (or `$HOME/.codex/skills/agent-router-delegate`
+     with older Codex versions)
+   - `$HOME/.zcode/skills/agent-router-delegate`
+
+5. **Uninstall the tool** installed with `uv tool install`:
+
+   ```powershell
+   uv tool uninstall open-agent-router
+   ```
+
+6. **Choose whether to keep or delete the gateway home.** Keep it if you may reinstall or
+   downgrade: this preserves `config.toml`, price files, `client.token`, `admin.token`, the
+   database with job history and ratings, and all other local state. No further command is
+   needed.
+
+   To delete all local gateway data instead, first copy anything you need. The default directory
+   is:
+
+   - Windows: `%LOCALAPPDATA%\agent-router\agent-router`
+   - Linux: `~/.config/agent-router`
+   - macOS: `~/Library/Application Support/agent-router`
+
+   If `AGENT_ROUTER_HOME` is set, its directory is the gateway home instead; the path printed by
+   `init` is authoritative. The directory contains the configuration and tokens, `agent-router.sqlite`, database backups in `backups/`,
+   job prompts, results, attempt logs and revert patches in `jobs/`, `serve.log` and its rotated
+   logs, and the `zcode-home/` profile when ZCode is used. Isolated job worktrees are in
+   `worktrees/` by default; deleting them discards their uncommitted output but keeps their
+   branches. A custom `tasks.worktree_dir` outside the gateway home is separate.
+
+   Delete the default directory with the command for your OS. PowerShell on Windows:
+
+   ```powershell
+   Remove-Item -Recurse -Force "$env:LOCALAPPDATA\agent-router\agent-router"
+   ```
+
+   Linux:
+
+   ```bash
+   rm -rf ~/.config/agent-router
+   ```
+
+   macOS:
+
+   ```bash
+   rm -rf "$HOME/Library/Application Support/agent-router"
+   ```
 
 ## Not available yet
 
