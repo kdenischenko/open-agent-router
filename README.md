@@ -416,7 +416,7 @@ option.
 | `export --since DATE` | Export jobs, attempts, ratings, classifier votes and usage as JSON Lines or CSV; texts are replaced by hash and length, CSV cells that a spreadsheet would read as a formula get a leading `'` |
 | `purge` | Delete terminal jobs and old usage history under `storage.retention_days`, with job prompts, results, attempt logs, revert patches and isolated worktrees (including uncommitted output); isolated job branches and spend records are kept; `--dry-run` only reports the counts |
 | `backup [PATH]` | Copy the gateway database consistently while it is being written; without a path writes `<home>/backups/agent-router-<UTC timestamp>.sqlite`, `--keep N` keeps the newest N timestamp-named backups in the target directory |
-| `classifier report` | Show classifier votes, errors and accuracy against ratings; `--json` adds the tier matrix and latency |
+| `classifier report` | Show classifier votes, errors by cause and accuracy against ratings, also per true tier, job kind, prompt length and profile `work` and `scope`; `--compare-at TIME` puts two periods side by side; `--json` adds the tier matrix and latency |
 | `classifier eval --models ID,...` | Replay past prompts through offline classifier models |
 | `profile report` | Compare extractor agreement, errors and latency; show shadow work/skill/source distributions and model-family × work outcomes; good ratings exclude technical failures, cells with fewer than 5 jobs are marked; `--json` prints all aggregates |
 | `report optimizer` | Compare recorded shadow cost choices, quota shares, substitutions and observed outcomes; `--json` prints aggregates |

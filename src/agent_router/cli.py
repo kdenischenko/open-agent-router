@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from importlib import metadata
 from pathlib import Path
@@ -500,10 +501,104 @@ classifier_app = typer.Typer(help="Inspect the job tier classifier")
 app.add_typer(classifier_app, name="classifier")
 
 
+def _labelled_text(block: dict[str, Any]) -> str:
+    """`matched/labeled (accuracy) under U over O`; `no data` when nothing is labelled."""
+    if not block["labeled"]:
+        return "no data"
+    return (
+        f"{block['matched']}/{block['labeled']} ({block['accuracy']:.1%}) "
+        f"under {block['under']} over {block['over']}"
+    )
+
+
+def _accuracy_text(accuracy: float | None) -> str:
+    return "no data" if accuracy is None else f"{accuracy:.1%}"
+
+
+def _causes_text(group: dict[str, Any]) -> str:
+    causes = ", ".join(f"{cause} {count}" for cause, count in group["errors_by_cause"].items())
+    return causes or "-"
+
+
+def _votes_text(count: int) -> str:
+    return f"{count} vote" if count == 1 else f"{count} votes"
+
+
+def _bucket_label(name: str, bucket: str) -> str:
+    return f"{name.replace('_', ' ')} {bucket}"
+
+
+def _voted_buckets(group: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
+    """Bucket label to its counts, for the buckets with a vote, in the order of the report."""
+    if group is None:
+        return {}
+    return {
+        _bucket_label(name, bucket): counts
+        for name, buckets in group["groups"].items()
+        for bucket, counts in buckets.items()
+        if counts["votes"]
+    }
+
+
+def _bucket_order(group: dict[str, Any]) -> list[str]:
+    """Every bucket of a classifier, the empty ones too, in the order of the report."""
+    return [
+        _bucket_label(name, bucket)
+        for name, buckets in group["groups"].items()
+        for bucket in buckets
+    ]
+
+
+def _by_classifier(groups: list[dict[str, Any]]) -> dict[tuple[str, bool], dict[str, Any]]:
+    return {(group["classifier_id"], group["offline"]): group for group in groups}
+
+
+def _echo_rows(rows: list[tuple[str, str, str]]) -> None:
+    """`label  before  after` with aligned columns."""
+    label_width = max(len(label) for label, _, _ in rows)
+    cell_width = max(len(left) for _, left, _ in rows)
+    typer.echo(f"  {'':<{label_width}}  {'before':<{cell_width}}  after")
+    for label, left, right in rows:
+        typer.echo(f"  {label:<{label_width}}  {left:<{cell_width}}  {right}")
+
+
+def _echo_comparison(before: dict[str, Any] | None, after: dict[str, Any] | None) -> None:
+    """Two periods of one classifier side by side; `-` where a period has no such vote."""
+    left = _voted_buckets(before)
+    right = _voted_buckets(after)
+    # both periods list their buckets in the same order, so one of them orders those of both
+    labels = [label for label in _bucket_order(after or before) if label in left or label in right]
+
+    def both(render: Callable[[dict[str, Any]], str]) -> tuple[str, str]:
+        return (
+            "-" if before is None else render(before),
+            "-" if after is None else render(after),
+        )
+
+    rows = [
+        ("votes", *both(lambda group: str(group["votes"]))),
+        ("errors", *both(lambda group: str(group["errors"]))),
+        ("errors by cause", *both(_causes_text)),
+        ("accuracy, confirmed", *both(lambda group: _accuracy_text(group["truth"]["accuracy"]))),
+        ("accuracy, weak", *both(lambda group: _accuracy_text(group["weak"]["accuracy"]))),
+    ]
+    for label in labels:
+        for kind, name in (("truth", "confirmed"), ("weak", "weak")):
+            left_text = _labelled_text(left[label][kind]) if label in left else "-"
+            right_text = _labelled_text(right[label][kind]) if label in right else "-"
+            rows.append((f"{label}, {name}", left_text, right_text))
+    _echo_rows(rows)
+
+
 @classifier_app.command("report")
 def classifier_report(
     since: str | None = typer.Option(None, "--since", help="Start time in ISO 8601 format"),
     as_json: bool = typer.Option(False, "--json", help="Print JSON instead of text"),
+    compare_at: str | None = typer.Option(
+        None,
+        "--compare-at",
+        help="Compare two periods: the votes before and from this time (ISO 8601)",
+    ),
 ) -> None:
     """Show classifier accuracy and vote counts."""
     from agent_router import classifier
@@ -518,7 +613,10 @@ def classifier_report(
         jobs = open_jobstore(config.storage, home, store)
         settings = SqliteSettings(store)
         moment = _export_moment(since) if since else _EPOCH
-        result = classifier.report(jobs.votes_since(moment), settings.get("classifier_mode_since"))
+        boundary = _export_moment(compare_at) if compare_at else None
+        result = classifier.report(
+            jobs.votes_since(moment), settings.get("classifier_mode_since"), compare_at=boundary
+        )
     finally:
         store.close()
     if as_json:
@@ -532,9 +630,16 @@ def classifier_report(
             f"mode {split['mode']} since {split['since']}: "
             f"{before} votes before, {after} votes after"
         )
+    comparison = result.get("comparison")
+    if comparison is not None:
+        before = sum(group["votes"] for group in comparison["before"])
+        after = sum(group["votes"] for group in comparison["after"])
+        typer.echo(f"comparison at {comparison['at']}: {before} votes before, {after} votes after")
     if not result["classifiers"]:
         typer.echo("no votes yet")
         return
+    earlier = _by_classifier(comparison["before"]) if comparison is not None else {}
+    later = _by_classifier(comparison["after"]) if comparison is not None else {}
     for group in result["classifiers"]:
         kind = "offline" if group["offline"] else "live"
         accuracy = group["truth"]["accuracy"]
@@ -543,6 +648,18 @@ def classifier_report(
             f"{group['votes']} votes, {group['errors']} errors, "
             f"accuracy {'no data' if accuracy is None else f'{accuracy:.1%}'}"
         )
+        if group["errors_by_cause"]:
+            typer.echo(f"  errors by cause: {_causes_text(group)}")
+        if comparison is None:
+            for label, counts in _voted_buckets(group).items():
+                typer.echo(
+                    f"  {label}: {_votes_text(counts['votes'])}, "
+                    f"confirmed {_labelled_text(counts['truth'])}; "
+                    f"weak {_labelled_text(counts['weak'])}"
+                )
+        else:
+            key = (group["classifier_id"], group["offline"])
+            _echo_comparison(earlier.get(key), later.get(key))
 
 
 @classifier_app.command("eval")

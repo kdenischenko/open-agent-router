@@ -658,7 +658,11 @@ offline: it unloads live local Ollama models from VRAM and marks the votes `offl
 voting resumes afterwards. `classifier report` computes, per classifier and split by
 live/offline: accuracy against ground truth (manual `should_tier` ratings, then caller tiers of
 jobs rated `good`), the tier confusion matrix, the underestimation rate, latency p50/p95, error
-rate, and a before/after split around the last `mode` change.
+rate, and a before/after split around the last `mode` change. It also counts the failed votes by
+their stored error and the labelled votes per true tier, job kind, prompt length and the `work`
+and `scope` of the profile the job shows, each with an explicit bucket for a missing value;
+`--compare-at` adds the same figures for two periods cut by the time of the vote
+([Measuring](CLASSIFIER.md#measuring)).
 
 Rules profile every job at submission. Each cloud extractor gets its own bounded queue.
 The job detail selects a single profile from the persisted rows by caller declaration,

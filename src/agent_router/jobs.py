@@ -180,6 +180,12 @@ class VoteRow:
     created_at: datetime
     rating_value: str | None
     rating_should_tier: Tier | None
+    # what classifier report groups a vote by: the kind and prompt length of the job, and work and
+    # scope of the profile the job shows first; None when the job does not store it
+    job_kind: str | None = None
+    prompt_chars: int | None = None
+    profile_work: str | None = None  # None: the job has no profile
+    profile_scope: str | None = None  # None: no profile, or a profile that names no scope
 
 
 @dataclass
