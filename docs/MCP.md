@@ -39,9 +39,9 @@ they can finish while the general pool is busy.
 On both transports, `tools/list` includes an `outputSchema` and annotations for every tool.
 Successful calls put the same JSON object in `structuredContent` and in the existing JSON text
 block in `content`. The text is unchanged for hosts that do not read structured content.
-The repository's MCP SDK client tests verify both forms over stdio and Streamable HTTP. It does
-not track which harness versions consume `structuredContent`; a host that ignores it can keep
-reading the text block.
+The repository's MCP SDK client tests verify schemas, annotations and both result forms over a
+real stdio subprocess and Streamable HTTP. It does not track which harness versions consume
+`structuredContent`; a host that ignores it can keep reading the text block.
 
 `status`, `advice`, `list_jobs`, `job_result`, `job_progress`, `wait_job` and `wait_many` are
 annotated as read-only and non-destructive. The two wait tools also carry the idempotent hint.
@@ -55,9 +55,9 @@ A failed call returns `isError: true`, the existing text in `content`, and this 
 {"code": "not_found", "message": "job not found: j_missing", "retryable": false}
 ```
 
-The text retains its existing form, ending in `<code>: <message>` for a coded error and in the
-plain message otherwise. Gateway error codes keep their names. `outputSchema` describes a
-successful result; the error object has exactly `code`, `message` and `retryable`.
+The text is `<code>: <message>` for a coded error and the plain message otherwise. Gateway error
+codes keep their names. `outputSchema` describes a successful result; the error object has exactly
+`code`, `message` and `retryable`.
 
 The retry hint has this mapping:
 

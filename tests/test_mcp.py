@@ -6,6 +6,7 @@ import inspect
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import time
@@ -16,6 +17,7 @@ from typing import Any
 import anyio
 import pytest
 from mcp import Client
+from mcp.client.stdio import StdioServerParameters, stdio_client
 from mcp.server.mcpserver import MCPServer
 from mcp.types import Implementation
 from typer.testing import CliRunner
@@ -161,9 +163,8 @@ def test_tool_list_is_fixed() -> None:
     assert not names & {"approve_job", "deny_job", "approve", "deny", "calibrate", "unblock"}
 
 
-def test_tool_list_declares_output_schemas_and_annotations() -> None:
-    tools = {tool.name: tool for tool in _tools(FakeGateway())}
-
+def assert_tool_declarations(tools) -> None:
+    tools = {tool.name: tool for tool in tools}
     assert set(tools) == EXPECTED_TOOLS
     for name, tool in tools.items():
         assert tool.output_schema is not None
@@ -176,6 +177,10 @@ def test_tool_list_declares_output_schemas_and_annotations() -> None:
             assert tool.annotations.destructive_hint is False
     for name in ("wait_job", "wait_many"):
         assert tools[name].annotations.idempotent_hint is True
+
+
+def test_tool_list_declares_output_schemas_and_annotations() -> None:
+    assert_tool_declarations(_tools(FakeGateway()))
 
 
 def test_descriptions_keep_human_decisions_with_the_human() -> None:
@@ -1366,6 +1371,40 @@ def test_mcp_command_answers_initialize_on_stdout(home: Path, config) -> None:
     answer = json.loads(lines[0])
     assert answer["id"] == 1
     assert answer["result"]["serverInfo"]["name"] == "agent-router"
+
+
+def test_stdio_subprocess_returns_schemas_annotations_and_structured_errors(
+    home: Path, config
+) -> None:
+    ensure_tokens(home)
+    parameters = StdioServerParameters(
+        command=sys.executable,
+        args=["-c", "from agent_router.cli import main; main()", "mcp"],
+        env={"AGENT_ROUTER_HOME": str(home)},
+    )
+
+    async def main(port: int):
+        parameters.env["AGENT_ROUTER_URL"] = f"http://127.0.0.1:{port}"
+        with anyio.fail_after(60):
+            async with Client(stdio_client(parameters)) as client:
+                tools = (await client.list_tools()).tools
+                result = await client.call_tool("status", {})
+        return tools, result
+
+    with socket.socket() as unused:
+        unused.bind(("127.0.0.1", 0))
+        tools, result = anyio.run(main, unused.getsockname()[1])
+
+    assert_tool_declarations(tools)
+    assert result.is_error is True
+    assert result.structured_content == {
+        "code": "gateway_unavailable",
+        "message": "gateway unavailable: check that agent-router serve is running",
+        "retryable": True,
+    }
+    assert result.content[0].text == (
+        "Error executing tool status: gateway unavailable: check that agent-router serve is running"
+    )
 
 
 def test_docs_name_the_server_before_variadic_env() -> None:
