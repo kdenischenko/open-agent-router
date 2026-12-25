@@ -1526,9 +1526,9 @@ class SqliteJobStore:
                 job_id=job_id,
                 value=None if previous is None else previous.value,
                 should_tier=should_tier,
-                by=None,
-                note_sha256=None,
-                note_chars=None,
+                by=None if previous is None else previous.by,
+                note_sha256=None if previous is None else previous.note_sha256,
+                note_chars=None if previous is None else previous.note_chars,
                 at=at,
             )
             conn.execute(

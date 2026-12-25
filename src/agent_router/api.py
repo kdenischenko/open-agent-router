@@ -70,7 +70,7 @@ from agent_router.jobs import (
     validate_request_directory,
 )
 from agent_router.ledger import window_state
-from agent_router.periods import parse_span
+from agent_router.periods import parse_moment, parse_span
 from agent_router.registry import Counter, load_counter
 from agent_router.renewal import publish_renewal_warnings
 from agent_router.review_findings import review_finding_counts, review_findings_to_data
@@ -720,8 +720,8 @@ def tier_labels(
     gateway: Gateway,
     *,
     kind: str | None,
-    since: datetime | None,
-    until: datetime | None,
+    since: str | None,
+    until: str | None,
     unlabelled: bool,
     limit: int,
 ) -> dict[str, Any]:
@@ -731,10 +731,19 @@ def tier_labels(
         raise ApiError(422, "bad_request", f"unknown job kind: {kind}")
     if not 1 <= limit <= JOBS_LIST_MAX:
         raise ApiError(422, "bad_request", f"limit must be between 1 and {JOBS_LIST_MAX}")
-    if since is not None and until is not None and since >= until:
+    try:
+        since_moment = parse_moment(since) if since is not None else None
+        until_moment = parse_moment(until) if until is not None else None
+    except ValueError as exc:
+        raise ApiError(422, "bad_request", str(exc)) from exc
+    if since_moment is not None and until_moment is not None and since_moment >= until_moment:
         raise ApiError(422, "bad_request", "since must be before until")
     found = dispatcher.jobs.tier_label_jobs(
-        kind=kind, since=since, until=until, unlabelled=unlabelled, limit=limit
+        kind=kind,
+        since=since_moment,
+        until=until_moment,
+        unlabelled=unlabelled,
+        limit=limit,
     )
     return {"jobs": [tier_label_job_json(job) for job in found]}
 
@@ -1075,8 +1084,8 @@ def api_router(
     @router.get("/tier-labels")
     def list_tier_labels(
         kind: str | None = None,
-        since: AwareDatetime | None = None,
-        until: AwareDatetime | None = None,
+        since: str | None = None,
+        until: str | None = None,
         unlabelled: bool = True,
         limit: int = 50,
         role: Identity = client,

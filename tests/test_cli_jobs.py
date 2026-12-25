@@ -47,6 +47,21 @@ def make_job(status: str = "completed", **changes) -> dict:
     return job
 
 
+def make_label_job(job_id: str, **changes) -> dict:
+    job = {
+        "id": job_id,
+        "created_at": "2026-11-13T09:00:00+00:00",
+        "kind": "code",
+        "tier": "standard",
+        "tier_source": "caller",
+        "votes": [{"classifier_id": "systemone", "tier": "cheap", "error": None}],
+        "prompt": "fix the parser",
+        "should_tier": None,
+    }
+    job.update(changes)
+    return job
+
+
 class FakeGateway:
     def __init__(self, client_token: str, admin_token: str) -> None:
         self.client_token = client_token
@@ -56,6 +71,9 @@ class FakeGateway:
         self.error: Exception | None = None
         self.calls: list[tuple[str, str, object]] = []
         self.unblocked: dict = {"blocked": False, "blocked_by": None, "blocked_until": None}
+        self.label_jobs: list[dict] = []
+        self.stored_labels: dict[str, str] = {}
+        self.label_errors: dict[str, GatewayError] = {}
 
     def get(self, path: str, **params) -> dict:
         self.calls.append(("GET", path, params))
@@ -63,6 +81,8 @@ class FakeGateway:
             raise self.error
         if path == "/api/v1/jobs":
             return {"jobs": [self.job]}
+        if path == "/api/v1/tier-labels":
+            return {"jobs": self.label_jobs}
         return self.job
 
     def post(self, path: str, body: dict | None = None) -> dict:
@@ -73,6 +93,19 @@ class FakeGateway:
             return {"job_id": self.job["id"], "status": "queued"}
         if path.endswith("/unblock"):
             return {"pool": path.rsplit("/", 2)[-2], **self.unblocked}
+        if path.endswith("/tier-label"):
+            job_id = path.rsplit("/", 2)[-2]
+            if job_id in self.label_errors:
+                raise self.label_errors[job_id]
+            tier = body["should_tier"]
+            already = self.stored_labels.get(job_id) == tier
+            self.stored_labels[job_id] = tier
+            return {
+                "job_id": job_id,
+                "should_tier": tier,
+                "already_labelled": already,
+                "rating": {"value": None, "should_tier": tier},
+            }
         return self.job
 
 
@@ -847,7 +880,166 @@ def test_rate_conflict_returns_six(runner: CliRunner, gateway: FakeGateway) -> N
     assert "job not finished yet: running" in result.stderr
 
 
+def test_labels_lists_text_and_forwards_filters(runner: CliRunner, gateway: FakeGateway) -> None:
+    gateway.label_jobs = [
+        make_label_job(
+            "job-1",
+            kind="research",
+            votes=[{"classifier_id": "gemma", "tier": None, "error": "timeout"}],
+        )
+    ]
+
+    result = runner.invoke(
+        cli.app,
+        [
+            "labels",
+            "--kind",
+            "research",
+            "--since",
+            "2026-11-01",
+            "--until",
+            "2026-12-01",
+            "--limit",
+            "10",
+            "--all",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert gateway.calls == [
+        (
+            "GET",
+            "/api/v1/tier-labels",
+            {
+                "kind": "research",
+                "since": "2026-11-01",
+                "until": "2026-12-01",
+                "limit": 10,
+                "unlabelled": "false",
+            },
+        )
+    ]
+    assert "job-1\t" in result.stdout
+    assert "research\tstandard (caller)\tgemma: failed (timeout)\tfix the parser" in result.stdout
+
+
+def test_labels_json_returns_the_same_job_data(runner: CliRunner, gateway: FakeGateway) -> None:
+    gateway.label_jobs = [make_label_job("job-1")]
+
+    result = runner.invoke(cli.app, ["labels", "--json"])
+
+    assert result.exit_code == 0
+    assert json.loads(result.stdout) == {"jobs": gateway.label_jobs}
+    assert gateway.calls[0][2]["unlabelled"] is None
+
+
+def test_label_ids_posts_each_and_a_repeat_is_already_labelled(
+    runner: CliRunner, gateway: FakeGateway
+) -> None:
+    first = runner.invoke(cli.app, ["label", "job-1", "job-2", "--tier", "strong"])
+    second = runner.invoke(cli.app, ["label", "job-1", "--tier", "strong"])
+
+    assert first.exit_code == 0, first.output
+    assert first.stdout.count("labelled:") == 2
+    assert "labelled 2, already labelled 0, rejected 0" in first.stdout
+    assert second.exit_code == 0
+    assert "already labelled: job-1 — strong" in second.stdout
+    assert "labelled 0, already labelled 1, rejected 0" in second.stdout
+    assert gateway.stored_labels == {"job-1": "strong", "job-2": "strong"}
+
+
+def test_label_stdin_continues_and_reports_all_counts(
+    runner: CliRunner, gateway: FakeGateway
+) -> None:
+    gateway.label_errors["missing"] = GatewayError(404, "job_not_found", "job not found: missing")
+
+    result = runner.invoke(
+        cli.app,
+        ["label", "-"],
+        input="job-1 cheap\njob-2 huge\nmissing standard\nbadline\njob-1 cheap\n",
+    )
+
+    assert result.exit_code == 1
+    assert "labelled 1, already labelled 1, rejected 3" in result.stdout
+    assert "rejected job-2: unknown tier: huge" in result.stderr
+    assert "rejected missing: job not found: missing" in result.stderr
+    assert "rejected stdin line 4: expected 'job-id tier'" in result.stderr
+    assert gateway.stored_labels == {"job-1": "cheap"}
+
+
+def test_label_bad_common_tier_rejects_every_id_without_writes(
+    runner: CliRunner, gateway: FakeGateway
+) -> None:
+    result = runner.invoke(cli.app, ["label", "job-1", "job-2", "--tier", "huge"])
+
+    assert result.exit_code == 1
+    assert "labelled 0, already labelled 0, rejected 2" in result.stdout
+    assert gateway.calls == []
+
+
+def test_label_interactive_confirm_correct_and_stop(
+    runner: CliRunner, gateway: FakeGateway
+) -> None:
+    gateway.label_jobs = [make_label_job(f"job-{n}") for n in (1, 2, 3)]
+
+    result = runner.invoke(cli.app, ["label"], input="\nstrong\nq\n")
+
+    assert result.exit_code == 0, result.output
+    assert gateway.stored_labels == {"job-1": "standard", "job-2": "strong"}
+    assert "labelled 2, already labelled 0, rejected 0" in result.stdout
+    assert "job-3" in result.stdout
+    assert result.stdout.count("enter confirms") == 3
+
+
+def test_label_interactive_bad_tier_reprompts_and_skip_stores_nothing(
+    runner: CliRunner, gateway: FakeGateway
+) -> None:
+    gateway.label_jobs = [make_label_job("job-1")]
+
+    result = runner.invoke(cli.app, ["label"], input="huge\ns\n")
+
+    assert result.exit_code == 0, result.output
+    assert "unknown tier: huge; choose cheap, standard or strong" in result.stderr
+    assert "skipped: job-1" in result.stdout
+    assert "labelled 0, already labelled 0, rejected 0" in result.stdout
+    assert gateway.stored_labels == {}
+
+
+def test_label_interactive_empty_list(runner: CliRunner, gateway: FakeGateway) -> None:
+    result = runner.invoke(cli.app, ["label"])
+
+    assert result.exit_code == 0
+    assert result.stdout == "no jobs to label\n"
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["label", "--tier", "cheap"],
+        ["label", "job-1"],
+        ["label", "-", "job-1"],
+        ["label", "-", "--tier", "cheap"],
+    ],
+)
+def test_label_rejects_ambiguous_arguments(
+    runner: CliRunner, gateway: FakeGateway, arguments: list[str]
+) -> None:
+    result = runner.invoke(cli.app, arguments)
+
+    assert result.exit_code == 1
+    assert gateway.calls == []
+
+
 def test_result_hints_rate_for_unrated_job(runner: CliRunner, gateway: FakeGateway) -> None:
+    result = runner.invoke(cli.app, ["result", "job-1"])
+
+    assert result.exit_code == 0
+    assert "rate: agent-router rate job-1 good|bad|partial" in result.stderr
+
+
+def test_result_hints_rate_for_tier_only_label(runner: CliRunner, gateway: FakeGateway) -> None:
+    gateway.job = make_job(rating={"value": None, "should_tier": "standard"})
+
     result = runner.invoke(cli.app, ["result", "job-1"])
 
     assert result.exit_code == 0

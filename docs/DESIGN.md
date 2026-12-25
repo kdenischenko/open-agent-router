@@ -876,7 +876,8 @@ One SQLite database (`agent-router.sqlite` in the gateway home; WAL, schema vers
 and `prompt_chars` let exports omit the text), `attempts` (one row per attempt with result, git
 snapshots, log tail, spend source, decision snapshot, observed model, model evidence,
 `patch_unavailable` and harness `session_id`), `pool_blocks`, `model_unavailable_marks` (route,
-exact model and expiry), `spend`, `ratings` (nullable outcome value for tier-only labels; note kept as hash + length only), `classifier_votes`,
+exact model and expiry), `spend`, `ratings` (nullable outcome value for tier-only labels; note kept
+as hash + length only), `classifier_votes`,
 `task_profiles` (shadow work, skills, scope, source, taxonomy and extractor versions, brief
 status/hash, extractor error and latency), and `settings` (atomic flags, panel epoch, export
 salt). Schema version 13 added `task_profiles` and `optimizer_decisions`; version 14 adds
@@ -950,9 +951,9 @@ routes; only `127.0.0.1`/`localhost` Host headers are accepted):
   `GET /jobs/{id}/wait` and `POST /jobs/wait` (long-polls, capped; the latter waits for any of
   up to 50 jobs and accepts known states for delta responses), `GET /jobs/{id}/progress` (live
   attempt state), `POST /jobs/{id}/cancel`, `POST /jobs/{id}/rating`, `GET /tier-labels`
-  (finished jobs with votes, oldest first; `kind`, aware-ISO `since`/`until`, `unlabelled` and
-  `limit`), `POST /jobs/{id}/tier-label` (stores `should_tier` while preserving the latest outcome;
-  repeats return `already_labelled`).
+  (finished jobs with votes, oldest first; `kind`, local-date or ISO `since`/`until`, `unlabelled`
+  and `limit`), `POST /jobs/{id}/tier-label` (stores `should_tier` while preserving the latest
+  outcome, author and note metadata; repeats return `already_labelled`).
 - Admin: `POST /observations` (calibration), `POST /jobs/{id}/approve`, `POST /jobs/{id}/deny`,
   `POST /pools/{id}/unblock`, `POST /restart` (drain and process handoff).
 - `GET /healthz` is unauthenticated. Its `status` says that the process answers (`ok`, or
