@@ -10,6 +10,7 @@ import pytest
 from typer.testing import CliRunner
 
 from agent_router import cli
+from agent_router.jobs import Rating
 from agent_router.jobstore import SqliteJobStore
 from agent_router.store import SqliteStore
 from agent_router.task_profile import TaskProfile, TaskProfileRecord
@@ -38,6 +39,7 @@ def seed(
     status: str = "completed",
     error_code: str | None = None,
     rating: str | None = "good",
+    tier_label: str | None = None,
     attempt_outcome: str = "ok",
 ) -> None:
     store = SqliteStore(home / "agent-router.sqlite")
@@ -58,6 +60,8 @@ def seed(
             jobs.add_attempt(make_attempt(job_id, 1, route=route, outcome=attempt_outcome))
         if rating is not None:
             rate(jobs, job_id, rating)
+        if tier_label is not None:
+            jobs.add_rating(Rating(job_id, None, tier_label, None, None, None, T0))  # type: ignore[arg-type]
     finally:
         store.close()
 
@@ -102,6 +106,19 @@ def test_profile_report_separates_quality_and_technical_failures(profile_home: P
     assert research["rated_n"] == 0
     assert research["good_share"] is None
     assert research["low_sample"] is True
+
+
+def test_profile_report_does_not_count_tier_only_label_as_outcome(profile_home: Path) -> None:
+    seed(profile_home, "j_label", rating=None, tier_label="strong")
+
+    result = CliRunner().invoke(cli.app, ["profile", "report", "--json"])
+
+    assert result.exit_code == 0, result.output
+    [row] = json.loads(result.output)["outcomes"]
+    assert row["n"] == 1
+    assert row["rated_n"] == 0
+    assert row["good_ratings"] == 0
+    assert row["good_share"] is None
 
 
 @pytest.mark.parametrize("error_code", ["no_route", "resume_unavailable"])

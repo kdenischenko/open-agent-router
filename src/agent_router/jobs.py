@@ -134,10 +134,10 @@ class Job:
 
 @dataclass(frozen=True)
 class Rating:
-    """Job quality rating; the note text is not stored, only its hash and length."""
+    """Job outcome and optional tier label; only the note's hash and length are stored."""
 
     job_id: str
-    value: Literal["good", "bad", "partial"]
+    value: Literal["good", "bad", "partial"] | None
     should_tier: Tier | None
     by: str | None
     note_sha256: str | None
@@ -159,6 +159,15 @@ class Vote:
     latency_ms: int
     error: str | None
     offline: bool = False
+
+
+@dataclass(frozen=True)
+class TierLabelJob:
+    """A finished job with votes and its latest confirmed tier, if one is stored."""
+
+    job: Job
+    votes: tuple[Vote, ...]
+    should_tier: Tier | None
 
 
 @dataclass(frozen=True)

@@ -13,7 +13,7 @@ from agent_router import api as api_module
 from agent_router.api import RatingBody, create_app
 from agent_router.clock import format_local
 from agent_router.events import EventBus
-from agent_router.jobs import Attempt, Job, JobRequest
+from agent_router.jobs import Attempt, Job, JobRequest, Rating
 from agent_router.policy import PoolBlock
 from agent_router.service import build_dispatcher
 from helpers import BASE_URL, full_config_text, write_config
@@ -265,6 +265,17 @@ def test_job_page_limits_prompt_to_2000_characters(web, rig) -> None:
     assert "A" * 2000 in response.text
     assert "A" * 2001 not in response.text
     assert "DO_NOT_SHOW" not in response.text
+
+
+def test_job_page_shows_tier_label_without_an_outcome(web, rig) -> None:
+    job = rig.add_job("completed")
+    rig.jobs.add_rating(Rating(job.id, None, "strong", None, None, None, rig.clock.now()))
+
+    response = web.get(f"/jobs/{job.id}")
+
+    assert response.status_code == 200
+    assert "Confirmed tier: strong" in response.text
+    assert "Rated: None" not in response.text
 
 
 def test_job_page_shows_result_details(web, rig) -> None:

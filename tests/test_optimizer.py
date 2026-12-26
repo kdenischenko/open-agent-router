@@ -7,6 +7,7 @@ import pytest
 
 from agent_router.config_model import OptimizerSettings
 from agent_router.optimizer import History, Optimizer, monthly_share, scarcity
+from agent_router.optimizer import report as optimizer_report
 from agent_router.periods import Duration
 
 
@@ -129,6 +130,33 @@ def test_history_ignores_technical_and_uses_medians():
     assert history.probability(r, "fix") == 1
 
 
+def test_history_tier_only_label_is_not_implicitly_good() -> None:
+    route = NS(id="r", pool="p", quality=1)
+    history = History([route])
+    row = (
+        "labelled",
+        "completed",
+        "r",
+        "cheap",
+        "read",
+        None,
+        "fix",
+        None,
+        "r",
+        "p",
+        "ok",
+        1,
+        2,
+        1,
+        "completed",
+    )
+
+    history.update([row + (True,), ("unrated", *row[1:], False)])
+
+    assert history.count["route", "r"] == 1
+    assert history.good["route", "r"] == 1
+
+
 def test_history_needs_input_and_incomplete_are_not_implicitly_good() -> None:
     route = NS(id="r", pool="p", quality=1)
     history = History([route])
@@ -161,3 +189,52 @@ def test_history_needs_input_and_incomplete_are_not_implicitly_good() -> None:
 
     assert history.count["route", "r"] == 3
     assert history.good["route", "r"] == 1
+
+
+def test_optimizer_report_tier_only_label_is_not_an_outcome_rating() -> None:
+    rows = [
+        (
+            "a",
+            "a",
+            "same",
+            '{"a": {"cost": null}}',
+            "completed",
+            "ok",
+            None,
+            "a",
+        )
+    ]
+
+    result = optimizer_report(rows)
+
+    assert result["outcomes"] == {"agree": {"ok": 1}, "disagree": {}}
+    assert not {"good", "partial", "bad"} & result["outcomes"]["agree"].keys()
+
+
+def test_history_tier_only_label_removes_cached_implicit_good() -> None:
+    route = NS(id="r", pool="p", quality=1)
+    history = History([route])
+    row = (
+        "job",
+        "completed",
+        "r",
+        "cheap",
+        "read",
+        None,
+        "fix",
+        None,
+        "r",
+        "p",
+        "ok",
+        1,
+        2,
+        1,
+        "completed",
+    )
+    history.update([row + (False,)])
+    assert history.good["route", "r"] == 1
+
+    history.update([row + (True,)])
+
+    assert history.count["route", "r"] == 0
+    assert history.good["route", "r"] == 0

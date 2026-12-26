@@ -1,4 +1,4 @@
-"""Job commands: run, wait, logs, result, rate, cancel, revert, jobs, approve, deny and unblock."""
+"""Job commands: run, wait, logs, result, rate, tier labels, cancel, revert and approvals."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from agent_router import worktree
 from agent_router.cli_common import _config, _gateway
 from agent_router.client import GatewayClient, GatewayError, GatewayUnavailable
 from agent_router.clock import format_local
-from agent_router.config import home_dir
+from agent_router.config import TIERS, home_dir
 from agent_router.jobs import KINDS, TERMINAL
 from agent_router.jobstore import open_jobstore
 from agent_router.store import open_store
@@ -98,7 +98,8 @@ def _emit_job(job: dict, as_json: bool) -> None:
     status = job["status"]
     if status in {"completed", "partial", "failed", "declined", "cancelled"}:
         _job_summary(job)
-        if job.get("rating") is None:
+        rating = job.get("rating")
+        if rating is None or rating.get("value") is None:
             typer.echo(f"rate: agent-router rate {job['id']} good|bad|partial", err=True)
         if status == "partial":
             raise typer.Exit(2)
@@ -487,6 +488,166 @@ def rate(
     typer.echo(f"rating recorded: {rated['id']} — {value}")
 
 
+def _label_filters(
+    kind: str | None,
+    since: str | None,
+    until: str | None,
+    limit: int,
+    include_labelled: bool,
+) -> dict[str, Any]:
+    return {
+        "kind": kind,
+        "since": since,
+        "until": until,
+        "limit": limit,
+        "unlabelled": "false" if include_labelled else None,
+    }
+
+
+def _vote_summary(vote: dict) -> str:
+    if vote.get("error"):
+        return f"{vote['classifier_id']}: failed ({vote['error']})"
+    return f"{vote['classifier_id']}: {vote.get('tier') or '—'}"
+
+
+def _print_label_job(job: dict) -> None:
+    votes = ", ".join(_vote_summary(vote) for vote in job["votes"])
+    typer.echo(
+        "\t".join(
+            (
+                job["id"],
+                format_local(job["created_at"]),
+                job.get("kind") or "—",
+                f"{job['tier']} ({job['tier_source']})",
+                votes,
+                job["prompt"],
+            )
+        )
+    )
+
+
+def _write_label(client: GatewayClient, job_id: str, tier: str) -> str:
+    try:
+        result = client.post(f"/api/v1/jobs/{job_id}/tier-label", {"should_tier": tier})
+    except GatewayUnavailable as exc:
+        _job_failure(exc)
+    except GatewayError as exc:
+        if exc.status in (401, 403) or exc.status >= 500:
+            _job_failure(exc)
+        typer.echo(f"rejected {job_id}: {exc.message}", err=True)
+        return "rejected"
+    if result["already_labelled"]:
+        typer.echo(f"already labelled: {job_id} — {tier}")
+        return "already"
+    typer.echo(f"labelled: {job_id} — {tier}")
+    return "labelled"
+
+
+def _label_summary(counts: dict[str, int]) -> None:
+    typer.echo(
+        f"labelled {counts['labelled']}, already labelled {counts['already']}, "
+        f"rejected {counts['rejected']}"
+    )
+
+
+def _label_pairs(client: GatewayClient, pairs: list[tuple[str, str | None]]) -> None:
+    counts = {"labelled": 0, "already": 0, "rejected": 0}
+    for job_id, tier in pairs:
+        if tier is None:
+            counts["rejected"] += 1
+            continue
+        if tier not in TIERS:
+            typer.echo(f"rejected {job_id}: unknown tier: {tier}", err=True)
+            counts["rejected"] += 1
+            continue
+        counts[_write_label(client, job_id, tier)] += 1
+    _label_summary(counts)
+    if counts["rejected"]:
+        raise typer.Exit(1)
+
+
+def _stdin_label_pairs() -> list[tuple[str, str | None]]:
+    pairs: list[tuple[str, str]] = []
+    for line_number, raw in enumerate(sys.stdin, 1):
+        line = raw.strip()
+        if not line:
+            continue
+        fields = line.split()
+        if len(fields) != 2:
+            typer.echo(f"rejected stdin line {line_number}: expected 'job-id tier'", err=True)
+            pairs.append((f"stdin line {line_number}", None))
+            continue
+        pairs.append((fields[0], fields[1]))
+    return pairs
+
+
+def _interactive_labels(client: GatewayClient, params: dict[str, Any]) -> None:
+    found = _job_request(lambda: client.get("/api/v1/tier-labels", **params))["jobs"]
+    counts = {"labelled": 0, "already": 0, "rejected": 0}
+    if not found:
+        typer.echo("no jobs to label")
+        return
+    index = 0
+    while index < len(found):
+        job = found[index]
+        _print_label_job(job)
+        answer = typer.prompt(
+            "enter confirms, type a tier to correct, s skips, q stops",
+            default="",
+            show_default=False,
+        ).strip()
+        if answer == "q":
+            break
+        if answer == "s":
+            typer.echo(f"skipped: {job['id']}")
+            index += 1
+            continue
+        tier = answer if answer else job["tier"]
+        if tier not in TIERS:
+            typer.echo(f"unknown tier: {tier}; choose cheap, standard or strong", err=True)
+            continue
+        counts[_write_label(client, job["id"], tier)] += 1
+        index += 1
+    _label_summary(counts)
+
+
+def tier_label(
+    job_ids: list[str] = typer.Argument(
+        [], help="Job identifiers, or - for 'id tier' lines on stdin"
+    ),
+    tier: str | None = typer.Option(None, "--tier", help="Tier to assign to every given job id"),
+    kind: str | None = typer.Option(None, "--kind", help="Interactive list: job kind filter"),
+    since: str | None = typer.Option(None, "--since", help="Interactive list: created at or after"),
+    until: str | None = typer.Option(None, "--until", help="Interactive list: created before"),
+    limit: int = typer.Option(50, "--limit", help="Interactive list: maximum jobs"),
+    include_labelled: bool = typer.Option(
+        False, "--all", help="Interactive list: include jobs that already have a tier label"
+    ),
+) -> None:
+    """Confirm or correct job tiers interactively, by ids, or from standard input."""
+    if not job_ids:
+        if tier is not None:
+            typer.echo("--tier requires at least one job id", err=True)
+            raise typer.Exit(1)
+        params = _label_filters(kind, since, until, limit, include_labelled)
+        _interactive_labels(_gateway(), params)
+        return
+    if "-" in job_ids:
+        if job_ids != ["-"] or tier is not None:
+            typer.echo(
+                "use - alone and without --tier to read 'id tier' pairs from stdin", err=True
+            )
+            raise typer.Exit(1)
+        _label_pairs(_gateway(), _stdin_label_pairs())
+        return
+    if tier is None:
+        typer.echo(
+            "provide --tier with job ids, - for stdin, or no arguments for interactive", err=True
+        )
+        raise typer.Exit(1)
+    _label_pairs(_gateway(), [(job_id, tier) for job_id in job_ids])
+
+
 def cancel(job_id: str = typer.Argument(..., help="Job identifier")) -> None:
     """Cancel a queued or running job."""
     job = _job_request(lambda: _gateway().post(f"/api/v1/jobs/{job_id}/cancel"))
@@ -516,6 +677,26 @@ def jobs(
     for job in found["jobs"]:
         fields = (job.get("route"), job.get("tier"), format_local(job.get("created_at")))
         typer.echo("\t".join([job["id"], job["status"], *(value or "—" for value in fields)]))
+
+
+def tier_labels(
+    kind: str | None = typer.Option(None, "--kind", help="Job kind filter"),
+    since: str | None = typer.Option(None, "--since", help="Created at or after this date"),
+    until: str | None = typer.Option(None, "--until", help="Created before this date"),
+    limit: int = typer.Option(50, "--limit", help="Maximum jobs"),
+    include_labelled: bool = typer.Option(
+        False, "--all", help="Include jobs that already have a tier label"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Print JSON instead of text"),
+) -> None:
+    """List finished jobs with classifier votes, oldest first, for tier labelling."""
+    params = _label_filters(kind, since, until, limit, include_labelled)
+    found = _job_request(lambda: _gateway().get("/api/v1/tier-labels", **params))
+    if as_json:
+        typer.echo(json.dumps(found, ensure_ascii=False))
+        return
+    for job in found["jobs"]:
+        _print_label_job(job)
 
 
 def _approve_when_ready(
@@ -640,6 +821,8 @@ def register(app: typer.Typer) -> None:
     app.command()(logs)
     app.command()(result)
     app.command()(rate)
+    app.command()(tier_label)
+    app.command()(tier_labels)
     app.command()(cancel)
     app.command()(revert)
     app.command()(jobs)

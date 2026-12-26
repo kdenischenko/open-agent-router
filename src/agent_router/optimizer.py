@@ -69,26 +69,34 @@ class History:
     def update(self, rows):
         labels = {}
         technical = set()
-        for (
-            job,
-            status,
-            route,
-            tier,
-            mode,
-            code,
-            work,
-            rating,
-            rid,
-            pool,
-            outcome,
-            tin,
-            tout,
-            n,
-            work_state,
-        ) in rows:
+        jobs_seen = set()
+        for row in rows:
+            (
+                job,
+                status,
+                route,
+                tier,
+                mode,
+                code,
+                work,
+                rating,
+                rid,
+                pool,
+                outcome,
+                tin,
+                tout,
+                n,
+                work_state,
+            ) = row[:15]
+            has_rating = bool(row[15]) if len(row) > 15 else rating is not None
+            jobs_seen.add(job)
             if code in TECHNICAL or outcome in TECHNICAL:
                 technical.add(job)
-            if route and (rating or status in {"completed", "partial", "failed"}):
+            if (
+                not (has_rating and rating is None)
+                and route
+                and (rating or status in {"completed", "partial", "failed"})
+            ):
                 good = (
                     rating == "good"
                     if rating
@@ -102,10 +110,11 @@ class History:
                 inputs, outputs = self.tokens[key]
                 insort(inputs, tin)
                 insort(outputs, tout)
-        for job, label in labels.items():
+        for job in jobs_seen:
             previous = self.labels.pop(job, None)
             if previous:
                 self._add(previous, -1)
+        for job, label in labels.items():
             if job not in technical:
                 self.labels[job] = label
                 self._add(label, 1)

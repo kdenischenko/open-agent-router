@@ -64,12 +64,13 @@ from agent_router.jobs import (
     JobRequest,
     Rating,
     RequestRejected,
+    TierLabelJob,
     WrongState,
     routing_override,
     validate_request_directory,
 )
 from agent_router.ledger import window_state
-from agent_router.periods import parse_span
+from agent_router.periods import parse_moment, parse_span
 from agent_router.registry import Counter, load_counter
 from agent_router.renewal import publish_renewal_warnings
 from agent_router.review_findings import review_finding_counts, review_findings_to_data
@@ -98,6 +99,7 @@ WAIT_MANY_MAX = 50
 WAIT_MANY_CHANGED_FILES_MAX = 20
 WAIT_MANY_TEXT_BYTES_MAX = 8 * 1024
 JOBS_LIST_MAX = 200
+TIER_LABEL_PROMPT_CHARS = 120
 
 
 class ApiError(Exception):
@@ -492,6 +494,14 @@ class RatingBody(BaseModel):
     note: StrictStr | None = None
 
 
+class TierLabelBody(BaseModel):
+    """POST /api/v1/jobs/{id}/tier-label body; no outcome rating is accepted."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    should_tier: StrictStr
+
+
 class WaitManyBody(BaseModel):
     """POST /api/v1/jobs/wait body: one any-completion wait and optional state deltas."""
 
@@ -518,6 +528,24 @@ def rating_json(rating: Rating) -> dict[str, Any]:
         "note_sha256": rating.note_sha256,
         "note_chars": rating.note_chars,
         "at": _iso(rating.at),
+    }
+
+
+def tier_label_job_json(found: TierLabelJob) -> dict[str, Any]:
+    """One labelling row: no full prompt, only a bounded single-line preview."""
+    job = found.job
+    return {
+        "id": job.id,
+        "created_at": _iso(job.created_at),
+        "kind": job.request.kind,
+        "tier": job.tier,
+        "tier_source": job.tier_source,
+        "votes": [
+            {"classifier_id": vote.classifier_id, "tier": vote.tier, "error": vote.error}
+            for vote in found.votes
+        ],
+        "prompt": " ".join(job.request.prompt.split())[:TIER_LABEL_PROMPT_CHARS],
+        "should_tier": found.should_tier,
     }
 
 
@@ -688,6 +716,38 @@ def stored_job_json(
     return data
 
 
+def tier_labels(
+    gateway: Gateway,
+    *,
+    kind: str | None,
+    since: str | None,
+    until: str | None,
+    unlabelled: bool,
+    limit: int,
+) -> dict[str, Any]:
+    """List finished jobs with votes for tier confirmation or correction."""
+    dispatcher = require_dispatcher(gateway)
+    if kind is not None and kind not in KINDS:
+        raise ApiError(422, "bad_request", f"unknown job kind: {kind}")
+    if not 1 <= limit <= JOBS_LIST_MAX:
+        raise ApiError(422, "bad_request", f"limit must be between 1 and {JOBS_LIST_MAX}")
+    try:
+        since_moment = parse_moment(since) if since is not None else None
+        until_moment = parse_moment(until) if until is not None else None
+    except ValueError as exc:
+        raise ApiError(422, "bad_request", str(exc)) from exc
+    if since_moment is not None and until_moment is not None and since_moment >= until_moment:
+        raise ApiError(422, "bad_request", "since must be before until")
+    found = dispatcher.jobs.tier_label_jobs(
+        kind=kind,
+        since=since_moment,
+        until=until_moment,
+        unlabelled=unlabelled,
+        limit=limit,
+    )
+    return {"jobs": [tier_label_job_json(job) for job in found]}
+
+
 def rate(gateway: Gateway, job_id: str, body: RatingBody) -> dict[str, Any]:
     """Rate a finished job: validate, store the rating and publish job.rated."""
     dispatcher = require_dispatcher(gateway)
@@ -723,6 +783,29 @@ def rate(gateway: Gateway, job_id: str, body: RatingBody) -> dict[str, Any]:
         },
     )
     return stored_job_json(dispatcher.jobs, job, dispatcher.jobs.attempts(job_id), rating)
+
+
+def label_tier(gateway: Gateway, job_id: str, body: TierLabelBody) -> dict[str, Any]:
+    """Confirm or correct a finished job's tier without creating or changing its outcome."""
+    dispatcher = require_dispatcher(gateway)
+    job = dispatcher.jobs.get(job_id)
+    if job is None:
+        raise ApiError(404, "job_not_found", f"job not found: {job_id}")
+    if job.status not in TERMINAL:
+        raise ApiError(409, "job_not_finished", f"job is not finished yet: {job.status}")
+    if body.should_tier not in TIERS:
+        raise ApiError(422, "bad_tier", f"unknown tier: {body.should_tier}")
+    rating, already_labelled = dispatcher.jobs.label_tier(
+        job_id, body.should_tier, gateway.clock.now()
+    )
+    if not already_labelled:
+        dispatcher.refresh_optimizer(job_id)
+    return {
+        "job_id": job_id,
+        "should_tier": rating.should_tier,
+        "already_labelled": already_labelled,
+        "rating": rating_json(rating),
+    }
 
 
 def _settled(job: Job, now: datetime) -> bool:
@@ -998,6 +1081,19 @@ def api_router(
             ]
         }
 
+    @router.get("/tier-labels")
+    def list_tier_labels(
+        kind: str | None = None,
+        since: str | None = None,
+        until: str | None = None,
+        unlabelled: bool = True,
+        limit: int = 50,
+        role: Identity = client,
+    ) -> dict[str, Any]:
+        return tier_labels(
+            gateway, kind=kind, since=since, until=until, unlabelled=unlabelled, limit=limit
+        )
+
     @router.post("/jobs/wait")
     async def wait_many(
         body: WaitManyBody, request: Request, role: Identity = client
@@ -1178,6 +1274,10 @@ def api_router(
     @router.post("/jobs/{job_id}/rating")
     def rate_job(job_id: str, body: RatingBody, role: Identity = client) -> dict[str, Any]:
         return rate(gateway, job_id, body)
+
+    @router.post("/jobs/{job_id}/tier-label")
+    def label_job_tier(job_id: str, body: TierLabelBody, role: Identity = client) -> dict[str, Any]:
+        return label_tier(gateway, job_id, body)
 
     @router.post("/pools/{pool_id}/unblock")
     def unblock_pool(pool_id: str, role: Identity = admin) -> dict[str, Any]:
