@@ -250,7 +250,7 @@ came from (`figure:` in `agent-router status`, the pool card on the dashboard):
 |---|---|---|
 | Manual calibration | any | `agent-router calibrate` or the dashboard's Calibrate page |
 | Claude Code status line | Claude | the status line script posts rate limits to the gateway |
-| OpenCode Go usage API | OpenCode Go | read every `[usage].interval` in `auto` mode, or now with `agent-router usage refresh` |
+| OpenCode Go usage API | OpenCode Go | read every `[usage].interval` in `auto` mode, after a known fixed-window reset, or now with `agent-router usage refresh` |
 | Claude Code `/usage` | Claude | the signed-in Claude Code CLI, read like the OpenCode Go usage API |
 | Codex app-server | ChatGPT Plus | 5-hour and weekly limits read from the signed-in Codex CLI like the OpenCode Go usage API |
 | Kimi Code local server | Kimi Code | 5-hour and monthly quotas read from the signed-in Kimi Code CLI like the OpenCode Go usage API |
@@ -259,7 +259,9 @@ came from (`figure:` in `agent-router status`, the pool card on the dashboard):
 | Harness journal | `usd` pools | cost each job reports or is estimated at, added on top of the last figure |
 
 A usage source that fails or goes stale is shown as such in `status`, `doctor` and the
-dashboard. Setup is in [docs/INSTALL.md](https://github.com/kdenischenko/open-agent-router/blob/main/docs/INSTALL.md).
+dashboard. When a fixed window's known reset passes, its figure stays attributed to the last
+automatic reading or manual calibration; a note names the reset and says that a new reading is
+pending. Setup is in [docs/INSTALL.md](https://github.com/kdenischenko/open-agent-router/blob/main/docs/INSTALL.md).
 
 A pool can also carry its plan's billing renewal in `[pools.renewal]`: the first `renews_on`
 date, a `monthly` or `yearly` period and `warn_before_days`. `agent-router status` shows the

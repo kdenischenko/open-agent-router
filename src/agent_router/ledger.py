@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, tzinfo
 
-from agent_router.clock import to_utc
+from agent_router.clock import format_local, to_utc
 from agent_router.config import Pool, Window
 from agent_router.periods import shift
 from agent_router.spend import SpendReader
@@ -34,6 +34,7 @@ class WindowState:
     estimated: bool
     note: str | None
     estimated_prices: bool = False
+    last_source: str | None = None
 
 
 def _unknown(pool: Pool, window: Window, note: str, **fields: datetime | None) -> WindowState:
@@ -92,6 +93,7 @@ def window_state(
     now: datetime,
     base_tolerance: timedelta = timedelta(minutes=15),
     spend: SpendReader | None = None,
+    tz: tzinfo | None = None,
 ) -> WindowState:
     """Window state: latest observation, a passed reset, counter-based estimate."""
     now = to_utc(now)
@@ -111,6 +113,7 @@ def window_state(
         resets_at=None,
         estimated=False,
         note=None,
+        last_source=obs.source,
     )
     base_moment = observed_at
 
@@ -144,7 +147,7 @@ def window_state(
                 used=0.0,
                 source=SCHEDULED_RESET,
                 observed_at=reset,
-                note=NOTE_NO_RESET,
+                note=f"window reset at {format_local(reset, tz)}; new usage reading pending",
             )
             base_moment = reset
         else:

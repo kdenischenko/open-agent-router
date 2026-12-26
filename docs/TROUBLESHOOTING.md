@@ -105,6 +105,13 @@ A route with `confirm = true` pauses the job in `awaiting_approval` until a huma
 `doctor` prints these warnings for pools with a usage source; the dashboard pool card and
 `agent-router status` show the same facts (`Source: …`, `read … ago`, `stale`).
 
+A fixed window with `source: scheduled_reset` has reached the reset named by its last observation.
+The gateway reads an automatic source again on the next usage-loop tick, without waiting for
+`[usage].interval`; failed reads retry no more often than once a minute. Until a read succeeds, the
+window shows zero usage, names the reset and says that a new reading is pending. Its `figure`
+remains `auto` or `manual` according to that last observation. If this state persists, check the
+read error and staleness warnings below.
+
 **`Warning: pool <id>: usage source <name> needs environment variable <VAR>, which is not set`**
 
 - The variable named by the pool's `api_key_env` (or the source's default, `OPENCODE_GO_API_KEY`

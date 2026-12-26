@@ -546,7 +546,9 @@ schedule and on demand. In auto mode a background thread (`usage-reader`) calls
 `refresh(scheduled=True)` on a short tick of `min(60 s, interval)`; the reader itself gates per
 pool: a scheduled pass skips a pool whose last attempt is younger than `[usage].interval_s`, any
 pass skips a pool attempted within the last 60 seconds (`MIN_REFRESH_S`, reason `too_soon`), and a
-pool whose effective mode is `manual` is never read. The check and the new attempt time are taken
+pool whose effective mode is `manual` is never read. When a fixed window's known reset has passed,
+the next scheduled pass reads that pool without waiting for the interval; failed reset reads retry
+on later passes, still no more often than `MIN_REFRESH_S`. The check and the new attempt time are taken
 in one step, so a refresh arriving while another one reads the same pool is skipped. A forced read is available through
 `POST /api/v1/usage/refresh` (admin token, optional `{"pool": "<id>"}` body), the
 `agent-router usage refresh [POOL]` command, and the **Refresh limits** buttons of the dashboard.
@@ -572,7 +574,9 @@ The snapshot reports both where a figure comes from and whether the reads behind
 Each window carries `figure_source`: `"auto"` when its latest observation came from the pool's
 usage source (the observation `source` equals the source spec's `observation_source`),
 `"manual"` for `source == "manual"`, and `"journal"` otherwise — no observation in the current
-window, a scheduled reset, or a collector that is neither. Each pool with `usage.source` carries
+window or a collector that is neither. A scheduled reset keeps the latest observation's
+provenance, so its `figure_source` remains `"auto"` or `"manual"` while the snapshot's window
+`source` remains `"scheduled_reset"`. Each pool with `usage.source` carries
 a `usage` object — `{source, mode, last_attempt_at, last_success_at, last_error, warning, age_s,
 stale, missing_fields, format_changed}` — and pools without a source have `usage: null`. `warning`
 is a string or null. `stale` is true when the pool's effective mode is `auto` and no successful
@@ -616,7 +620,8 @@ reset is the one its latest observation reports, as is: a reading or a calibrati
 reset leaves it unknown (`no data, set the reset time`), and a reset from an older observation
 is never reused. When that reset has passed, the window counts as freshly reset — used 0 from
 the reset moment (`source = "scheduled_reset"`), not discarded merely for being old — and its
-next reset stays unknown until the next reading or calibration. Retention (`purge`) keeps the
+next reset stays unknown until the next reading or calibration. Its note names the reset in the
+gateway's local time and says that a new usage reading is pending. Retention (`purge`) keeps the
 observations this needs: the latest one of each window, the latest period length a usage source
 reported, and the newest reading of the period before the current one.
 
