@@ -75,6 +75,9 @@ and open a new terminal. `agent-router <command> --help` describes a command and
    and the spend ledger. See [Backup and restore](#backup-and-restore) for the destination and
    backup options.
 
+   Upgrading from 0.8.x to 0.9.0 migrates the job store to schema 19 on its first start. After
+   that, a 0.8 build cannot open the store; keep the backup from step 1 to return to 0.8.
+
 2. Copy the files that the backup does not contain to a separate location: `config.toml`, any
    `prices-*.toml` files, `client.token`, `admin.token`, and any `jobs/<job-id>/` directories,
    isolated job worktrees, `serve.log` or rotated gateway logs that you need. Keep the token
@@ -1328,6 +1331,9 @@ store exit with code 1; `export` also fails with code 1. The error contains:
 ```text
 database schema is version N, this build supports up to M: upgrade agent-router or restore a backup taken with this version
 ```
+
+Upgrading from 0.8.x to 0.9.0 moves the job store to schema 19, and a 0.8 build then refuses to
+open it. The backup taken before the upgrade is the only way back to 0.8.
 
 To return to an older release, use the backup taken before the upgrade:
 

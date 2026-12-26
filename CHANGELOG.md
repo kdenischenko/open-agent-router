@@ -6,6 +6,59 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-26
+
+### Added
+
+- `agent-router plan check FILE [--json]` validates the fenced JSON block under
+  `## Classification` in a UTF-8 Markdown issue body: its keys, vocabularies, types, readiness
+  and tier against its signals. It prints `tier`, `work`, `scope` and `ready`, or the parsed
+  block with `--json`; a fault exits `1` with `plan_block_missing`, `plan_block_ambiguous`,
+  `plan_block_invalid`, `plan_block_blocked`, `plan_block_tier_mismatch` or `read_error`.
+- In `active` classifier mode, the primary vote sets the tier of a job submitted without
+  `--tier`. A missing, failed or low-confidence vote runs the job at its floor (`standard`, or
+  `write_floor` for a write job when higher) with tier source `needs_triage`, without rejecting
+  or delaying it. Every job records `tier_source` (`caller`, `classifier`, `needs_triage` or
+  `default`) in its JSON, CSV export and attempt decision; `GET /api/v1/jobs`,
+  `agent-router jobs --tier-source`, the dashboard and MCP `list_jobs` filter by it.
+- The routing tier frame tries a route exactly one tier up when no route of the job's own tier
+  is free. It keeps the job's tier and all other exclusions and never spends the reserve; a full
+  route of the job's own tier keeps the job waiting, and pins stay outside the frame. The lift is
+  recorded in the route reason and attempt decision, and `advice` explains where the frame could
+  apply.
+- `agent-router classifier report` breaks confirmed and weak labels down by `true_tier`, `kind`,
+  `prompt_length`, `work` and `scope`, with matched, under, over and accuracy counts, and counts
+  failed votes by cause. `--compare-at TIME` compares the periods before and from an ISO 8601
+  time, with `--since` bounding the earlier period; JSON adds `groups`, `errors_by_cause` and
+  `comparison`.
+- Every MCP tool declares an `outputSchema` and annotations in `tools/list`. Successful calls
+  return the same JSON object in `structuredContent` and the existing text block; failed calls
+  return `isError: true` and structured `code`, `message` and `retryable` fields on both stdio
+  and Streamable HTTP. The retry hint distinguishes retryable lookup, wait and HTTP 429 failures
+  from a lost mutating response, which may already have been applied.
+- `agent-router tier-labels` lists finished jobs with recorded classifier votes and no confirmed
+  tier, with `--kind`, `--since`, `--until`, `--limit`, `--all` and `--json` options.
+  `agent-router tier-label` confirms or corrects tiers interactively, with `--tier TIER` and job
+  ids, or from `id tier` pairs on standard input with `agent-router tier-label -`; each label is
+  stored immediately. `GET /api/v1/tier-labels` and `POST /api/v1/jobs/{job_id}/tier-label` expose
+  the same labelling path through the gateway API, with `should_tier` as the label field.
+
+### Changed
+
+- The installation guide documents database and file backups before manual or automatic
+  upgrades, restoring a backup to downgrade after a newer schema is refused, and a safe uninstall
+  order covering the gateway, autostart, harness registrations, delegation skills and gateway
+  home.
+- A tier label has a null outcome rather than an implicit `good` rating and preserves any existing
+  outcome, author and note. `classifier report` reads its `should_tier` as confirmed truth, while
+  route and task-profile aggregates, optimizer quality history, export and the dashboard do not
+  count it as `good`, `bad` or `partial`; `agent-router rate ... --should-tier` still records an
+  outcome and tier together.
+- The job store schema moves to version 19 and makes `ratings.value` nullable for outcome-free
+  tier labels, preserving every existing row. The migration is one-way: after 0.9.0 opens and
+  migrates the store, a 0.8 build refuses it with `SchemaTooNewError`, so returning to 0.8
+  requires restoring the backup taken before the upgrade.
+
 ## [0.8.0] - 2026-12-19
 
 ### Added
@@ -536,7 +589,8 @@ Alpha for Windows.
 - Experimental Linux and macOS support; Windows-only autostart.
 - Troubleshooting guide for common gateway, harness, limit and approval failures.
 
-[Unreleased]: https://github.com/kdenischenko/open-agent-router/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/kdenischenko/open-agent-router/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/kdenischenko/open-agent-router/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/kdenischenko/open-agent-router/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/kdenischenko/open-agent-router/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/kdenischenko/open-agent-router/compare/v0.5.0...v0.6.0
