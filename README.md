@@ -215,7 +215,8 @@ Cline, Codex and ZCode can all delegate jobs through it.
 
 The first is the MCP server. Register it with your orchestrator, for example with
 `claude mcp add agent-router -- agent-router mcp`: it exposes job operations as MCP
-tools, and it needs the running gateway. Setup for every supported harness is in
+tools with output schemas, annotations, and both structured and text results. It
+needs the running gateway. Setup for every supported harness is in
 [docs/MCP.md](https://github.com/kdenischenko/open-agent-router/blob/main/docs/MCP.md).
 The same tools are also served over HTTP at `http://127.0.0.1:<port>/mcp` (enabled by
 default; `server.mcp_http = false` turns it off): HTTP clients share the one gateway

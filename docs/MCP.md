@@ -34,6 +34,54 @@ job. Other tools and API routes use the general worker pool. The gateway wait ro
 progress lookup for a compact running result share dedicated worker capacity for store reads, so
 they can finish while the general pool is busy.
 
+## Result formats and tool annotations
+
+On both transports, `tools/list` includes an `outputSchema` and annotations for every tool.
+Successful calls put the same JSON object in `structuredContent` and in the existing JSON text
+block in `content`. The text is unchanged for hosts that do not read structured content.
+The repository's MCP SDK client tests verify schemas, annotations and both result forms over a
+real stdio subprocess and Streamable HTTP. It does not track which harness versions consume
+`structuredContent`; a host that ignores it can keep reading the text block.
+
+`status`, `advice`, `list_jobs`, `job_result`, `job_progress`, `wait_job` and `wait_many` are
+annotated as read-only and non-destructive. The two wait tools also carry the idempotent hint.
+`submit_job`, `cancel_job` and `rate_job` are annotated as mutating and never as read-only. These
+are hints: the host decides whether and how to use them for tool confirmations.
+
+A failed call returns `isError: true`, the existing text in `content`, and this object in
+`structuredContent`:
+
+```json
+{"code": "not_found", "message": "job not found: j_missing", "retryable": false}
+```
+
+The text is `<code>: <message>` for a coded error and the plain message otherwise. Gateway error
+codes keep their names. `outputSchema` describes a successful result; the error object has exactly
+`code`, `message` and `retryable`.
+
+The retry hint has this mapping:
+
+| Error | `code` | `retryable` |
+|---|---|---|
+| Gateway unavailable or read timeout on a lookup or wait | `gateway_unavailable` | `true` |
+| Lost gateway answer from `submit_job`, `cancel_job` or `rate_job` | `gateway_unavailable` | `false`: the request may already have been applied |
+| Gateway rejection with HTTP 429 | The gateway's code | `true` |
+| Any other coded gateway rejection, including 401 and 403 | The gateway's code, or `gateway_rejected` if absent | `false` |
+| Gateway error without a code | `gateway_error` | `false` |
+| Local or SDK argument validation failure | `invalid_arguments` | `false` |
+| Unexpected tool failure | `tool_error` | `false` |
+
+A submission already retries a lost answer twice with the same `request_id`. When repeating it
+yourself, pass the same key again. A job's own execution failure remains a successful tool result
+with the job's status and `error` field.
+
+MCP Python SDK 2.3.0 supports these mechanisms directly. `MCPServer.tool` accepts `annotations`
+(`mcp/server/mcpserver/server.py`), `FuncMetadata.convert_result` converts a dictionary return to
+both text and `structured_content` (`mcp/server/mcpserver/utilities/func_metadata.py`), and
+`CallToolResult` carries `structured_content` together with `is_error` (`mcp_types/_types.py`).
+The server supplies its explicit gateway schemas when listing tools and uses the SDK's dictionary
+conversion for calls, preserving the existing return types and text serialization.
+
 ## Advice reason codes
 
 Each entry in `advice.chosen` and `advice.excluded` has a stable `code` and a

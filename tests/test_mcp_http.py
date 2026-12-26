@@ -28,7 +28,7 @@ from agent_router.jobstore import open_jobstore
 from agent_router.service import build_dispatcher
 from helpers import BASE_URL, STORE_FACTORIES, bearer, write_config
 from test_api_jobs import config_text, fake_backend  # noqa: F401  (fixture)
-from test_mcp import EXPECTED_TOOLS
+from test_mcp import EXPECTED_TOOLS, assert_tool_declarations
 
 INITIALIZE = {
     "jsonrpc": "2.0",
@@ -165,6 +165,30 @@ def test_lists_the_same_tools_as_stdio(live, gateway) -> None:
     remote, local = anyio.run(main)
     assert {tool.name for tool in remote} == EXPECTED_TOOLS
     assert tool_view(remote) == tool_view(local)
+
+
+def test_structured_results_and_annotations_over_http(live, gateway) -> None:
+    async def main():
+        async with over_http(live, gateway.tokens.client) as client:
+            tools = (await client.list_tools()).tools
+            status = await client.call_tool("status", {})
+            missing = await client.call_tool("job_result", {"job_id": "j_missing"})
+        return tools, status, missing
+
+    tools, status, missing = anyio.run(main)
+
+    assert_tool_declarations(tools)
+    assert not status.is_error, status.content
+    assert status.structured_content == json.loads(status.content[0].text)
+    assert missing.is_error is True
+    assert missing.structured_content == {
+        "code": "not_found",
+        "message": "job not found: j_missing",
+        "retryable": False,
+    }
+    assert missing.content[0].text == (
+        "Error executing tool job_result: not_found: job not found: j_missing"
+    )
 
 
 def test_every_tool_returns_what_stdio_returns(
