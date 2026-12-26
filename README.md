@@ -70,7 +70,9 @@ agent-router init --allowed-root <directory>
 agent-router serve
 ```
 
-To run the latest `main` instead, install with `uv tool install git+https://github.com/kdenischenko/open-agent-router`. If
+To run the latest `main` instead, install with `uv tool install git+https://github.com/kdenischenko/open-agent-router`. When
+upgrading an existing installation, first follow
+[Back up before upgrading](https://github.com/kdenischenko/open-agent-router/blob/main/docs/INSTALL.md#back-up-before-upgrading). If
 `agent-router` is not found after the install, run `uv tool update-shell` and open a new
 terminal. `serve` keeps running in its terminal; stop it with Ctrl+C.
 
@@ -392,9 +394,9 @@ option.
 | Command | What it does |
 |---|---|
 | `init` | Create the gateway home, `config.toml`, tokens; `--allowed-root DIR` allows job dirs |
-| `serve` | Run the gateway on `127.0.0.1` (`--port` overrides `server.port`); with `server.auto_update = true` it first installs the latest PyPI release and starts again on it |
+| `serve` | Run the gateway on `127.0.0.1` (`--port` overrides `server.port`); with `server.auto_update = true` it first installs the latest PyPI release ([back up first](https://github.com/kdenischenko/open-agent-router/blob/main/docs/INSTALL.md#back-up-before-upgrading)) and starts again on it |
 | `restart --drain [--timeout SPAN]` | Pause new attempts, wait for running jobs, then start a replacement without cancelling work; on timeout resume the same gateway (admin token) |
-| `self-update` | Install the latest PyPI release over a `uv tool install` of the gateway |
+| `self-update` | Install the latest PyPI release over a `uv tool install` of the gateway; [back up first](https://github.com/kdenischenko/open-agent-router/blob/main/docs/INSTALL.md#back-up-before-upgrading) |
 | `autostart install\|status\|remove` | Manage the per-user Windows Task Scheduler task that starts `serve` at sign-in; `status` reports `installed`, `absent` or `stale` |
 | `mcp` | Run an MCP server over stdio for orchestrator agents |
 | `status` | Show pool usage, expected pace, lag, forecast at reset, period length and window resets in local time; configured plan renewals and Codex plan-type hints |
@@ -415,7 +417,7 @@ option.
 | `doctor` | Check config, store, harnesses and gateway; prints runtime health from recorded data (a classifier whose votes fail) with the time it began failing and a hint; warns when a route's `counter` spend is invisible: the pool counter cannot see its harness, or the pool has no counter; `--live` runs one read job per harness on routes without `confirm` |
 | `export --since DATE` | Export jobs, attempts, ratings, classifier votes and usage as JSON Lines or CSV; texts are replaced by hash and length, CSV cells that a spreadsheet would read as a formula get a leading `'` |
 | `purge` | Delete terminal jobs and old usage history under `storage.retention_days`, with job prompts, results, attempt logs, revert patches and isolated worktrees (including uncommitted output); isolated job branches and spend records are kept; `--dry-run` only reports the counts |
-| `backup [PATH]` | Copy the gateway database consistently while it is being written; without a path writes `<home>/backups/agent-router-<UTC timestamp>.sqlite`, `--keep N` keeps the newest N timestamp-named backups in the target directory |
+| `backup [PATH]` | Copy the gateway database consistently while it is being written; without a path writes `<home>/backups/agent-router-<UTC timestamp>.sqlite`, `--keep N` keeps the newest N timestamp-named backups in the target directory; see [Backup and restore](https://github.com/kdenischenko/open-agent-router/blob/main/docs/INSTALL.md#backup-and-restore) |
 | `classifier report` | Show classifier votes, errors by cause and accuracy against ratings, also per true tier, job kind, prompt length and profile `work` and `scope`; `--compare-at TIME` puts two periods side by side; `--json` adds the tier matrix and latency |
 | `classifier eval --models ID,...` | Replay past prompts through offline classifier models |
 | `profile report` | Compare extractor agreement, errors and latency; show shadow work/skill/source distributions and model-family × work outcomes; good ratings exclude technical failures, cells with fewer than 5 jobs are marked; `--json` prints all aggregates |
