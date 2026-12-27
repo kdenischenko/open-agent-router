@@ -471,6 +471,7 @@ class JobBody(BaseModel):
     caller: StrictStr | None = None
     route: StrictStr | None = None
     timeout_s: Any = None  # fractional, boolean, etc. — error code bad_timeout, not bad_request
+    effort: StrictStr | None = None
     exclude_pools: list[Annotated[StrictStr, Field(min_length=1)]] | None = None
     prefer_routes: list[Annotated[StrictStr, Field(min_length=1)]] | None = None
     review_of: Annotated[StrictStr, Field(min_length=1)] | None = None
@@ -577,6 +578,7 @@ def submit_job_created(gateway: Gateway, body: JobBody) -> tuple[Job, bool]:
         caller=body.caller,
         route=body.route,
         timeout_s=body.timeout_s,
+        effort=body.effort,  # type: ignore[arg-type]
         excluded_pools=frozenset(body.exclude_pools or []),
         preferred_routes=tuple(body.prefer_routes or []),
         review_of=body.review_of,
@@ -631,6 +633,7 @@ def job_json(
         ),
         "route": job.route,
         "reason": job.reason,
+        "effort": job.request.effort,
         "approval": None
         if job.approval_route is None
         else {"route": job.approval_route, "deadline": _iso(job.approval_deadline)},
@@ -653,6 +656,8 @@ def job_json(
                 "observed_model": a.observed_model,
                 "model_evidence": a.model_evidence,
                 "session_id": a.session_id,
+                "effort_sent": a.effort_sent,
+                "effort_not_sent_reason": a.effort_not_sent_reason,
                 "resumed": a.result is not None and a.result.resumed,
             }
             for a in attempts

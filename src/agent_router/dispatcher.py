@@ -20,6 +20,7 @@ from typing import Any
 
 from agent_router import worktree
 from agent_router.adapters import ModelObservation, with_preamble
+from agent_router.adapters.effort import resolve_effort
 from agent_router.auth import CLIENT_TOKEN_ENV, JOB_TOKEN_ENV, JobCredentials
 from agent_router.classifier import resolve_tier
 from agent_router.clock import Clock, format_local
@@ -486,7 +487,7 @@ class Dispatcher(RecoveryMixin):
 
         A request_id makes the submit idempotent: a repeated request returns the existing job
         only when its prompt, directory, mode, isolation, tier, kind, route, timeout, excluded
-        pools, preferred routes, review target, resume target, result file options and
+        pools, preferred routes, review target, resume target, result file options, effort and
         structured-findings option all match.
         """
         existing = self._request_replay(req)
@@ -639,6 +640,7 @@ class Dispatcher(RecoveryMixin):
                 )
             )
             and stored.timeout_s == req.timeout_s
+            and stored.effort == req.effort
             and frozenset(stored.excluded_pools) == frozenset(req.excluded_pools)
             and tuple(stored.preferred_routes) == tuple(req.preferred_routes)
             and stored.review_of == req.review_of
@@ -1403,6 +1405,13 @@ class Dispatcher(RecoveryMixin):
                 (None, None, None),
             )
         resume = {} if job.resume_session_id is None else {"resume_session": job.resume_session_id}
+        backend = route.backend or ""
+        effort = resolve_effort(backend, route.model or "", job.request.effort)
+        attempt.effort_sent = effort.sent
+        attempt.effort_not_sent_reason = effort.not_sent_reason
+        options = dict(resume)
+        if effort.sent is not None and backend not in {"opencode", "zcode"}:
+            options["effort"] = job.request.effort
         try:
             if route.sandbox_write_roots and mode == "write":
                 # A linked worktree's git directory sits outside the workspace and pytest uses
@@ -1413,16 +1422,14 @@ class Dispatcher(RecoveryMixin):
                 invocation = adapter.build(
                     text,
                     mode,
-                    route.model or "",
+                    effort.model,
                     exe,
                     prompt_file,
                     sandbox_write_roots=roots,
-                    **resume,
+                    **options,
                 )
             else:
-                invocation = adapter.build(
-                    text, mode, route.model or "", exe, prompt_file, **resume
-                )
+                invocation = adapter.build(text, mode, effort.model, exe, prompt_file, **options)
         except Exception as exc:
             error = _safe_error(f"attempt failed: {type(exc).__name__}: {exc}", cwd)
             return (
@@ -1478,9 +1485,7 @@ class Dispatcher(RecoveryMixin):
         stderr = _read(done.stderr_path)
         observe_model = getattr(adapter, "observe_model", None)
         observed = (
-            observe_model(stdout, route.model or "")
-            if observe_model is not None
-            else ModelObservation()
+            observe_model(stdout, effort.model) if observe_model is not None else ModelObservation()
         )
         attempt.observed_model = observed.observed_model
         attempt.model_evidence = observed.model_evidence
@@ -1515,7 +1520,7 @@ class Dispatcher(RecoveryMixin):
             parsed = adapter.parse(stdout, stderr, done.exit_code)
             check_model = getattr(adapter, "check_model", None)
             if getattr(adapter, "supports_model_report", False) and check_model is not None:
-                parsed = check_model(parsed, route.model or "", stdout)
+                parsed = check_model(parsed, effort.model, stdout)
             attempt.session_id = parsed.session_id
             tokens = (parsed.tokens_in, parsed.tokens_out, parsed.cost_usd)
             outcome = parsed.status

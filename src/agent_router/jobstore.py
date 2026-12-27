@@ -436,6 +436,11 @@ _SCHEMA_V19 = (
     "CREATE INDEX ratings_job_id ON ratings (job_id, id)",
 )
 
+_SCHEMA_V20 = (
+    "ALTER TABLE attempts ADD COLUMN effort_sent TEXT",
+    "ALTER TABLE attempts ADD COLUMN effort_not_sent_reason TEXT",
+)
+
 
 def _newer(alias: str, condition: str = "") -> str:
     """SQL: an observation of the candidate's window recorded after the candidate."""
@@ -503,6 +508,7 @@ def migrate_jobs_schema(store: Store) -> None:
     store.migrate(17, ["ALTER TABLE attempts ADD COLUMN session_id TEXT"])
     store.migrate(18, _SCHEMA_V17)
     store.migrate(19, _SCHEMA_V19)
+    store.migrate(20, _SCHEMA_V20)
     # a new migration also raises store.LATEST_SCHEMA
 
 
@@ -513,7 +519,9 @@ _ATTEMPT_COLUMNS_BASE = (
 )
 _ATTEMPT_COLUMNS = _ATTEMPT_COLUMNS_BASE
 _STORED_ATTEMPT_COLUMNS = (
-    _ATTEMPT_COLUMNS + ", containment, observed_model, model_evidence, session_id"
+    _ATTEMPT_COLUMNS
+    + ", containment, observed_model, model_evidence, session_id,"
+    + " effort_sent, effort_not_sent_reason"
 )
 
 _SPEND_COLUMNS = (
@@ -657,6 +665,7 @@ def _job_data(job: Job) -> str:
             "caller": request.caller,
             "route": request.route,
             "timeout_s": request.timeout_s,
+            "effort": request.effort,
             "excluded_pools": sorted(request.excluded_pools),
             "preferred_routes": list(request.preferred_routes),
             "review_of": request.review_of,
@@ -736,6 +745,7 @@ def _job(row: Sequence[Any]) -> Job:
             caller=request["caller"],
             route=request["route"],
             timeout_s=request["timeout_s"],
+            effort=request.get("effort"),
             excluded_pools=frozenset(request.get("excluded_pools", [])),
             preferred_routes=tuple(request.get("preferred_routes", [])),
             review_of=request.get("review_of"),
@@ -825,6 +835,8 @@ def _attempt_values(a: Attempt) -> tuple[Any, ...]:
         a.observed_model,
         a.model_evidence,
         a.session_id,
+        a.effort_sent,
+        a.effort_not_sent_reason,
     )
 
 
@@ -862,6 +874,8 @@ def _attempt(row: Sequence[Any]) -> Attempt:
         observed_model=row[23] if len(row) > 23 else None,
         model_evidence=row[24] if len(row) > 24 else "unknown",
         session_id=row[25] if len(row) > 25 else None,
+        effort_sent=row[26] if len(row) > 26 else None,
+        effort_not_sent_reason=row[27] if len(row) > 27 else None,
     )
 
 
@@ -1436,7 +1450,7 @@ class SqliteJobStore:
     # --- attempts --------------------------------------------------------------
 
     def add_attempt(self, a: Attempt) -> None:
-        marks = ", ".join("?" * 26)
+        marks = ", ".join("?" * 28)
         with self._store.transaction() as conn:
             conn.execute(
                 f"INSERT INTO attempts ({_STORED_ATTEMPT_COLUMNS}) VALUES ({marks})",
@@ -1445,7 +1459,7 @@ class SqliteJobStore:
 
     def start_attempt(self, job: Job, a: Attempt) -> None:
         """The attempt row and the job row are one transaction."""
-        marks = ", ".join("?" * 26)
+        marks = ", ".join("?" * 28)
         with self._store.transaction() as conn:
             done = conn.execute(
                 "UPDATE jobs SET status = ?, finished_at = ?, data = ? WHERE id = ?",
@@ -1477,8 +1491,8 @@ class SqliteJobStore:
                 " head_before = ?, tree_before = ?, log_tail = ?, pid = ?, exe_name = ?,"
                 " proc_started = ?, result = ?, spend_source = ?, decision = ?,"
                 " cost_estimated = ?, patch_unavailable = ?, containment = ?,"
-                " observed_model = ?, model_evidence = ?, session_id = ?"
-                " WHERE job_id = ? AND n = ?",
+                " observed_model = ?, model_evidence = ?, session_id = ?,"
+                " effort_sent = ?, effort_not_sent_reason = ? WHERE job_id = ? AND n = ?",
                 (*values[2:], a.job_id, a.n),
             )
             if done.rowcount != 1:

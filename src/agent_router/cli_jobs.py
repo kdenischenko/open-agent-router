@@ -224,6 +224,9 @@ def run(
         "--timeout",
         help="Job hard time limit in seconds; the idle limit still applies",
     ),
+    effort: str | None = typer.Option(
+        None, "--effort", help="Reasoning effort for this run: low, medium, high or max"
+    ),
     work: str | None = typer.Option(
         None,
         "--work",
@@ -275,6 +278,7 @@ def run(
         ("caller", caller),
         ("route", route),
         ("timeout_s", timeout),
+        ("effort", effort),
         ("review_of", review_of),
         ("result_path", out),
         ("resume_of", resume_of),
