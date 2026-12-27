@@ -6,6 +6,15 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The Limits page answers with limits, jobs and closed pools; **Where to send now** and **Routes**
+  load on demand in native disclosures, and advice polls only while open. The Settings page loads
+  **Doctor findings** once after the page instead of running usage subprocesses before answering.
+- The job store schema moves to version 22 and adds an index for route-health attempt queries.
+  Dashboard advice builds route views once for all three tiers, and reading model availability
+  marks opens a write transaction only when an expired mark needs removal.
+
 ## [0.9.0] - 2026-12-26
 
 ### Added

@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from agent_router.api import create_app
 from agent_router.events import EventBus
 from agent_router.jobstore import SqliteJobStore
-from agent_router.service import build_dispatcher
+from agent_router.service import Gateway, build_dispatcher
 from agent_router.store import SqliteStore
 from helpers import BASE_URL
 from test_jobstore_route_samples import make_attempt, make_job, rate
@@ -43,7 +43,10 @@ def authenticated_client(client: TestClient, tokens) -> TestClient:
     return client
 
 
-@pytest.mark.parametrize("path", ["/", "/fragments/limits", "/fragments/approvals", "/calibrate"])
+@pytest.mark.parametrize(
+    "path",
+    ["/", "/fragments/limits", "/fragments/approvals", "/fragments/routes", "/calibrate"],
+)
 def test_protected_get_without_session_redirects_to_login(client, path):
     response = client.get(path, follow_redirects=False)
     assert response.status_code == 303
@@ -152,17 +155,17 @@ def test_main_page_shows_pool_titles(client, tokens):
 
 
 @pytest.mark.parametrize("tier", ["cheap", "standard", "strong"])
-def test_main_page_shows_advice_for_each_tier(client, tokens, tier):
+def test_advice_fragment_shows_advice_for_each_tier(client, tokens, tier):
     authenticated_client(client, tokens)
-    response = client.get("/")
+    response = client.get("/fragments/advice")
     assert response.status_code == 200
     assert "Where to send now" in response.text
     assert f'data-tier="{tier}"' in response.text
 
 
-def test_main_page_shows_excluded_routes_with_reasons(client, tokens):
+def test_advice_fragment_shows_excluded_routes_with_reasons(client, tokens):
     authenticated_client(client, tokens)
-    response = client.get("/")
+    response = client.get("/fragments/advice")
     assert response.status_code == 200
     assert "claude-cli/sonnet" in response.text
     assert "route disabled" in response.text
@@ -174,6 +177,23 @@ def test_advice_fragment_requires_session(client):
     response = client.get("/fragments/advice", follow_redirects=False)
     assert response.status_code == 303
     assert response.headers["location"] == "/login"
+
+
+def test_advice_fragment_builds_route_views_once(client, tokens, monkeypatch):
+    original = Gateway.views
+    calls = 0
+
+    def counted(self):
+        nonlocal calls
+        calls += 1
+        return original(self)
+
+    monkeypatch.setattr(Gateway, "views", counted)
+    authenticated_client(client, tokens)
+    response = client.get("/fragments/advice")
+
+    assert response.status_code == 200
+    assert calls == 1
 
 
 FRAME_NOTE = "tier frame: no route of the job's own tier was free, so the job runs one tier up"
@@ -243,22 +263,56 @@ def test_advice_fragment_follows_calibration(client, tokens):
     assert "kimi-cli/k3.1-pro" in excluded
 
 
-def test_index_includes_advice_block(client, tokens):
+def test_index_defers_advice_and_routes(client, tokens, app, store, monkeypatch):
+    gateway = app.state.gateway
+    calls = []
+    original_advise = gateway.advise
+    original_advise_tiers = getattr(gateway, "advise_tiers", None)
+
+    def record_advise(*args, **kwargs):
+        calls.append("advise")
+        return original_advise(*args, **kwargs)
+
+    def record_advise_tiers(*args, **kwargs):
+        calls.append("advise_tiers")
+        return original_advise_tiers(*args, **kwargs)
+
+    jobs = SqliteJobStore(store)
+    original_route_samples = jobs.route_samples_since
+
+    def record_route_samples(since):
+        calls.append("route_samples_since")
+        return original_route_samples(since)
+
+    monkeypatch.setattr(gateway, "advise", record_advise)
+    if original_advise_tiers is not None:
+        monkeypatch.setattr(gateway, "advise_tiers", record_advise_tiers)
+    monkeypatch.setattr(jobs, "route_samples_since", record_route_samples)
+    monkeypatch.setattr(gateway, "jobs", jobs)
     authenticated_client(client, tokens)
+
     response = client.get("/")
+
     assert response.status_code == 200
-    assert response.text.count('id="advice"') == 1
+    assert calls == []
+    assert "Jobs" in response.text
+    for summary in ("Where to send now", "Routes"):
+        disclosure = re.search(rf"<details([^>]*)>\s*<summary>{summary}</summary>", response.text)
+        assert disclosure is not None
+        assert "open" not in disclosure.group(1)
+    assert 'data-tier="' not in response.text
+    assert '<section id="routes">' not in response.text
 
 
-def test_routes_section_without_history_shows_empty_line(client, tokens):
+def test_routes_fragment_without_history_shows_empty_line(client, tokens):
     authenticated_client(client, tokens)
-    response = client.get("/")
+    response = client.get("/fragments/routes")
     assert response.status_code == 200
     assert 'id="routes"' in response.text
     assert "no finished jobs" in response.text
 
 
-def test_routes_section_notes_store_without_route_samples(app, store, tokens, monkeypatch):
+def test_routes_fragment_notes_store_without_route_samples(app, store, tokens, monkeypatch):
     jobs = SqliteJobStore(store)
 
     class JobStoreWithoutRouteSamples:
@@ -270,14 +324,14 @@ def test_routes_section_notes_store_without_route_samples(app, store, tokens, mo
     monkeypatch.setattr(app.state.gateway, "jobs", JobStoreWithoutRouteSamples())
     with TestClient(app, base_url=BASE_URL, raise_server_exceptions=False) as client:
         authenticated_client(client, tokens)
-        response = client.get("/")
+        response = client.get("/fragments/routes")
     assert response.status_code == 200
     routes = response.text[response.text.index('<section id="routes">') :]
     assert "not available for this store" in routes
     assert "no finished jobs" not in routes
 
 
-def test_routes_section_shows_seeded_route(config, store, clock, tokens, home):
+def test_routes_fragment_shows_seeded_route(config, store, clock, tokens, home):
     jobs = SqliteJobStore(store)
     now = clock.now()
     route_id = "kimi-cli/k3.1-pro"
@@ -320,7 +374,7 @@ def test_routes_section_shows_seeded_route(config, store, clock, tokens, home):
     )
     with TestClient(app, base_url=BASE_URL) as client:
         authenticated_client(client, tokens)
-        response = client.get("/")
+        response = client.get("/fragments/routes")
     assert response.status_code == 200
     routes = response.text[response.text.index('<section id="routes">') :]
     assert route_id in routes
@@ -522,12 +576,14 @@ def test_closed_pool_shows_local_date_and_time(config, store, clock, tokens, hom
         response = client.get("/")
     assert response.status_code == 200
     assert "Closed until 15.11 09:00: limit reached" in response.text
+    # the unblock form on the page carries its CSRF token
+    assert re.search(
+        r'action="/pools/claude-pro/unblock">.{0,200}name="csrf" value="[^"]+"', response.text, re.S
+    )
     assert "+00:00" not in response.text
 
 
-def test_advice_fragment_has_csrf_and_local_block_time(
-    config, store, clock, tokens, home, monkeypatch
-):
+def test_advice_fragment_omits_closed_pools(config, store, clock, tokens, home, monkeypatch):
     app = create_app(config, store, clock, tokens, home=home, tz=LOCAL_TZ, background=False)
     block = {"until": "2026-11-15T06:00:00+00:00", "reason": "limit reached"}
     with TestClient(app, base_url=BASE_URL) as client:
@@ -537,13 +593,11 @@ def test_advice_fragment_has_csrf_and_local_block_time(
             "snapshot_view",
             lambda: {"pools": [pool_json(window_json(), block=block)]},
         )
-        csrf = csrf_from(client.get("/"))
         response = client.get("/fragments/advice")
     assert response.status_code == 200
-    assert "Closed until 15.11 09:00: limit reached" in response.text
-    assert "+00:00" not in response.text
-    assert 'action="/pools/claude-pro/unblock"' in response.text
-    assert f'name="csrf" value="{csrf}"' in response.text
+    assert "Where to send now" in response.text
+    assert "Closed pools" not in response.text
+    assert "Closed until 15.11 09:00: limit reached" not in response.text
 
 
 def test_rolling_window_has_no_reset_hint(client, tokens, app, monkeypatch):
@@ -600,6 +654,7 @@ def test_assets_have_no_external_urls(directory):
             "index.html",
             "_limits.html",
             "_advice.html",
+            "_doctor.html",
             "_approvals.html",
             "_routes.html",
             "calibrate.html",
@@ -641,8 +696,22 @@ def test_limits_script_refreshes_only_successful_fragment(client):
     # the four fragment pollers above plus one interval that ticks the approval countdowns
     assert script.count("setInterval(") == 5
     assert script.count("fetch(") == 1
+    refresh = script[script.index("async function refresh") : script.index("setInterval(")]
+    assert "if (!current" in refresh
+    assert "details:not([open])" in refresh
+    assert refresh.index("if (!current") < refresh.index("fetch(")
     assert "response.status !== 200" in script
     assert script.index("response.status !== 200") < script.index("innerHTML")
+
+
+def test_disclosures_load_their_fragments_when_opened(client):
+    script = client.get("/static/app.js").text
+
+    assert "function setupDisclosureFragments()" in script
+    assert "details[data-fragment][data-target]" in script
+    assert "addEventListener('toggle'" in script
+    assert "if (!details.open || loading) return;" in script
+    assert "await refresh(details.dataset.fragment, details.dataset.target)" in script
 
 
 def test_refresh_script_reports_failures_and_session_expiry(client):

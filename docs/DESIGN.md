@@ -929,7 +929,8 @@ salt). Schema version 13 added `task_profiles` and `optimizer_decisions`; versio
 `attempts.containment`; version 15 adds `attempts.patch_unavailable` for revert capture failures;
 version 16 adds the attempt's observed model and model evidence; version 17 adds the attempt's
 harness `session_id`; version 18 adds persistent model availability marks; version 19 makes the
-rating outcome nullable so a row can carry only a confirmed tier. Purge removes both
+rating outcome nullable so a row can carry only a confirmed tier. Version 22 adds `attempts_route`
+on `(route, outcome, finished_at)` for route-health streak queries. Purge removes both
 tables' rows with their jobs.
 The `jobs` table also carries the idempotency key of a submit in the columns `request_caller` and
 `request_id`, with a UNIQUE index on the pair: a second job with the same key cannot be inserted,
@@ -1096,8 +1097,13 @@ Tokens are files `client.token` / `admin.token` in the gateway home, created by 
 frontend build) logs in with the admin token and sets a signed `ar_session` cookie (HMAC keyed from
 the admin token, revocable via a settings epoch); every POST form carries a per-session CSRF token.
 Pages: an approvals inbox on the Limits page; limits cards with usage bars, pacing, reset
-countdowns, data age, stale and blocked states, pool unblock forms and a collapsible table;
-advice; jobs with approve/deny/cancel; calibration form. Calibration re-renders submitted
+countdowns, data age, stale and blocked states, pool unblock forms and a collapsible table; jobs
+with approve/deny/cancel; calibration form. The Limits page keeps closed pools in its initial
+response. **Where to send now** and **Routes** are closed native disclosures whose fragments load
+when opened; advice refreshes every 30 s only while open, and each block loads again whenever its
+disclosure is opened.
+Settings renders the configuration without running doctor checks, then fills **Doctor findings**
+once from `/fragments/doctor`; that fragment is not polled. Calibration re-renders submitted
 values with field errors, enhances the form with inline validation and a usage/reset preview,
 and highlights the recorded pool after the redirect and subsequent limits-fragment refreshes.
 Deny and Cancel ask for confirmation: a dialog with JavaScript, a `GET /jobs/{id}/deny` or
@@ -1111,7 +1117,8 @@ or malformed values are ignored, and a page past the end shows the last one. The
 SQL over the stored job data. The job page refreshes itself, shows the error and lets you rate
 a finished job. An unknown id on `GET /jobs/{id}` renders a 404 page in the normal layout; its
 fragment and the JSON API keep their plain-text and structured error responses. Fragment polling
-keeps the current content after a network error, non-200 response or missing fragment and offers
+sends no request when its target is absent or inside a closed disclosure. It keeps the current
+content after a network error, non-200 response or missing fragment and offers
 a retry beside that region. The server answers an expired session with a 303 to `/login`, which
 fetch follows; the script recognizes the final redirect URL and offers a login link instead.
 It shows the attempt, token, cost and duration totals, a per-attempt timeline, and the prompt,

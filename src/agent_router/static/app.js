@@ -1,22 +1,23 @@
 async function refresh(path, id) {
   const current = document.getElementById(id);
+  if (!current || current.closest('details:not([open])')) return false;
   try {
     const response = await fetch(path, {credentials: 'same-origin'});
     // an expired session redirects here; fetch follows the 303 and returns the login page
     if (response.redirected && new URL(response.url).pathname === '/login') {
       showRefreshStatus(current, path, id, true);
-      return;
+      return false;
     }
     if (response.status !== 200) {
       showRefreshStatus(current, path, id, false);
-      return;
+      return false;
     }
     const html = await response.text();
     const parsed = new DOMParser().parseFromString(html, 'text/html');
     const fresh = parsed.getElementById(id);
     if (!fresh) {
       showRefreshStatus(current, path, id, false);
-      return;
+      return false;
     }
     clearRefreshStatus(current);
     // a swap must not pull focus or a disclosure state from under the visitor: skip the
@@ -41,8 +42,10 @@ async function refresh(path, id) {
         setupLimitCards(current);
       }
     }
+    return true;
   } catch (_error) {
     showRefreshStatus(current, path, id, false);
+    return false;
   }
 }
 
@@ -78,6 +81,29 @@ function showRefreshStatus(current, path, id, signedOut) {
   }
   status.replaceChildren(message, action);
 }
+
+function setupDisclosureFragments() {
+  document.querySelectorAll('details[data-fragment][data-target]').forEach((details) => {
+    let loading = false;
+    details.addEventListener('toggle', async () => {
+      // every opening loads the block again: the content must describe the moment, not the first visit
+      if (!details.open || loading) return;
+      loading = true;
+      await refresh(details.dataset.fragment, details.dataset.target);
+      loading = false;
+    });
+  });
+}
+
+setupDisclosureFragments();
+
+function setupDeferredFragments() {
+  document.querySelectorAll('[data-after-load]').forEach((current) => {
+    refresh(current.dataset.afterLoad, current.id);
+  });
+}
+
+setupDeferredFragments();
 
 setInterval(() => refresh('/fragments/limits' + location.search, 'limits'), 30000);
 setInterval(() => refresh('/fragments/advice', 'advice'), 30000);

@@ -531,6 +531,13 @@ class Gateway:
         )
         return advise(self.config, snapshot, tier, caller, mode, self.views(), reviewed_route)
 
+    def advise_tiers(self, tiers: Sequence[Tier]) -> dict[Tier, Decision]:
+        snapshot = (
+            self.snapshot() if self.dispatcher is None else self.dispatcher.routing_snapshot()
+        )
+        views = self.views()
+        return {tier: advise(self.config, snapshot, tier, None, views=views) for tier in tiers}
+
     def pool(self, pool_id: str) -> Pool | None:
         return next((pool for pool in self.config.pools if pool.id == pool_id), None)
 

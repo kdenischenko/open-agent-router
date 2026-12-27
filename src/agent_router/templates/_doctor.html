@@ -1,0 +1,16 @@
+<section id="doctor" aria-labelledby="doctor-heading">
+  <h2 id="doctor-heading">Doctor findings</h2>
+  {% if findings %}
+  <ul class="settings-findings">
+    {% for finding in findings %}
+    <li class="panel settings-finding" data-level="{{ finding.level }}">
+      <strong class="settings-finding__level">{{ finding.level }}</strong>
+      <p>{{ finding.message }}</p>
+      {% if finding.hint %}<p class="hint">Hint: {{ finding.hint }}</p>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="empty">No configuration findings</p>
+  {% endif %}
+</section>
