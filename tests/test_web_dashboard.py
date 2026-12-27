@@ -650,6 +650,7 @@ def test_assets_have_no_external_urls(directory):
             "index.html",
             "_limits.html",
             "_advice.html",
+            "_doctor.html",
             "_approvals.html",
             "_routes.html",
             "calibrate.html",

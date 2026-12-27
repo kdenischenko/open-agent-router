@@ -370,8 +370,8 @@ with a login link instead.
   with scripts on, the form previews the pace and the local reset time; after saving, the
   updated pool card is highlighted.
 - **Settings** — a read-only view of pools and their windows, routes (including disabled ones),
-  caller mappings, and configuration-related doctor findings with hints. Environment variable
-  names are shown, but never their values or any tokens.
+  caller mappings, and configuration-related doctor findings with hints. Findings load once after
+  the page. Environment variable names are shown, but never their values or any tokens.
 
 <table>
   <tr>

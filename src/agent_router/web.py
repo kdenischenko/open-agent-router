@@ -1085,7 +1085,6 @@ def web_router(deps: Gateway) -> APIRouter:
             "callers": [
                 {"name": name, "pool": pool} for name, pool in sorted(deps.config.callers.items())
             ],
-            "findings": doctor_findings(deps.config),
         }
 
     @router.get("/settings")
@@ -1094,6 +1093,14 @@ def web_router(deps: Gateway) -> APIRouter:
         if sid is None:
             return login_redirect()
         return render_page(request, "settings.html", settings_context(), sid=sid, nav="settings")
+
+    @router.get("/fragments/doctor")
+    def get_doctor(request: Request) -> Response:
+        sid = session_id(request)
+        if sid is None:
+            return login_redirect()
+        findings = doctor_findings(deps.config)
+        return render_page(request, "_doctor.html", {"findings": findings}, sid=sid)
 
     @router.get("/calibrate")
     def get_calibration(request: Request) -> Response:

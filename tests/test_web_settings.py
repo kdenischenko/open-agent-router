@@ -39,19 +39,53 @@ def config(home, monkeypatch):
     return write_config(home, text)
 
 
-def test_settings_requires_login(client):
-    response = client.get("/settings", follow_redirects=False)
+@pytest.mark.parametrize("path", ["/settings", "/fragments/doctor"])
+def test_settings_requires_login(client, path):
+    response = client.get(path, follow_redirects=False)
 
     assert response.status_code == 303
     assert response.headers["location"] == "/login"
+
+
+def test_settings_defers_doctor_findings(client, tokens, monkeypatch):
+    calls = []
+
+    def findings(config):
+        calls.append(config)
+        return []
+
+    monkeypatch.setattr("agent_router.web.doctor_findings", findings)
+    authenticated_client(client, tokens)
+
+    page = client.get("/settings")
+
+    assert page.status_code == 200
+    assert calls == []
+    assert 'id="doctor"' in page.text
+    assert 'data-after-load="/fragments/doctor"' in page.text
+    assert "loading doctor findings" in page.text
+
+    fragment = client.get("/fragments/doctor")
+
+    assert fragment.status_code == 200
+    assert len(calls) == 1
+    assert "No configuration findings" in fragment.text
+
+    script = client.get("/static/app.js").text
+    assert "function setupDeferredFragments()" in script
+    assert "querySelectorAll('[data-after-load]')" in script
+    assert "refresh(current.dataset.afterLoad, current.id)" in script
+    assert "setInterval(() => refresh('/fragments/doctor'" not in script
 
 
 def test_settings_shows_configuration_and_doctor_hints(client, tokens):
     authenticated_client(client, tokens)
 
     response = client.get("/settings")
+    findings = client.get("/fragments/doctor")
 
     assert response.status_code == 200
+    assert findings.status_code == 200
     text = response.text
     assert '<a href="/settings" class="nav-link" aria-current="page">Settings</a>' in text
     for expected in (
@@ -75,10 +109,10 @@ def test_settings_shows_configuration_and_doctor_hints(client, tokens):
         "disabled",
         "claude-code",
         "claude-pro",
-        "tasks.allowed_roots is empty, jobs not accepted",
-        "add a working directory to tasks.allowed_roots",
     ):
         assert expected in text
+    assert "tasks.allowed_roots is empty, jobs not accepted" in findings.text
+    assert "add a working directory to tasks.allowed_roots" in findings.text
 
 
 def _pool_card(text: str, pool_id: str) -> str:
@@ -94,12 +128,13 @@ def test_settings_shows_a_local_pool_without_a_unit(home, store, clock, tokens):
     with TestClient(app, base_url=BASE_URL) as client:
         authenticated_client(client, tokens)
         page = client.get("/settings").text
+        findings = client.get("/fragments/doctor").text
 
     unit = re.compile(r"<dt>Unit</dt>\s*<dd>(.*?)</dd>", re.S)
     assert unit.search(_pool_card(page, "ollama")).group(1) == "—"
     assert unit.search(_pool_card(page, "opencode-go")).group(1) == "<code>usd</code>"
-    assert "pool ollama: usage mode is auto" not in page
-    assert "pool opencode-go: usage mode is auto but no source is set" in page
+    assert "pool ollama: usage mode is auto" not in findings
+    assert "pool opencode-go: usage mode is auto but no source is set" in findings
 
 
 def test_settings_never_renders_secret_or_session_values(client, tokens):
@@ -107,9 +142,10 @@ def test_settings_never_renders_secret_or_session_values(client, tokens):
     session = client.cookies.get("ar_session")
     assert session is not None
 
-    response = client.get("/settings")
+    for path in ("/settings", "/fragments/doctor"):
+        response = client.get(path)
 
-    assert response.status_code == 200
-    assert FAKE_SECRET not in response.text
-    assert tokens.admin not in response.text
-    assert session not in response.text
+        assert response.status_code == 200
+        assert FAKE_SECRET not in response.text
+        assert tokens.admin not in response.text
+        assert session not in response.text

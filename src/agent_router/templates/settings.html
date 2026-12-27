@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block content %}
-<p class="hint">Loaded configuration and configuration-only doctor findings. This page is read-only; environment variable names are shown without their values.</p>
+<p class="hint">Loaded configuration; configuration-only doctor findings load below. This page is read-only; environment variable names are shown without their values.</p>
 
 <section aria-labelledby="pools-heading">
   <h2 id="pools-heading">Pools</h2>
@@ -81,20 +81,8 @@
   </div>
 </section>
 
-<section aria-labelledby="doctor-heading">
+<section id="doctor" aria-labelledby="doctor-heading" data-after-load="/fragments/doctor">
   <h2 id="doctor-heading">Doctor findings</h2>
-  {% if findings %}
-  <ul class="settings-findings">
-    {% for finding in findings %}
-    <li class="panel settings-finding" data-level="{{ finding.level }}">
-      <strong class="settings-finding__level">{{ finding.level }}</strong>
-      <p>{{ finding.message }}</p>
-      {% if finding.hint %}<p class="hint">Hint: {{ finding.hint }}</p>{% endif %}
-    </li>
-    {% endfor %}
-  </ul>
-  {% else %}
-  <p class="empty">No configuration findings</p>
-  {% endif %}
+  <p class="empty" role="status">loading doctor findings</p>
 </section>
 {% endblock %}

@@ -1100,6 +1100,8 @@ countdowns, data age, stale and blocked states, pool unblock forms and a collaps
 with approve/deny/cancel; calibration form. The Limits page keeps closed pools in its initial
 response. **Where to send now** and **Routes** are closed native disclosures whose fragments load
 when opened; advice refreshes every 30 s only while open, and the route scorecard loads once.
+Settings renders the configuration without running doctor checks, then fills **Doctor findings**
+once from `/fragments/doctor`; that fragment is not polled. Calibration re-renders submitted
 values with field errors, enhances the form with inline validation and a usage/reset preview,
 and highlights the recorded pool after the redirect and subsequent limits-fragment refreshes.
 Deny and Cancel ask for confirmation: a dialog with JavaScript, a `GET /jobs/{id}/deny` or

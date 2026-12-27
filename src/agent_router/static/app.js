@@ -97,6 +97,14 @@ function setupDisclosureFragments() {
 
 setupDisclosureFragments();
 
+function setupDeferredFragments() {
+  document.querySelectorAll('[data-after-load]').forEach((current) => {
+    refresh(current.dataset.afterLoad, current.id);
+  });
+}
+
+setupDeferredFragments();
+
 setInterval(() => refresh('/fragments/limits' + location.search, 'limits'), 30000);
 setInterval(() => refresh('/fragments/advice', 'advice'), 30000);
 // the job list keeps its filters and page from the query string
