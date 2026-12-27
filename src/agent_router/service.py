@@ -59,7 +59,7 @@ def build_snapshot(
     pools: dict[str, PoolStatus] = {}
     for pool in config.pools:
         states = [
-            window_state(pool, window, store, now, tolerance, spend=spend)
+            window_state(pool, window, store, now, tolerance, spend=spend, tz=tz)
             for window in pool.windows
         ]
         pools[pool.id] = pool_status(pool, states, now)
@@ -219,7 +219,7 @@ def _window_json(pace: WindowPace, now: datetime, observation_source: str | None
         "length_s": None if state.length is None else state.length.total_seconds(),
         "resets_at": _iso(state.resets_at),
         "source": state.source,
-        "figure_source": _figure_source(state.source, observation_source),
+        "figure_source": _figure_source(state.source, observation_source, state.last_source),
         "observed_at": _iso(state.observed_at),
         "age_s": age,
         "estimated": state.estimated,
@@ -230,16 +230,21 @@ def _window_json(pace: WindowPace, now: datetime, observation_source: str | None
     }
 
 
-def _figure_source(state_source: str | None, observation_source: str | None) -> str:
+def _figure_source(
+    state_source: str | None,
+    observation_source: str | None,
+    last_source: str | None = None,
+) -> str:
     """Where a window's figure comes from: the pool's usage source, manual entry, or neither.
 
-    "journal" covers every other case — no observation in the current window, a
-    scheduled reset, or a collector that is neither the pool's usage source nor a
-    human calibration.
+    A scheduled reset keeps the provenance of the observation that named the reset.
+    "journal" covers every other case — no observation in the current window or a
+    collector that is neither the pool's usage source nor a human calibration.
     """
-    if observation_source is not None and state_source == observation_source:
+    figure_source = last_source if state_source == "scheduled_reset" else state_source
+    if observation_source is not None and figure_source == observation_source:
         return "auto"
-    if state_source == "manual":
+    if figure_source == "manual":
         return "manual"
     return "journal"
 

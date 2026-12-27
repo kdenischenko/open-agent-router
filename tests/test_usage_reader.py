@@ -179,6 +179,65 @@ def test_scheduled_refresh_reads_auto_pool_once_per_interval(
     assert fake.reads == 2
 
 
+def test_scheduled_refresh_reads_a_passed_fixed_reset_before_the_interval(
+    usage_config, store, clock, tokens, home, bus
+) -> None:
+    reset = clock.now() + timedelta(minutes=1)
+    auto = FakeSource(UsageRead(points=(UsagePoint("monthly", 0.4, reset),)))
+    manual = FakeSource()
+    reader = make_reader(
+        usage_config,
+        store,
+        clock,
+        tokens,
+        home,
+        bus,
+        {"auto-pool": auto, "manual-pool": manual},
+    )
+    reader.refresh(scheduled=True)
+    for pool in (usage_config.pools[1], usage_config.pools[2]):
+        store.add_observation(
+            Observation(pool.id, "week", 0.4, clock.now() - timedelta(minutes=1), reset, "manual")
+        )
+
+    clock.advance(timedelta(minutes=2))
+    auto.result = FakeSource().result
+    result = reader.refresh(scheduled=True)
+
+    assert [item.pool for item in result.read] == ["auto-pool"]
+    assert auto.reads == 2
+    assert manual.reads == 0
+    assert "plain" not in {item.pool for item in result.skipped}
+
+
+def test_failed_reset_read_retries_no_sooner_than_min_refresh(
+    usage_config, store, clock, tokens, home, bus
+) -> None:
+    reset = clock.now() + timedelta(minutes=1)
+    fake = FakeSource(UsageRead(points=(UsagePoint("monthly", 0.4, reset),)))
+    reader = make_reader(usage_config, store, clock, tokens, home, bus, {"auto-pool": fake})
+    reader.refresh(scheduled=True)
+    clock.advance(timedelta(minutes=2))
+    fake.error = RuntimeError("boom")
+
+    first = reader.refresh(scheduled=True)
+
+    assert [(item.pool, item.reason) for item in first.failed] == [("auto-pool", "error")]
+    assert fake.reads == 2
+    clock.advance(timedelta(seconds=MIN_REFRESH_S - 1))
+    throttled = reader.refresh(scheduled=True)
+    assert [(item.pool, item.reason) for item in throttled.skipped] == [
+        ("auto-pool", "too_soon"),
+        ("manual-pool", "manual"),
+    ]
+    assert fake.reads == 2
+
+    clock.advance(timedelta(seconds=1))
+    retried = reader.refresh(scheduled=True)
+    assert [(item.pool, item.reason) for item in retried.failed] == [("auto-pool", "error")]
+    assert fake.reads == 3
+
+
 def test_manual_pool_is_never_read(usage_config, store, clock, tokens, home, bus) -> None:
     fake = FakeSource()
     reader = make_reader(usage_config, store, clock, tokens, home, bus, {"manual-pool": fake})
@@ -850,6 +909,28 @@ def test_cli_usage_refresh_closed_port_is_gateway_unavailable(
 
 
 # --- snapshot: figure sources and read health -------------------------------------------
+
+
+def test_snapshot_after_reset_keeps_auto_figure_source_and_reports_pending_read(
+    api_client, store, tokens, clock
+) -> None:
+    client, _, _ = api_client
+    reset = clock.now() - timedelta(minutes=1)
+    store.add_observation(
+        Observation(
+            "auto-pool", "week", 0.4, clock.now() - timedelta(minutes=2), reset, "fake_usage"
+        )
+    )
+
+    body = client.get("/api/v1/snapshot", headers=bearer(tokens.client)).json()
+    pool = next(pool for pool in body["pools"] if pool["id"] == "auto-pool")
+    week = next(window for window in pool["windows"] if window["id"] == "week")
+
+    assert week["used"] == 0.0
+    assert week["source"] == "scheduled_reset"
+    assert week["resets_at"] is None
+    assert week["figure_source"] == "auto"
+    assert week["note"] == "window reset at 13.11 08:59; new usage reading pending"
 
 
 def test_snapshot_reports_usage_state_and_figure_sources(api_client, tokens, clock) -> None:
