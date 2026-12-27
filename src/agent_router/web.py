@@ -606,17 +606,13 @@ def web_router(deps: Gateway) -> APIRouter:
             "spend_charts": spend_charts(now),
         }
 
-    def advice_context(snapshot: dict) -> dict:
+    def advice_context() -> dict:
         decisions_by_tier = deps.advise_tiers(TIERS)
         decisions = [
             decision_json(tier, decisions_by_tier[tier]) | {"title": TIER_TITLES[tier]}
             for tier in TIERS
         ]
-        return {
-            "decisions": decisions,
-            "closed_pools": [pool for pool in snapshot["pools"] if pool["block"]],
-            "local": local,
-        }
+        return {"decisions": decisions}
 
     def routes_context() -> dict:
         """Per-route scorecard over the last 30 days; None without a job store."""
@@ -676,17 +672,13 @@ def web_router(deps: Gateway) -> APIRouter:
         if sid is None:
             return login_redirect()
         snapshot = deps.snapshot_view()
-        context = (
-            {
-                "title": "Limits",
-                "recorded": recorded_line(request, snapshot),
-                "usage_message": usage_message(request),
-                "approvals": approval_items(),
-            }
-            | limits_context(request, snapshot)
-            | advice_context(snapshot)
-            | routes_context()
-        )
+        context = {
+            "title": "Limits",
+            "recorded": recorded_line(request, snapshot),
+            "usage_message": usage_message(request),
+            "approvals": approval_items(),
+            "closed_pools": [pool for pool in snapshot["pools"] if pool["block"]],
+        } | limits_context(request, snapshot)
         return render_page(request, "index.html", context, sid=sid, nav="limits")
 
     @router.get("/fragments/approvals")
@@ -709,8 +701,14 @@ def web_router(deps: Gateway) -> APIRouter:
         sid = session_id(request)
         if sid is None:
             return login_redirect()
-        snapshot = deps.snapshot_view()
-        return render_page(request, "_advice.html", advice_context(snapshot), sid=sid)
+        return render_page(request, "_advice.html", advice_context(), sid=sid)
+
+    @router.get("/fragments/routes")
+    def get_routes(request: Request) -> Response:
+        sid = session_id(request)
+        if sid is None:
+            return login_redirect()
+        return render_page(request, "_routes.html", routes_context(), sid=sid)
 
     @router.get("/jobs")
     def get_jobs(request: Request) -> Response:

@@ -13,6 +13,29 @@
   <p>Jobs are disabled: the job dispatcher is not running.</p>
   {% endif %}
 </section>
-{% include "_advice.html" %}
-{% include "_routes.html" %}
+<section>
+  <h2>Closed pools</h2>
+  {% if closed_pools %}
+  {% for pool in closed_pools %}
+  <article class="panel">
+    <h3>{{ pool.title }}</h3>
+    <p>Closed until {{ local(pool.block.until) }}: {{ pool.block.reason }}</p>
+    <form method="post" action="/pools/{{ pool.id }}/unblock">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button type="submit">Unblock</button>
+    </form>
+  </article>
+  {% endfor %}
+  {% else %}
+  <p>No closed pools.</p>
+  {% endif %}
+</section>
+<details data-fragment="/fragments/advice" data-target="advice">
+  <summary>Where to send now</summary>
+  <div id="advice"><p class="empty">loading advice</p></div>
+</details>
+<details data-fragment="/fragments/routes" data-target="routes">
+  <summary>Routes</summary>
+  <div id="routes"><p class="empty">loading routes</p></div>
+</details>
 {% endblock %}

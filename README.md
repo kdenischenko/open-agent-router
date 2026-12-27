@@ -336,9 +336,10 @@ with a login link instead.
   each window, including stale and blocked states, with a **Refresh limits** button for pools
   whose usable usage source is not in `manual` mode. Each card also charts journal spend over
   the last 24 hours and seven days, in USD or tokens, with the same numbers in accessible
-  tables. The full limits table stays under a disclosure, followed by the routes each tier
-  would take right now. The **Routes** scorecard covers the last 30 days by route, tier and
-  mode: job and attempt outcomes, ratings, duration/token/cost medians and ranking.
+  tables. The full limits table stays under a disclosure. **Where to send now** and **Routes**
+  start closed and load when opened; advice keeps refreshing while its disclosure is open. The
+  **Routes** scorecard covers the last 30 days by route, tier and mode: job and attempt outcomes,
+  ratings, duration/token/cost medians and ranking.
 - **Health** — every page shows the state of the gateway's own checks next to the navigation:
   a quiet **all ok**, or **Health: 1 fail · 2 warn** coloured by the worst status, linking to
   `/api/v1/health`. While any check is not ok a banner under the header lists the checks, worst
