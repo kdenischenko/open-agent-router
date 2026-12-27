@@ -349,7 +349,7 @@ def test_advise_and_decision_json(config, store, clock):
         "codex/gpt-6-luna": "route disabled",
         "codex/gpt-6.2-sol": "route disabled",
         "codex/gpt-6.1-terra": "route disabled",
-        "codex/gpt-6.2-astra": "route disabled",
+        "codex/gpt-6.3-astra": "route disabled",
         **dict.fromkeys(ZCODE_ROUTES, "route disabled"),
         "opencode-cli/glm-5.3-flash": "does not serve tier standard",
     }

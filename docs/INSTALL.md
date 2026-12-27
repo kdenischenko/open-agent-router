@@ -223,7 +223,7 @@ Open the file whose path was printed by `init`. At minimum, configure the follow
    the nine `zcode/...` routes
    start disabled, while `claude-cli/sonnet` starts enabled). Write the route model as the harness
    understands it: `kimi-code/k3.1-pro` for Kimi, `opencode-go/<model>` for OpenCode and Cline,
-   `gpt-6-luna`, `gpt-6.2-sol`, `gpt-6.1-terra` or `gpt-6.2-astra` for Codex, and
+   `gpt-6-luna`, `gpt-6.2-sol`, `gpt-6.1-terra` or `gpt-6.3-astra` for Codex, and
    `GLM-5.4$high` for ZCode (model and reasoning level). Every route that allows `write` has
    `confirm = true`: its jobs wait for `agent-router approve`. Turn it off per route once you trust
    the setup; see [SECURITY](../SECURITY.md). Every harness route needs a non-empty `pool`,
