@@ -60,7 +60,8 @@ jobs:
 
       - name: Browser smoke tests
         if: matrix.os == 'windows-latest'
-        run: uv run --group smoke pytest -q -m smoke tests/test_web_smoke.py
+        # eight browser tests finish sooner one after another than in parallel workers
+        run: uv run --group smoke pytest -q -n 0 -m smoke tests/test_web_smoke.py
 
       - name: Build
         run: uv build
