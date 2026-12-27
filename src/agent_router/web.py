@@ -6,7 +6,7 @@ import hmac
 from datetime import datetime, timedelta
 from functools import partial
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import unquote, urlencode, urlsplit
 
 from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse
@@ -42,6 +42,7 @@ JOB_SORT_LABELS = {
 }
 JOB_FILTER_MAX_CHARS = 200
 # the badge colour of each job status; the status name itself is always shown as text
+STATUS_LABELS = {status: status.replace("_", " ").capitalize() for status in STATUSES}
 STATUS_KIND = {
     "queued": "info",
     "running": "info",
@@ -104,6 +105,10 @@ def _countdown(moment: str, now: datetime) -> str:
     return "now" if seconds <= 0 else f"in {format_age(seconds)}"
 
 
+def _resets_soon(moment: str, now: datetime) -> bool:
+    return 0 < (datetime.fromisoformat(moment) - now).total_seconds() <= 3600
+
+
 def _prompt_preview(prompt: str) -> str:
     preview = " ".join(prompt.split())
     return f"{preview[:119].rstrip()}…" if len(preview) > 120 else preview
@@ -117,6 +122,7 @@ def tier_origin(job: Job) -> str:
 
 
 TEMPLATES.env.filters["countdown"] = _countdown
+TEMPLATES.env.filters["resets_soon"] = _resets_soon
 TEMPLATES.env.filters["prompt_preview"] = _prompt_preview
 
 
@@ -153,6 +159,7 @@ def _field(form: FormData, name: str) -> str:
 def web_router(deps: Gateway) -> APIRouter:
     router = APIRouter()
     local = partial(format_local, tz=deps.tz)
+    secure_cookie = False
 
     def session_id(request: Request) -> str | None:
         sid = request.cookies.get("ar_session")
@@ -335,9 +342,62 @@ def web_router(deps: Gateway) -> APIRouter:
             httponly=True,
             samesite="strict",
             path="/",
-            secure=False,
+            secure=secure_cookie,
             max_age=deps.config.panel_session_days * 86400,
         )
+        return response
+
+    @router.post("/theme")
+    async def post_theme(request: Request) -> Response:
+        sid = session_id(request)
+        form = await request.form()
+        if sid is not None:
+            if not deps.panel.csrf_ok(sid, _field(form, "csrf")):
+                return csrf_failed(request, sid)
+        else:
+            origin = request.headers.get("origin")
+            source = origin if origin is not None else request.headers.get("referer", "")
+            try:
+                ref = urlsplit(source)
+            except ValueError:
+                return PlainTextResponse("invalid origin", status_code=403)
+            # A TLS proxy may forward the request over HTTP while preserving Host.
+            if (
+                ref.scheme not in ("http", "https")
+                or ref.netloc.lower() != request.url.netloc.lower()
+                or not ref.hostname
+                or ref.username is not None
+                or not source.isprintable()
+                or " " in source
+                or "\\" in source
+                or (origin is not None and source.lower() != f"{ref.scheme}://{ref.netloc.lower()}")
+            ):
+                return PlainTextResponse("invalid origin", status_code=403)
+
+        theme = _field(form, "theme")
+        if theme not in ("light", "system", "dark"):
+            return PlainTextResponse("invalid theme", status_code=400)
+        path = _field(form, "return_to")
+        decoded = unquote(path)
+        if (
+            not path.startswith("/")
+            or decoded.startswith("//")
+            or "\\" in decoded
+            or not decoded.isprintable()
+        ):
+            path = "/"
+        response = RedirectResponse(path, status_code=303)
+        if theme == "system":
+            response.delete_cookie("ar_theme", httponly=True, samesite="lax", secure=secure_cookie)
+        else:
+            response.set_cookie(
+                "ar_theme",
+                theme,
+                max_age=31536000,
+                httponly=True,
+                samesite="lax",
+                secure=secure_cookie,
+            )
         return response
 
     @router.post("/logout")
@@ -461,6 +521,7 @@ def web_router(deps: Gateway) -> APIRouter:
             "sorts": JOB_SORTS,
             "sort_labels": JOB_SORT_LABELS,
             "status_kind": STATUS_KIND,
+            "status_labels": STATUS_LABELS,
             "local": local,
         }
         template = "_jobs.html" if fragment else "jobs.html"
@@ -677,7 +738,6 @@ def web_router(deps: Gateway) -> APIRouter:
             "recorded": recorded_line(request, snapshot),
             "usage_message": usage_message(request),
             "approvals": approval_items(),
-            "closed_pools": [pool for pool in snapshot["pools"] if pool["block"]],
         } | limits_context(request, snapshot)
         return render_page(request, "index.html", context, sid=sid, nav="limits")
 
@@ -832,6 +892,7 @@ def web_router(deps: Gateway) -> APIRouter:
             "live": live,
             "totals": job_totals(job, attempts),
             "status_kind": STATUS_KIND,
+            "status_labels": STATUS_LABELS,
             "caller": job.request.caller,
             "last_rating": deps.dispatcher.jobs.last_rating(job.id),
             "task_profile": deps.dispatcher.jobs.task_profile(

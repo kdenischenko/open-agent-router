@@ -314,12 +314,12 @@ def test_main_page_shows_closed_pools_and_awaiting_count(web, rig) -> None:
     response = web.get("/")
 
     assert response.status_code == 200
-    assert "Closed pools" in response.text
+    assert response.text.count('action="/pools/kimi-code/unblock"') == 1
     assert "Kimi Code" in response.text
     assert "limit reached" in response.text
     assert 'action="/pools/kimi-code/unblock"' in response.text
     assert "Unblock" in response.text
-    assert "Awaiting approval: 1" in response.text
+    assert "1 awaiting approval" in response.text
 
 
 def test_missing_job_returns_404(web) -> None:
@@ -642,7 +642,7 @@ def test_index_links_awaiting_approval(web, rig) -> None:
 
     text = web.get("/").text
 
-    assert re.search(r'<a href="/jobs"[^>]*>\s*Awaiting approval: 1\s*</a>', text)
+    assert re.search(r'<a href="/jobs"[^>]*>\s*1 awaiting approval\s*</a>', text)
 
 
 def test_api_rate_function_matches_endpoint(rig) -> None:

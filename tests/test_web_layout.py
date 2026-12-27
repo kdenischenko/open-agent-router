@@ -98,7 +98,7 @@ def test_badge_absent_when_nothing_awaits_approval(web) -> None:
     assert approval_badge(web.get("/").text) is None
 
 
-def test_badge_shows_visible_count_and_index_line_stays(web, rig) -> None:
+def test_badge_shows_visible_count_once(web, rig) -> None:
     rig.add_job("awaiting_approval")
     rig.add_job("awaiting_approval")
 
@@ -107,7 +107,7 @@ def test_badge_shows_visible_count_and_index_line_stays(web, rig) -> None:
     badge = approval_badge(text)
     assert badge is not None
     assert badge.group(1) == "2 awaiting approval"
-    assert "Awaiting approval: 2" in text
+    assert text.count("2 awaiting approval") == 1
 
 
 def test_badge_absent_when_dispatcher_is_off(client, tokens) -> None:
@@ -171,23 +171,11 @@ def test_app_css_keeps_hex_only_in_token_blocks() -> None:
     css = (PACKAGE / "static" / "app.css").read_text(encoding="utf-8")
     css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
 
-    media = re.search(r"@media\s*\([^)]*prefers-color-scheme[^)]*\)\s*\{", css)
-    assert media is not None
-    dark_root = re.search(r":root\s*\{", css[media.end() :])
-    assert dark_root is not None
-    dark_block = balanced_block(css, media.end() + dark_root.end() - 1)
-
-    light_root = re.search(r":root\s*\{", css)
-    assert light_root is not None
-    light_block = balanced_block(css, light_root.end() - 1)
-
+    block = token_block(css)
     for token in ("--color-bg:", "--color-accent:", "--color-danger:", "--color-backdrop:"):
-        assert token in light_block
-        assert token in dark_block
-    assert HEX_COLOUR.search(light_block)
-    assert HEX_COLOUR.search(dark_block)
-
-    rest = css.replace(light_block, "", 1).replace(dark_block, "", 1)
+        assert token in block
+    assert HEX_COLOUR.search(block)
+    rest = css.replace(block, "", 1)
     found = HEX_COLOUR.search(rest)
     assert found is None, f"hex colour {found.group(0)} outside the token blocks"
     function = re.search(r"\b(?:rgba?|hsla?)\(", rest)
@@ -232,20 +220,23 @@ def test_static_urls_carry_the_package_version(web: TestClient) -> None:
 # --- colour contrast of the theme tokens ----------------------------------------------------
 
 
+def token_block(css: str) -> str:
+    root = re.search(r":root\s*\{", css)
+    assert root is not None
+    return balanced_block(css, root.end() - 1)
+
+
 def theme_tokens() -> dict[str, dict[str, str]]:
     css = (PACKAGE / "static" / "app.css").read_text(encoding="utf-8")
-    css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
-    light_root = re.search(r":root\s*\{", css)
-    media = re.search(r"@media\s*\([^)]*prefers-color-scheme[^)]*\)\s*\{", css)
-    assert light_root is not None and media is not None
-    dark_root = re.search(r":root\s*\{", css[media.end() :])
-    assert dark_root is not None
-    blocks = {
-        "light": balanced_block(css, light_root.end() - 1),
-        "dark": balanced_block(css, media.end() + dark_root.end() - 1),
+    pattern = r"(--color-[\w-]+): light-dark\((#[\da-f]{6}), (#[\da-f]{6})\)"
+    block = token_block(css)
+    pairs = re.findall(pattern, block)
+    plain = dict(re.findall(r"(--color-[\w-]+): (#[\da-f]{6});", block))
+    assert plain == {key: light for key, light, _ in pairs}
+    return {
+        "light": {key: light for key, light, _ in pairs},
+        "dark": {key: dark for key, _, dark in pairs},
     }
-    pattern = re.compile(r"(--color-[\w-]+)\s*:\s*(#[0-9a-fA-F]{6})\b")
-    return {theme: dict(pattern.findall(block)) for theme, block in blocks.items()}
 
 
 def contrast(first: str, second: str) -> float:

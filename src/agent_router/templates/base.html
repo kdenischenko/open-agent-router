@@ -1,5 +1,7 @@
 <!doctype html>
-<html lang="en">
+{% set preference = request.cookies.get('ar_theme') %}
+{% set theme = preference if preference in ('light', 'dark') else 'system' %}
+<html lang="en" data-theme="{{ theme }}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -10,29 +12,41 @@
 </head>
 <body>
   <header>
-    <strong>agent-router</strong>
+    <strong><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+      <path d="M5 8v8m0-4h8q5 0 5-5"/><circle cx="5" cy="5" r="3"/><circle cx="5" cy="19" r="3"/><circle cx="18" cy="4" r="3"/>
+    </svg>agent-router</strong>
     {% if csrf %}
     <nav aria-label="Main navigation">
       <a href="/" class="nav-link"{% if nav == 'limits' %} aria-current="page"{% endif %}>Limits</a>
       <a href="/jobs" class="nav-link"{% if nav == 'jobs' %} aria-current="page"{% endif %}>Jobs</a>
       <a href="/calibrate" class="nav-link"{% if nav == 'calibrate' %} aria-current="page"{% endif %}>Calibrate</a>
       <a href="/settings" class="nav-link"{% if nav == 'settings' %} aria-current="page"{% endif %}>Settings</a>
-      {% if awaiting_count|default(none) is not none and awaiting_count > 0 %}
-      <a href="/jobs" class="approval-badge">{{ awaiting_display }} awaiting approval</a>
-      {% endif %}
-      {% if health %}
-      {% if health.status == 'ok' %}
-      <a class="health-link hint" href="/api/v1/health"><span class="health-dot" aria-hidden="true">●</span> all ok</a>
-      {% else %}
-      <a class="health-link status-badge status-badge--{{ 'danger' if health.status == 'fail' else 'warn' }}" href="/api/v1/health">Health: {% if health.fail %}{{ health.fail }} fail{% endif %}{% if health.fail and health.warn %} · {% endif %}{% if health.warn %}{{ health.warn }} warn{% endif %}</a>
-      {% endif %}
-      {% endif %}
-      <form method="post" action="/logout" class="inline">
-        <input type="hidden" name="csrf" value="{{ csrf }}">
-        <button type="submit">Log out</button>
-      </form>
+      <div class="chips">
+        {% if awaiting_count|default(none) is not none and awaiting_count > 0 %}
+        <a href="/jobs" class="approval-badge">{{ awaiting_display }} awaiting approval</a>
+        {% endif %}
+        {% if health %}
+        {% if health.status == 'ok' %}
+        <a class="health-link hint" href="/api/v1/health"><span class="health-dot" aria-hidden="true">●</span> all ok</a>
+        {% else %}
+        <a class="health-link status-badge status-badge--{{ 'danger' if health.status == 'fail' else 'warn' }}" href="/api/v1/health">Health: {% if health.fail %}{{ health.fail }} fail{% endif %}{% if health.fail and health.warn %} · {% endif %}{% if health.warn %}{{ health.warn }} warn{% endif %}</a>
+        {% endif %}
+        {% endif %}
+        <form method="post" action="/logout" class="inline">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <button type="submit">Log out</button>
+        </form>
+      </div>
     </nav>
     {% endif %}
+    <form method="post" action="/theme" class="theme" aria-label="Theme">
+      {% if csrf %}<input type="hidden" name="csrf" value="{{ csrf }}">{% endif %}
+      <input type="hidden" name="return_to" value="{{ request.url.path }}{% if request.url.query %}?{{ request.url.query }}{% endif %}">
+      <span>Theme</span>
+      {% for option in ('light', 'system', 'dark') %}
+      <button name="theme" value="{{ option }}" aria-pressed="{{ 'true' if theme == option else 'false' }}">{{ option|capitalize }}</button>
+      {% endfor %}
+    </form>
   </header>
   {% if drain and drain.status == 'draining' %}
   <section class="flash flash--warn" role="status" aria-label="Gateway draining">
@@ -83,7 +97,12 @@
   </details>
   {% endif %}
   <main>
-    <h1>{{ title }}</h1>
+    <div class="page-title">
+      <h1>{{ title }}</h1>
+      {% if csrf and request.url.path in ('/', '/jobs') %}
+      <a class="shortcut" href="/jobs/new">+ New job</a>
+      {% endif %}
+    </div>
     {% block content %}{% endblock %}
   </main>
 </body>

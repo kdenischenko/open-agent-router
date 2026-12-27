@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block content %}
-<section>
+<section class="panel confirmation">
   <h2>{{ heading }}</h2>
   <p>Job <a href="/jobs/{{ job.id }}"><code>{{ job.id }}</code></a>{% if job.approval_route %}, route <code>{{ job.approval_route }}</code>{% endif %}</p>
   <p>{{ text }}</p>

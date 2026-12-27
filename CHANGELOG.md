@@ -8,6 +8,9 @@ All notable changes are documented here. The format follows
 
 ### Changed
 
+- The web panel has a compact layout, mobile table cards and a Light / System / Dark
+  switch on every page, including login.
+
 - The Limits page answers with limits, jobs and closed pools; **Where to send now** and **Routes**
   load on demand in native disclosures, and advice polls only while open. The Settings page loads
   **Doctor findings** once after the page instead of running usage subprocesses before answering.

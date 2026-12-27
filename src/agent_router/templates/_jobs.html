@@ -1,101 +1,117 @@
-<div id="jobs">
-  {% if classifier %}
-  {% if classifier.votes == 0 %}
-  <p>
-    {% if classifier.compared %}
-    Classifier: {{ classifier.matched }} of {{ classifier.compared }} hints matched ({{ classifier.percent }}%)
-    {% else %}
-    Classifier: no comparisons yet
+{% macro job_row(job) %}
+  <li class="job-row" data-status="{{ job.status }}">
+    {% set project, worktree = job_project(job.repo_root|string if job.repo_root else none, job.request.cwd|string, job.worktree_project) %}
+    {% set preview = job.request.prompt|prompt_preview %}
+    <span class="status-badge status-badge--{{ status_kind.get(job.status, 'muted') }}">{{ status_labels[job.status] }}</span>
+    <div class="job-row__project-line">
+      <a class="job-row__project" href="/jobs?{{ {'project': project}|urlencode }}" title="{{ job.request.cwd }}">{{ project }}</a>
+      {% if worktree %}<span class="job-row__worktree">· {{ worktree }}</span>{% endif %}
+    </div>
+    <a href="/jobs/{{ job.id }}{% if listing.back_query %}?{{ listing.back_query }}{% endif %}" class="job-row__title">{{ preview or job.id }}</a>
+    {% if job.finished_at %}
+    <span class="job-row__duration"><span class="visually-hidden">Took: </span>{{ (job.finished_at - job.created_at).total_seconds()|age }}</span>
     {% endif %}
-    <span class="hint"> · no votes in the last {{ classifier.window }}</span>
-  </p>
-  {% elif classifier.status in ['warn', 'fail'] %}
-  <section class="panel classifier-panel">
-    <p>
-      Classifier <code>{{ classifier.model }}</code>:
-      {% if classifier.compared %}
-      {{ classifier.matched }} of {{ classifier.compared }} hints matched ({{ classifier.percent }}%)
-      {% else %}
-      no comparisons yet
+    <dl class="job-row__facts">
+      <div class="job-route"><dt>Route</dt><dd><code>{{ job.approval_route or job.route or 'not chosen yet' }}</code></dd></div>
+      {% if job.request.caller %}<div><dt>Caller</dt><dd>{{ job.request.caller }}</dd></div>{% endif %}
+      <div><dt>Created</dt><dd><time datetime="{{ job.created_at.isoformat() }}">{{ local(job.created_at) }}</time></dd></div>
+      <div class="job-row__id"><dt class="visually-hidden">Job ID</dt><dd><code>{{ job.id }}</code></dd></div>
+    </dl>
+    {% if job.reason %}<span class="job-row__reason" title="{{ job.reason }}"><span class="visually-hidden">Reason: </span>{{ job.reason }}</span>{% endif %}
+    {% if job.status in ['queued', 'awaiting_approval', 'running'] %}
+    <span class="job-row__actions">
+      {% if job.status == 'awaiting_approval' and job.approval_deadline %}
+      <time datetime="{{ job.approval_deadline.isoformat() }}" data-approval-countdown>{{ local(job.approval_deadline) }}</time>
       {% endif %}
-    </p>
-    <svg class="bar" viewBox="0 0 100 1" preserveAspectRatio="none" role="img" aria-label="{{ classifier.legend }}">
-      {% for segment in classifier.segments %}
-      <rect class="bar__seg bar__seg--{{ segment.kind }}" x="{{ segment.start }}" y="0" width="{{ segment.width }}" height="1"/>
-      {% endfor %}
-    </svg>
-    <p>{{ classifier.legend }}</p>
-    <p class="hint">{{ classifier.window }}: {{ classifier.votes }} votes, {{ classifier.failed_percent }}% failed · last successful vote:
-      {% if classifier.last_ok %}
-      {{ local(classifier.last_ok) }} ({{ classifier.last_ok_age }} ago)
-      {% else %}
-      never
+      {% if job.status == 'awaiting_approval' %}
+      <form method="post" action="/jobs/{{ job.id }}/approve" class="inline">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <button type="submit" aria-label="Approve job {{ job.id }} in {{ project }}">Approve</button>
+      </form>
+      <a href="/jobs/{{ job.id }}/deny" data-confirm-action="deny" aria-label="Deny job {{ job.id }} in {{ project }}">Deny</a>
       {% endif %}
-    </p>
-  </section>
-  {% else %}
-  <p>
-    {% if classifier.compared %}
-    Classifier: {{ classifier.matched }} of {{ classifier.compared }} hints matched ({{ classifier.percent }}%)
-    {% else %}
-    Classifier: no comparisons yet
-    {% endif %}
-    <span class="hint"> · {{ classifier.window }}: {{ classifier.ok }} ok / {{ classifier.errors }} errors ({{ classifier.error_percent }}%) · last ok
-      {% if classifier.last_ok %}{{ classifier.last_ok_age }} ago{% else %}never{% endif %}
+      <a href="/jobs/{{ job.id }}/cancel" data-confirm-action="cancel" aria-label="Cancel job {{ job.id }} in {{ project }}">Cancel</a>
     </span>
-  </p>
-  {% endif %}
-  {% endif %}
-  {% if tasks_disabled %}
-  <p>Jobs are disabled: the job dispatcher is not running.</p>
-  {% elif not jobs and filters %}
-  <p class="empty">No jobs match these filters. <a href="/jobs">Clear filters</a></p>
-  {% elif not jobs %}
-  <p class="empty">No jobs yet.</p>
-  {% else %}
-  <p class="job-count">Jobs {{ listing.first }}–{{ listing.last }} of {{ listing.total }}</p>
-  <ul class="job-rows">
-    {% for job in jobs %}
-    <li class="job-row" data-status="{{ job.status }}">
-      {% set project, worktree = job_project(job.repo_root|string if job.repo_root else none, job.request.cwd|string, job.worktree_project) %}
-      {% set preview = job.request.prompt|prompt_preview %}
-      <span class="status-badge status-badge--{{ status_kind.get(job.status, 'muted') }}">{{ job.status }}</span>
-      <div class="job-row__project-line">
-        <a class="job-row__project" href="/jobs?{{ {'project': project}|urlencode }}" title="{{ job.request.cwd }}">{{ project }}</a>
-        {% if worktree %}<span class="job-row__worktree">· {{ worktree }}</span>{% endif %}
-      </div>
-      <a href="/jobs/{{ job.id }}{% if listing.back_query %}?{{ listing.back_query }}{% endif %}" class="job-row__title">{{ preview or job.id }}</a>
-      {% if job.finished_at %}
-      <span class="job-row__duration"><span class="visually-hidden">Took: </span>{{ (job.finished_at - job.created_at).total_seconds()|age }}</span>
-      {% endif %}
-      <dl class="job-row__facts">
-        <div><dt>Route</dt><dd><code>{{ job.approval_route or job.route or 'not chosen yet' }}</code></dd></div>
-        {% if job.request.caller %}<div><dt>Caller</dt><dd>{{ job.request.caller }}</dd></div>{% endif %}
-        <div><dt>Created</dt><dd><time datetime="{{ job.created_at.isoformat() }}">{{ local(job.created_at) }}</time></dd></div>
-        <div class="job-row__id"><dt class="visually-hidden">Job ID</dt><dd><code>{{ job.id }}</code></dd></div>
-      </dl>
-      {% if job.reason %}<span class="job-row__reason" title="{{ job.reason }}"><span class="visually-hidden">Reason: </span>{{ job.reason }}</span>{% endif %}
-      {% if job.status in ['queued', 'awaiting_approval', 'running'] %}
-      <span class="job-row__actions">
-        {% if job.status == 'awaiting_approval' %}
-        <form method="post" action="/jobs/{{ job.id }}/approve" class="inline">
-          <input type="hidden" name="csrf" value="{{ csrf }}">
-          <button type="submit" aria-label="Approve job {{ job.id }} in {{ project }}">Approve</button>
-        </form>
-        <a href="/jobs/{{ job.id }}/deny" data-confirm-action="deny" aria-label="Deny job {{ job.id }} in {{ project }}">Deny</a>
-        {% endif %}
-        <a href="/jobs/{{ job.id }}/cancel" data-confirm-action="cancel" aria-label="Cancel job {{ job.id }} in {{ project }}">Cancel</a>
-      </span>
-      {% endif %}
-    </li>
-    {% endfor %}
+    {% endif %}
+  </li>
+{% endmacro %}
+<div id="jobs">
+  {% if jobs %}
+  {% set pending = jobs|selectattr('status', 'equalto', 'awaiting_approval')|list %}
+  {% if pending %}
+  <ul class="job-rows decisions">
+    {% for job in pending %}{{ job_row(job) }}{% endfor %}
   </ul>
-  {% if listing.pages > 1 %}
-  <nav class="pager" aria-label="Job list pages">
-    {% if listing.prev_href %}<a href="{{ listing.prev_href }}" rel="prev">Previous</a>{% endif %}
-    <span>Page {{ listing.page }} of {{ listing.pages }}</span>
-    {% if listing.next_href %}<a href="{{ listing.next_href }}" rel="next">Next</a>{% endif %}
-  </nav>
   {% endif %}
   {% endif %}
+  <div class="results">
+    {% if classifier %}
+    {% if classifier.votes == 0 %}
+    <p>
+      {% if classifier.compared %}
+      Classifier: {{ classifier.matched }} of {{ classifier.compared }} hints matched ({{ classifier.percent }}%)
+      {% else %}
+      Classifier: no comparisons yet
+      {% endif %}
+      <span class="hint"> · no votes in the last {{ classifier.window }}</span>
+    </p>
+    {% elif classifier.status in ['warn', 'fail'] %}
+    <section class="panel classifier-panel">
+      <p>
+        Classifier <code>{{ classifier.model }}</code>:
+        {% if classifier.compared %}
+        {{ classifier.matched }} of {{ classifier.compared }} hints matched ({{ classifier.percent }}%)
+        {% else %}
+        no comparisons yet
+        {% endif %}
+      </p>
+      <svg class="bar" viewBox="0 0 100 1" preserveAspectRatio="none" role="img" aria-label="{{ classifier.legend }}">
+        {% for segment in classifier.segments %}
+        <rect class="bar__seg bar__seg--{{ segment.kind }}" x="{{ segment.start }}" y="0" width="{{ segment.width }}" height="1"/>
+        {% endfor %}
+      </svg>
+      <p>{{ classifier.legend }}</p>
+      <p class="hint">{{ classifier.window }}: {{ classifier.votes }} votes, {{ classifier.failed_percent }}% failed · last successful vote:
+        {% if classifier.last_ok %}
+        {{ local(classifier.last_ok) }} ({{ classifier.last_ok_age }} ago)
+        {% else %}
+        never
+        {% endif %}
+      </p>
+    </section>
+    {% else %}
+    <p>
+      {% if classifier.compared %}
+      Classifier: {{ classifier.matched }} of {{ classifier.compared }} hints matched ({{ classifier.percent }}%)
+      {% else %}
+      Classifier: no comparisons yet
+      {% endif %}
+      <span class="hint"> · {{ classifier.window }}: {{ classifier.ok }} ok / {{ classifier.errors }} errors ({{ classifier.error_percent }}%) · last ok
+        {% if classifier.last_ok %}{{ classifier.last_ok_age }} ago{% else %}never{% endif %}
+      </span>
+    </p>
+    {% endif %}
+    {% endif %}
+    {% if tasks_disabled %}
+    <p>Jobs are disabled: the job dispatcher is not running.</p>
+    {% elif not jobs and filters %}
+    <p class="empty">No jobs match these filters. <a href="/jobs">Clear filters</a></p>
+    {% elif not jobs %}
+    <p class="empty">No jobs yet.</p>
+    {% else %}
+    <p class="job-count">Jobs {{ listing.first }}–{{ listing.last }} of {{ listing.total }}</p>
+    <ul class="job-rows">
+      {% for job in jobs if job.status != 'awaiting_approval' %}
+      {{ job_row(job) }}
+      {% endfor %}
+    </ul>
+    {% if listing.pages > 1 %}
+    <nav class="pager" aria-label="Job list pages">
+      {% if listing.prev_href %}<a href="{{ listing.prev_href }}" rel="prev">Previous</a>{% endif %}
+      <span>Page {{ listing.page }} of {{ listing.pages }}</span>
+      {% if listing.next_href %}<a href="{{ listing.next_href }}" rel="next">Next</a>{% endif %}
+    </nav>
+    {% endif %}
+    {% endif %}
+  </div>
 </div>
