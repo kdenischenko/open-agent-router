@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from agent_router.api import create_app
 from agent_router.events import EventBus
 from agent_router.jobstore import SqliteJobStore
-from agent_router.service import build_dispatcher
+from agent_router.service import Gateway, build_dispatcher
 from agent_router.store import SqliteStore
 from helpers import BASE_URL
 from test_jobstore_route_samples import make_attempt, make_job, rate
@@ -174,6 +174,23 @@ def test_advice_fragment_requires_session(client):
     response = client.get("/fragments/advice", follow_redirects=False)
     assert response.status_code == 303
     assert response.headers["location"] == "/login"
+
+
+def test_advice_fragment_builds_route_views_once(client, tokens, monkeypatch):
+    original = Gateway.views
+    calls = 0
+
+    def counted(self):
+        nonlocal calls
+        calls += 1
+        return original(self)
+
+    monkeypatch.setattr(Gateway, "views", counted)
+    authenticated_client(client, tokens)
+    response = client.get("/fragments/advice")
+
+    assert response.status_code == 200
+    assert calls == 1
 
 
 FRAME_NOTE = "tier frame: no route of the job's own tier was free, so the job runs one tier up"

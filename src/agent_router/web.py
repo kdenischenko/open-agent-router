@@ -607,8 +607,9 @@ def web_router(deps: Gateway) -> APIRouter:
         }
 
     def advice_context(snapshot: dict) -> dict:
+        decisions_by_tier = deps.advise_tiers(TIERS)
         decisions = [
-            decision_json(tier, deps.advise(tier, None)) | {"title": TIER_TITLES[tier]}
+            decision_json(tier, decisions_by_tier[tier]) | {"title": TIER_TITLES[tier]}
             for tier in TIERS
         ]
         return {
