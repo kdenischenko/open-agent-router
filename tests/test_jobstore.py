@@ -201,6 +201,24 @@ def test_model_unavailable_marks_survive_reopen_and_expire(tmp_path: Path) -> No
         reopened.close()
 
 
+def test_active_model_unavailable_without_expired_marks_does_not_write(jobstore) -> None:
+    until = T0 + timedelta(minutes=30)
+    jobstore.mark_model_unavailable("a/main", "model-x", T0, until)
+    conn = jobstore._store.connection()
+    statements: list[str] = []
+    conn.set_trace_callback(statements.append)
+    before = conn.total_changes
+    try:
+        active = jobstore.active_model_unavailable(T0)
+    finally:
+        conn.set_trace_callback(None)
+
+    assert active == {("a/main", "model-x"): until}
+    assert conn.total_changes == before
+    assert "BEGIN IMMEDIATE" not in statements
+    assert not any(statement.startswith("DELETE") for statement in statements)
+
+
 def test_model_unavailable_mark_is_cleared_per_route_and_model(jobstore) -> None:
     until = T0 + timedelta(minutes=30)
     jobstore.mark_model_unavailable("a/main", "model-x", T0, until)

@@ -2008,14 +2008,14 @@ class SqliteJobStore:
 
     def active_model_unavailable(self, now: datetime) -> dict[tuple[str, str], datetime]:
         moment = to_us(now)
-        with self._store.transaction() as conn:
-            conn.execute("DELETE FROM model_unavailable_marks WHERE until <= ?", (moment,))
-            rows = conn.execute(
-                "SELECT route, model, until FROM model_unavailable_marks WHERE until > ?"
-                " ORDER BY route, model",
-                (moment,),
-            ).fetchall()
-        return {(route, model): from_us(until) for route, model, until in rows}
+        conn = self._store.connection()
+        query = "SELECT route, model, until FROM model_unavailable_marks ORDER BY route, model"
+        rows = conn.execute(query).fetchall()
+        if any(until <= moment for _, _, until in rows):
+            with self._store.transaction() as conn:
+                conn.execute("DELETE FROM model_unavailable_marks WHERE until <= ?", (moment,))
+                rows = conn.execute(query).fetchall()
+        return {(route, model): from_us(until) for route, model, until in rows if until > moment}
 
     # --- pool blocks ------------------------------------------------------------
 
