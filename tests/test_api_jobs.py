@@ -492,7 +492,12 @@ def test_submit_stores_caller_task_profile_and_resolved_brief(api, rig) -> None:
         rig,
         prompt="Implement the change described in docs/brief.md",
         cwd=cwd,
-        task_profile={"work": "implement", "skills": ["python", "testing"], "scope": "multi_file"},
+        task_profile={
+            "work": "implement",
+            "skills": ["python", "testing"],
+            "scope": "multi_file",
+            "domain": "code",
+        },
     )
 
     response = api.get(f"/api/v1/jobs/{job_id}", headers=cl(rig))
@@ -502,6 +507,10 @@ def test_submit_stores_caller_task_profile_and_resolved_brief(api, rig) -> None:
     assert profile["work"] == "implement"
     assert profile["skills"] == ["python", "testing"]
     assert profile["scope"] == "multi_file"
+    assert profile["domain"] == "code"
+    assert profile["domain_source"] == "caller"
+    assert profile["domain_confidence"] is None
+    assert profile["domain_reason"] is None
     assert profile["source"] == "caller"
     assert profile["taxonomy_version"] == "1"
     assert profile["brief_resolved"] == "all"
@@ -565,6 +574,8 @@ def test_slow_profile_extractor_does_not_delay_submit(api, rig) -> None:
         ({"work": "fix", "skills": ["a"] * 7}, "skills"),
         ({"work": "fix", "skills": [], "scope": "directory"}, "scope"),
         ({"work": "fix", "skills": [], "source": "extractor"}, "unknown"),
+        ({"work": "fix", "skills": [], "domain": "visual"}, "domain"),
+        ({"work": "fix", "skills": [], "domain": "code", "domain_confidence": 1.1}, "confidence"),
     ],
 )
 def test_submit_rejects_invalid_task_profile(api, rig, profile, message) -> None:

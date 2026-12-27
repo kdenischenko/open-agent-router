@@ -311,9 +311,11 @@ shows where its tier came from. Configuration examples, what the classifier rece
 results are in
 [docs/CLASSIFIER.md](https://github.com/kdenischenko/open-agent-router/blob/main/docs/CLASSIFIER.md).
 
-Independent of tier classification, the gateway records a shadow task profile (`work`, skill tags
-and scope) and resolves bounded local Markdown briefs. Local rules and optional parallel OpenAI-compatible extractors profile every job. This is observation
-data and never affects routing. See
+Independent of tier classification, the gateway records a shadow task profile (`work`, skill tags,
+scope and a `code`, `interface`, `text`, `analysis` or `other` domain) and resolves bounded local
+Markdown briefs. Local rules and optional parallel OpenAI-compatible extractors profile every job;
+the domain comes only from a caller or extractor, with a configurable confidence floor. This is
+observation data and never affects routing. See
 [docs/TASK_PROFILE.md](https://github.com/kdenischenko/open-agent-router/blob/main/docs/TASK_PROFILE.md).
 
 ## Dashboard
@@ -359,8 +361,8 @@ with a login link instead.
   new job's page; a route with `confirm = true` still waits for approval before the job runs.
 - **Job page** — refreshes itself while the job runs; shows the tier and where it came from
   (caller, vote, triage or fallback), attempt, token, cost and duration totals, a per-attempt
-  timeline, the error, and the prompt, final text and per-attempt output in expandable blocks
-  with copy buttons; lets you rate a finished job. An isolated write also
+  timeline, the error, task domain with its source, confidence and reason, and the prompt, final
+  text and per-attempt output in expandable blocks with copy buttons; lets you rate a finished job. An isolated write also
   shows its worktree path, branch and base commit. An unknown job id returns
   a 404 page with a **Back to jobs** link.
 - **Calibrate** — record what your subscription page shows. Errors are shown per field and,
@@ -434,7 +436,7 @@ option.
 | `calibrate POOL WINDOW PERCENT` | Record the usage your subscription shows; `--resets-at` or `--resets-in 10d` sets the reset of a fixed window, a rolling window takes none (admin token) |
 | `usage refresh [POOL]` | Read the usage sources now and record what they report; without a pool every pool with a source outside `manual` mode is read, and a pool read within the last 60 s is skipped; shows elapsed progress and waits up to 65 s per eligible pool, exiting `4` after a responsive follow-up if the read may still be running (admin token) |
 | `unblock POOL` | Remove a pool block set after a limit hit (admin token) |
-| `run [TEXT]` | Submit a job and wait up to 100 s; `--no-wait` prints the job id, `-` reads the prompt from stdin; `--mode write --worktree` runs in a new branch and isolated git worktree; without `--route` the gateway alone picks the route, `--route ROUTE` pins it (excluding pools or preferring routes is rejected with `routing_override`: pin a route instead), `--kind KIND` marks the job as `code`, `review`, `research` or `other`, `--structured-findings` opts a review into typed findings and evidence counts, `--work`, repeated `--skill` and `--scope` declare a shadow task profile without changing routing, `--review-of JOB` submits a review kept off the model and pool that wrote the code, `--request-id ID` makes a repeated submit return the existing job |
+| `run [TEXT]` | Submit a job and wait up to 100 s; `--no-wait` prints the job id, `-` reads the prompt from stdin; `--mode write --worktree` runs in a new branch and isolated git worktree; without `--route` the gateway alone picks the route, `--route ROUTE` pins it (excluding pools or preferring routes is rejected with `routing_override`: pin a route instead), `--kind KIND` marks the job as `code`, `review`, `research` or `other`, `--structured-findings` opts a review into typed findings and evidence counts, `--work`, repeated `--skill`, `--scope` and `--domain` declare a shadow task profile without changing routing, `--review-of JOB` submits a review kept off the model and pool that wrote the code, `--request-id ID` makes a repeated submit return the existing job |
 | `wait JOB_ID` | Wait for a job and print its result; retries for up to 10 s while the gateway restarts |
 | `logs JOB_ID` | Print the live output of the running attempt (route, elapsed time, last sign of life, tail of the attempt log); `--follow` keeps printing new lines until the job ends |
 | `result [JOB_ID]` | Print the status and result of a job without waiting. Use `--request-id ID` to look up an existing job by its submit key. `--verbose` includes all shadow profiles |

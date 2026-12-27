@@ -7,6 +7,12 @@
     <li>Caller: {{ caller or '—' }}</li>
     <li>Mode: {{ job.request.mode }}</li>
     <li>Tier: {{ job.tier or '—' }} ({{ tier_origin }})</li>
+    {% if task_profile and task_profile.profile.domain %}
+    <li>Task domain: {{ task_profile.profile.domain }}</li>
+    <li>Domain source: {{ task_profile.profile.domain_source or '—' }}</li>
+    <li>Domain confidence: {{ task_profile.profile.domain_confidence if task_profile.profile.domain_confidence is not none else '—' }}</li>
+    <li>Domain reason: {{ task_profile.profile.domain_reason or '—' }}</li>
+    {% endif %}
     <li>Directory: {{ job.request.cwd }}</li>
     {% if job.worktree_path %}
     <li>Worktree: <code>{{ job.worktree_path }}</code></li>

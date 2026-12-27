@@ -1,8 +1,17 @@
 # Task profile
 
 The gateway records a shadow profile for each submitted job: the kind of work (`work`), up to six
-skill tags, and an optional scope. Profiles are observation data only. They do not change the tier,
-score, route choice, or execution of a job.
+skill tags, an optional scope, and a task `domain` with its source, confidence and reason. Profiles
+are observation data only. They do not change the tier, score, route choice, or execution of a job.
+
+The domain vocabulary is closed:
+
+- `code` — logic, backend and scripts;
+- `interface` — UI, game-screen and dashboard design and implementation, including layout, styles,
+  assets and animation;
+- `text` — writing and editing in a natural language;
+- `analysis` — research, data and comparison;
+- `other` — none of the four, or the gateway is not sure.
 
 ## Declaring a profile
 
@@ -13,21 +22,24 @@ The HTTP `POST /api/v1/jobs` body, the MCP `submit_job` tool, and the CLI accept
 {
   "work": "fix",
   "skills": ["python", "testing"],
-  "scope": "multi_file"
+  "scope": "multi_file",
+  "domain": "code"
 }
 ```
 
 `work` is one of `implement`, `fix`, `refactor`, `review`, `research`, `content`, `ops`, or `smoke`.
 A skill is a distinct lowercase tag matching `[a-z0-9-]{1,32}`; unknown specialty tags are allowed.
-`scope` is `single_file`, `multi_file`, or `multi_module`, and may be omitted. The gateway assigns
-`source = "caller"` and the current taxonomy version. Invalid declarations are rejected with
-`422 bad_task_profile`.
+`scope` is `single_file`, `multi_file`, or `multi_module`, and may be omitted. `domain` may also be
+omitted; the HTTP declaration accepts an optional numeric `domain_confidence` from 0 to 1. The
+gateway assigns `source = "caller"`, `domain_source = "caller"` when a domain is declared, and the
+current taxonomy version. Invalid declarations, including a domain outside the vocabulary or a
+confidence outside 0–1, are rejected with `422 bad_task_profile`.
 
 CLI example:
 
 ```bash
 agent-router run --work fix --skill python --skill testing --scope multi_file \
-  "Repair the failing parser tests"
+  --domain code "Repair the failing parser tests"
 ```
 
 ## Automatic extraction
@@ -39,6 +51,7 @@ resolved brief. One slow provider does not hold up the others or occupy a job ex
 ```toml
 [task_profile]
 primary = "local"
+domain_confidence_floor = 0.6
 
 [[task_profile.extractors]]
 id = "local"
@@ -59,6 +72,8 @@ timeout_s = 8
 Extractor IDs must be unique. The gateway reserves `rules` and `caller`. The first entry
 is primary by default. A single extractor can still be configured by placing its fields
 directly in `[task_profile]`, with the implicit ID `default`.
+`domain_confidence_floor` is a number from 0 to 1 and defaults to 0.6. It applies to the selected
+extractor answer, never to a caller declaration.
 
 The gateway posts to `{url}/chat/completions` with a strict JSON schema, temperature zero, the
 prompt limited to 6,000 characters and the resolved brief limited to 3,000. The API key is read
@@ -66,10 +81,16 @@ from the named environment variable on every call and is never stored. A stable
 `x-opencode-session: task-profile-<job-id>` header is included, as required by OpenCode Go. Remote
 URLs must use HTTPS and name a key variable; loopback URLs may omit it.
 
+The strict schema requires `work`, `skills`, `scope`, `domain` and `domain_confidence`. The prompt
+gives all five domain definitions. A domain outside the vocabulary or a non-numeric confidence
+outside 0–1 is refused as `bad_answer`, just like malformed JSON.
+
 A successful model answer has `source = "extractor"`. Timeout, HTTP failure, malformed JSON, a
 missing key or another extractor failure produces the rules profile instead and records the error
-code (`timeout`, `http_<status>`, `bad_answer`, `no_api_key`, or `unavailable`) plus latency. None
-of these failures rejects or delays the job. The model receives task text, so configure a cloud
+code (`timeout`, `http_<status>`, `bad_answer`, `no_api_key`, or `unavailable`) plus latency. Rules
+still determine `work`, skills and scope, but there is deliberately no word-match domain fallback:
+such a row has `domain = "other"`, `domain_source = "rules"` and `domain_reason = "no_extractor"`.
+None of these failures rejects or delays the job. The model receives task text, so configure a cloud
 extractor only for jobs whose prompt and brief may be sent to that provider.
 
 ## Local Markdown briefs
@@ -86,20 +107,33 @@ normal job purge.
 
 `GET /api/v1/jobs/{id}` and `agent-router result <id> --json` include `task_profile` when it is
 available. Selection prefers the caller, a successful primary, the first other successful
-extractor in configuration order, then rules. Request `GET /api/v1/jobs/{id}?verbose=true` or run
-`agent-router result <id> --verbose` to see all rows. With `--verbose --json`, they appear in
-`task_profiles`.
+extractor in configuration order, then rules. The domain is resolved independently, so a caller
+who declares only `work` can still receive an extractor's domain. A declared domain wins outright.
+Otherwise the first successful extractor in that order supplies the candidate. If successful
+extractor domains differ, the selected domain is `other` with reason `disagreement`; if the
+candidate's confidence is below the configured floor, it is `other` with `low_confidence`. When no
+extractor answers successfully, it is `other` with `no_extractor`. The selected record includes
+`domain`, `domain_source` (`caller`, the extractor ID, or `rules`), `domain_confidence` and
+`domain_reason`; the job page shows all four.
+
+Request `GET /api/v1/jobs/{id}?verbose=true` or run `agent-router result <id> --verbose` to see the
+raw rows used for these decisions. With `--verbose --json`, they appear in `task_profiles`. Rows
+from a database written before schema 21 have a missing (`null`) domain, source, confidence and
+reason.
 
 ## Report
 
-`agent-router profile report` shows distributions of `work`, skills and source, followed by
+`agent-router profile report` shows distributions of `work`, skills, source and domain, the share
+of `other` and its reasons, and the configured `task_profile.domain_confidence_floor`, followed by
 outcomes for each model family × work cell. `--json` returns the same aggregates for offline
-analysis.
+analysis: `domain`, `domain_other.share`, `domain_other.reasons` and `domain_confidence_floor`.
+Older rows with a missing domain are left out of the domain totals and the `other` share.
 
 The distributions count each job once. Extractor statistics give the error and timeout shares
 and median latency in milliseconds. Each pair is compared on jobs with both successful profiles.
 Work agreement uses exact matches. Skill agreement is mean Jaccard similarity, with two empty
-sets counting as a match.
+sets counting as a match. Domain agreement is also an exact match, but its `domain_n` and
+`domain_agreement` use only jobs where both extractors named a domain other than `other`.
 
 Each outcome has `n`, `rated_n`, `good_share`, `technical_failures` and
 `technical_failure_share`. Quality and reliability are deliberately separate: `good_share` uses

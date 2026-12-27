@@ -332,8 +332,9 @@ block rather than dropping only that finding.
 - `kind` marks what the job is for: `code`, `review`, `research` or `other`. A review does
   not need it set by hand: `review_of` sets `kind=review` itself. The classifier votes only on
   the tier and never supplies this kind.
-- `task_profile` optionally declares `work`, 0–6 lowercase skill tags and `scope` for shadow
-  metrics. It is independent of `kind` and never changes routing; invalid values are rejected.
+- `task_profile` optionally declares `work`, 0–6 lowercase skill tags, `scope` and a `domain`
+  (`code`, `interface`, `text`, `analysis` or `other`) for shadow metrics. It is independent of
+  `kind` and never changes routing; invalid values are rejected.
 - `review_of` is the id of a job whose result the new job reviews; `submit_job` then sends
   `kind=review`. The review never runs on the model group or pool that wrote the code — advice
   marks those routes `author of reviewed job`. When nothing else is eligible, the review runs

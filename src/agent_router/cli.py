@@ -734,7 +734,13 @@ def profile_report(
     store = open_store(config.storage, home)
     try:
         jobs = open_jobstore(config.storage, home, store)
-        result = task_profile_report.build(jobs.task_profile_samples(), config.routes)
+        result = task_profile_report.build(
+            jobs.task_profile_samples(
+                domain_confidence_floor=config.task_profile.domain_confidence_floor
+            ),
+            config.routes,
+            domain_confidence_floor=config.task_profile.domain_confidence_floor,
+        )
         records = jobs.profile_records() if hasattr(jobs, "profile_records") else []
         result.update(task_profile_report.compare(records))
     finally:
@@ -742,6 +748,10 @@ def profile_report(
     if as_json:
         typer.echo(json.dumps(result, ensure_ascii=False))
         return
+    typer.echo(
+        "Domain confidence floor: task_profile.domain_confidence_floor = "
+        f"{result['domain_confidence_floor']}"
+    )
     if not result["profiles"]:
         typer.echo("no task profiles yet")
         return
@@ -749,6 +759,14 @@ def profile_report(
     _profile_distribution("Work", result["work"])
     _profile_distribution("Skills", result["skills"])
     _profile_distribution("Source", result["source"])
+    _profile_distribution("Domain", result["domain"])
+    other_share = result["domain_other"]["share"]
+    typer.echo(
+        f"Other domain share: {other_share:.1%}"
+        if other_share is not None
+        else "Other domain share: -"
+    )
+    _profile_distribution("Other domain reasons", result["domain_other"]["reasons"])
     for row in result["extractors"]:
         latency = row["median_latency_ms"]
         typer.echo(
@@ -756,9 +774,16 @@ def profile_report(
             f"timeouts {row['timeout_share']:.1%}, median latency {latency} ms"
         )
     for row in result["agreement"]:
+        domain = ""
+        if row["domain_n"]:
+            domain = (
+                f", domain agreement {row['domain_agreement']:.1%} "
+                f"({row['domain_n']} comparable jobs)"
+            )
         typer.echo(
             f"{row['left']} / {row['right']}: n={row['n']}, "
             f"work agreement {row['work_agreement']:.1%}, skill Jaccard {row['skills_jaccard']:.3f}"
+            f"{domain}"
         )
     for row in result["outcomes"]:
         good = "-"

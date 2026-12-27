@@ -671,9 +671,15 @@ and `scope` of the profile the job shows, each with an explicit bucket for a mis
 
 Rules profile every job at submission. Each cloud extractor gets its own bounded queue.
 The job detail selects a single profile from the persisted rows by caller declaration,
-successful primary, remaining successful extractors in configuration order, then rules.
-See [Task profiles](TASK_PROFILE.md) for collection limits, report definitions and the issue plan
-block.
+successful primary, remaining successful extractors in configuration order, then rules. Its domain
+is resolved independently from a caller declaration or the same extractor order. Extractor answers
+must agree and the selected answer must meet `task_profile.domain_confidence_floor` (default 0.6);
+disagreement and lower confidence produce `other` with the corresponding reason. If no extractor
+answers, rules still supply `work`, skills and scope, while the domain is `other` with
+`no_extractor`. The domain, its source, confidence and reason are observation fields only: route
+selection, scoring and tier classification never read them. Raw extractor rows remain available for
+pairwise domain agreement in the profile report. See [Task profiles](TASK_PROFILE.md) for the
+vocabulary, collection limits, report definitions and the issue plan block.
 
 ## Shadow cost optimizer
 

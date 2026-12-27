@@ -5,7 +5,8 @@ from __future__ import annotations
 import hashlib
 import os
 import re
-from dataclasses import dataclass
+from collections.abc import Iterable
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -13,7 +14,10 @@ TAXONOMY_VERSION = "1"
 RULES_VERSION = "rules-v1"
 CALLER_VERSION = "caller-v1"
 BRIEF_LIMIT_CHARS = 12_000
+DEFAULT_DOMAIN_CONFIDENCE_FLOOR = 0.6
 
+DOMAIN_VALUES = ("code", "interface", "text", "analysis", "other")
+DOMAIN_REASON_VALUES = ("no_extractor", "disagreement", "low_confidence")
 WORK_VALUES = (
     "implement",
     "fix",
@@ -56,6 +60,8 @@ SKILL_VOCABULARY = (
 
 Work = Literal["implement", "fix", "refactor", "review", "research", "content", "ops", "smoke"]
 Scope = Literal["single_file", "multi_file", "multi_module"]
+Domain = Literal["code", "interface", "text", "analysis", "other"]
+DomainReason = Literal["no_extractor", "disagreement", "low_confidence"]
 ProfileSource = Literal["caller", "extractor", "rules"]
 BriefResolved = Literal["all", "partial", "none"]
 
@@ -78,6 +84,10 @@ class TaskProfile:
     scope: Scope | None = None
     source: ProfileSource = "caller"
     taxonomy_version: str = TAXONOMY_VERSION
+    domain: Domain | None = None
+    domain_source: str | None = None
+    domain_confidence: float | None = None
+    domain_reason: DomainReason | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "skills", tuple(self.skills))
@@ -94,6 +104,26 @@ class TaskProfile:
             raise ProfileError(f"task_profile.source: unknown source: {self.source}")
         if self.taxonomy_version != TAXONOMY_VERSION:
             raise ProfileError(f"task_profile.taxonomy_version: expected {TAXONOMY_VERSION}")
+        if self.domain is not None and self.domain not in DOMAIN_VALUES:
+            raise ProfileError(f"task_profile.domain: unknown domain: {self.domain}")
+        confidence = self.domain_confidence
+        if confidence is not None:
+            if (
+                isinstance(confidence, bool)
+                or not isinstance(confidence, int | float)
+                or not 0.0 <= confidence <= 1.0
+            ):
+                raise ProfileError("task_profile.domain_confidence: expected a number from 0 to 1")
+            object.__setattr__(self, "domain_confidence", float(confidence))
+        if self.domain is None and (confidence is not None or self.domain_reason is not None):
+            raise ProfileError("task_profile.domain: required with domain confidence or reason")
+        if self.domain_reason is not None:
+            if self.domain_reason not in DOMAIN_REASON_VALUES:
+                raise ProfileError(
+                    f"task_profile.domain_reason: unknown reason: {self.domain_reason}"
+                )
+            if self.domain != "other":
+                raise ProfileError("task_profile.domain_reason: expected domain other")
 
 
 @dataclass(frozen=True)
@@ -126,9 +156,14 @@ def declared_profile(raw: Any, *, source: ProfileSource = "caller") -> TaskProfi
     """Validate the public declaration shape and assign its trusted source and version."""
     if not isinstance(raw, dict):
         raise ProfileError("task_profile: expected an object")
-    unknown = set(raw) - {"work", "skills", "scope"}
+    unknown = set(raw) - {"work", "skills", "scope", "domain", "domain_confidence"}
     if unknown:
         raise ProfileError(f"task_profile.{sorted(unknown)[0]}: unknown key")
+    if source == "extractor":
+        if raw.get("domain") is None:
+            raise ProfileError("task_profile.domain: required")
+        if raw.get("domain_confidence") is None:
+            raise ProfileError("task_profile.domain_confidence: required")
     skills = raw.get("skills", [])
     if not isinstance(skills, list):
         raise ProfileError("task_profile.skills: expected a list of tags")
@@ -138,6 +173,9 @@ def declared_profile(raw: Any, *, source: ProfileSource = "caller") -> TaskProfi
         scope=raw.get("scope"),
         source=source,
         taxonomy_version=TAXONOMY_VERSION,
+        domain=raw.get("domain"),
+        domain_source=source if raw.get("domain") is not None else None,
+        domain_confidence=raw.get("domain_confidence"),
     )
 
 
@@ -148,6 +186,10 @@ def profile_json(record: TaskProfileRecord) -> dict[str, Any]:
         "work": profile.work,
         "skills": list(profile.skills),
         "scope": profile.scope,
+        "domain": profile.domain,
+        "domain_source": profile.domain_source,
+        "domain_confidence": profile.domain_confidence,
+        "domain_reason": profile.domain_reason,
         "source": profile.source,
         "taxonomy_version": profile.taxonomy_version,
         "extractor_version": record.extractor_version,
@@ -168,6 +210,73 @@ def caller_record(job_id: str, profile: TaskProfile, brief: Brief) -> TaskProfil
         brief_count=brief.count,
         brief_sha256=brief.sha256,
     )
+
+
+def select_profile(
+    records: Iterable[TaskProfileRecord],
+    *,
+    domain_confidence_floor: float = DEFAULT_DOMAIN_CONFIDENCE_FLOOR,
+) -> TaskProfileRecord | None:
+    """Select a profile in stored priority order and resolve its domain from all answers."""
+    rows = list(records)
+    if not rows:
+        return None
+    selected = rows[0]
+    caller = next(
+        (
+            record
+            for record in rows
+            if record.extractor_id == "caller" and record.profile.domain is not None
+        ),
+        None,
+    )
+    answers = [
+        record
+        for record in rows
+        if record.profile.source == "extractor"
+        and record.extractor_error is None
+        and record.profile.domain is not None
+    ]
+    chosen = caller or (answers[0] if answers else None)
+    if chosen is not None:
+        profile = chosen.profile
+        domain = profile.domain
+        reason = None
+        if caller is None:
+            if any(record.profile.domain != domain for record in answers):
+                domain = "other"
+                reason = "disagreement"
+            elif (
+                profile.domain_confidence is None
+                or profile.domain_confidence < domain_confidence_floor
+            ):
+                domain = "other"
+                reason = "low_confidence"
+        return replace(
+            selected,
+            profile=replace(
+                selected.profile,
+                domain=domain,
+                domain_source=profile.domain_source or chosen.extractor_id,
+                domain_confidence=profile.domain_confidence,
+                domain_reason=reason,
+            ),
+        )
+    missing = next(
+        (record for record in rows if record.profile.domain_reason == "no_extractor"), None
+    )
+    if missing is not None:
+        return replace(
+            selected,
+            profile=replace(
+                selected.profile,
+                domain="other",
+                domain_source=missing.profile.domain_source or "rules",
+                domain_confidence=None,
+                domain_reason="no_extractor",
+            ),
+        )
+    return selected
 
 
 def _inside(path: Path, root: Path) -> bool:

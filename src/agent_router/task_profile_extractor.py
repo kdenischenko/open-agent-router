@@ -15,6 +15,7 @@ from agent_router import classifier_backends
 from agent_router.config import ClassifierModel, Mode
 from agent_router.config_model import ExtractorSettings
 from agent_router.task_profile import (
+    DOMAIN_VALUES,
     RULES_VERSION,
     SCOPE_VALUES,
     SKILL_VOCABULARY,
@@ -92,7 +93,15 @@ def rules_profile(prompt: str, brief: str, mode: Mode, request_kind: str | None)
     scope = "single_file" if re.search(r"only (?:the )?file|edit only", text) else "multi_file"
     if len(re.findall(r"(?:src|app|docs|tests|proto|core)[/\\]", text)) >= 3:
         scope = "multi_module"
-    return TaskProfile(work, skills, scope, "rules")
+    return TaskProfile(
+        work,
+        skills,
+        scope,
+        "rules",
+        domain="other",
+        domain_source="rules",
+        domain_reason="no_extractor",
+    )
 
 
 _OPENAI_FORMAT: dict[str, Any] = {
@@ -105,8 +114,10 @@ _OPENAI_FORMAT: dict[str, Any] = {
             "maxItems": 6,
         },
         "scope": {"type": ["string", "null"], "enum": [*SCOPE_VALUES, None]},
+        "domain": {"type": "string", "enum": list(DOMAIN_VALUES)},
+        "domain_confidence": {"type": "number", "minimum": 0, "maximum": 1},
     },
-    "required": ["work", "skills", "scope"],
+    "required": ["work", "skills", "scope", "domain", "domain_confidence"],
     "additionalProperties": False,
 }
 
@@ -116,6 +127,10 @@ _INSTRUCTIONS = (
     "requested footprint, not the outcome. Return 0 to 6 distinct lowercase skill tags. "
     "Use these tags where applicable, but a genuinely missing specialty is allowed: "
     + ", ".join(SKILL_VOCABULARY)
+    + ". domain describes the task: code is logic, backend or scripts; interface is UI, game "
+    "screen or dashboard design and implementation, including layout, styles, assets and "
+    "animation; text is natural-language writing and editing; analysis is research, data or "
+    "comparison; other is none of those or uncertainty. Set domain_confidence from 0 to 1."
 )
 
 

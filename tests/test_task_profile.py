@@ -149,7 +149,15 @@ def test_openai_extractor_uses_strict_schema_and_returns_extractor_profile(
 ) -> None:
     monkeypatch.setenv("TASK_PROFILE_TEST_KEY", "secret")
     calls: list[tuple[str, dict[str, Any]]] = []
-    content = json.dumps({"work": "fix", "skills": ["python", "testing"], "scope": "single_file"})
+    content = json.dumps(
+        {
+            "work": "fix",
+            "skills": ["python", "testing"],
+            "scope": "single_file",
+            "domain": "code",
+            "domain_confidence": 0.95,
+        }
+    )
 
     def post(address: str, **kwargs: Any) -> Response:
         calls.append((address, kwargs))
@@ -166,7 +174,15 @@ def test_openai_extractor_uses_strict_schema_and_returns_extractor_profile(
         clock=Ticks(),
     )
 
-    assert result.profile == TaskProfile("fix", ("python", "testing"), "single_file", "extractor")
+    assert result.profile == TaskProfile(
+        "fix",
+        ("python", "testing"),
+        "single_file",
+        "extractor",
+        domain="code",
+        domain_source="extractor",
+        domain_confidence=0.95,
+    )
     assert result.error is None
     assert result.latency_ms == 125
     assert result.extractor_version == "openai-v1:cheap-model"
@@ -181,9 +197,38 @@ def test_openai_extractor_uses_strict_schema_and_returns_extractor_profile(
     assert body["response_format"]["json_schema"]["strict"] is True
     schema = body["response_format"]["json_schema"]["schema"]
     assert schema["additionalProperties"] is False
-    assert schema["required"] == ["work", "skills", "scope"]
+    assert schema["required"] == ["work", "skills", "scope", "domain", "domain_confidence"]
+    assert schema["properties"]["domain"]["enum"] == list(task_profile.DOMAIN_VALUES)
+    assert schema["properties"]["domain_confidence"] == {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1,
+    }
     assert "Fix the parser" in body["messages"][1]["content"]
     assert "Follow the parser brief" in body["messages"][1]["content"]
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"work": "research", "skills": [], "scope": None},
+        {"work": "research", "skills": [], "scope": None, "domain": "analysis"},
+    ],
+)
+def test_openai_extractor_requires_domain_and_confidence(payload: dict[str, Any]) -> None:
+    result = task_profile.extract_profile(
+        job_id="j_123",
+        prompt="Research the repository",
+        brief="",
+        mode="read",
+        request_kind=None,
+        settings=extractor_settings(api_key_env=None),
+        post=lambda *args, **kwargs: Response(json.dumps(payload)),
+        clock=Ticks(),
+    )
+
+    assert result.error == "bad_answer"
+    assert result.profile.domain_reason == "no_extractor"
 
 
 @pytest.mark.parametrize("error_kind", ["timeout", "bad_answer", "http_503"])
@@ -266,7 +311,10 @@ def test_extractor_limits_prompt_and_brief_input() -> None:
 
     def post(address: str, **kwargs: Any) -> Response:
         seen.append(kwargs["json"]["messages"][1]["content"])
-        return Response('{"work":"research","skills":[],"scope":null}')
+        return Response(
+            '{"work":"research","skills":[],"scope":null,'
+            '"domain":"analysis","domain_confidence":0.8}'
+        )
 
     result = task_profile.extract_profile(
         job_id="j_123",
@@ -339,3 +387,145 @@ def test_parallel_profiles_compare_only_successful_pairs(jobstore):
     assert jobstore.task_profile(other.id).extractor_id == "primary"
     jobstore.put_task_profile(replace(rows[1], job_id=other.id, extractor_error="bad_answer"))
     assert jobstore.task_profile(other.id).extractor_id == "fast"
+
+
+def _domain_record(
+    job_id: str,
+    extractor_id: str,
+    domain: str,
+    confidence: float = 0.9,
+    *,
+    priority: int = 0,
+    source: str = "extractor",
+    reason: str | None = None,
+) -> TaskProfileRecord:
+    return TaskProfileRecord(
+        job_id,
+        TaskProfile(
+            "research",
+            (),
+            None,
+            source,  # type: ignore[arg-type]
+            domain=domain,  # type: ignore[arg-type]
+            domain_source=extractor_id,
+            domain_confidence=confidence,
+            domain_reason=reason,  # type: ignore[arg-type]
+        ),
+        "test-v1",
+        "none",
+        0,
+        None,
+        extractor_id=extractor_id,
+        priority=priority,
+    )
+
+
+def test_extractor_answer_with_a_domain_outside_the_vocabulary_is_refused() -> None:
+    content = json.dumps(
+        {
+            "work": "research",
+            "skills": [],
+            "scope": None,
+            "domain": "visual",
+            "domain_confidence": 0.9,
+        }
+    )
+
+    result = task_profile.extract_profile(
+        job_id="j_123",
+        prompt="Research the repository",
+        brief="",
+        mode="read",
+        request_kind=None,
+        settings=extractor_settings(api_key_env=None),
+        post=lambda *args, **kwargs: Response(content),
+        clock=Ticks(),
+    )
+
+    assert result.error == "bad_answer"
+    assert result.profile.domain == "other"
+    assert result.profile.domain_reason == "no_extractor"
+
+
+def test_domain_is_the_caller_declaration_when_one_is_given(jobstore) -> None:
+    job = make_job("j_caller_domain")
+    brief = Brief("", "none", 0, None)
+    caller = caller_record(
+        job.id,
+        declared_profile({"work": "implement", "skills": [], "domain": "interface"}),
+        brief,
+    )
+    jobstore.create(job, caller)
+    jobstore.put_task_profile(_domain_record(job.id, "primary", "code"))
+
+    selected = jobstore.task_profile(job.id)
+
+    assert selected is not None
+    assert selected.profile.domain == "interface"
+    assert selected.profile.domain_source == "caller"
+    assert selected.profile.domain_reason is None
+
+
+def test_domain_is_other_with_no_extractor_when_none_answers(jobstore) -> None:
+    from agent_router.task_profile_extractor import rules_profile
+
+    job = make_job("j_no_extractor")
+    rules = rules_profile("Research the repository", "", "read", None)
+    jobstore.create(job, TaskProfileRecord(job.id, rules, "rules-v1", "none", 0, None))
+
+    selected = jobstore.task_profile(job.id)
+
+    assert selected is not None
+    assert selected.profile.domain == "other"
+    assert selected.profile.domain_source == "rules"
+    assert selected.profile.domain_confidence is None
+    assert selected.profile.domain_reason == "no_extractor"
+
+
+def test_domain_is_other_with_disagreement_when_extractors_differ(jobstore) -> None:
+    job = make_job("j_disagreement")
+    jobstore.create(job)
+    jobstore.put_task_profile(_domain_record(job.id, "primary", "code", priority=0))
+    jobstore.put_task_profile(_domain_record(job.id, "secondary", "text", priority=1))
+
+    selected = jobstore.task_profile(job.id)
+
+    assert selected is not None
+    assert selected.profile.domain == "other"
+    assert selected.profile.domain_source == "primary"
+    assert selected.profile.domain_reason == "disagreement"
+
+
+def test_domain_is_other_with_low_confidence_under_the_floor(jobstore) -> None:
+    job = make_job("j_low_confidence")
+    jobstore.create(job)
+    jobstore.put_task_profile(_domain_record(job.id, "primary", "analysis", confidence=0.59))
+
+    selected = jobstore.task_profile(job.id, domain_confidence_floor=0.6)
+
+    assert selected is not None
+    assert selected.profile.domain == "other"
+    assert selected.profile.domain_source == "primary"
+    assert selected.profile.domain_confidence == 0.59
+    assert selected.profile.domain_reason == "low_confidence"
+
+
+def test_job_record_stores_domain_source_confidence_and_reason(jobstore) -> None:
+    job = make_job("j_domain_record")
+    record = _domain_record(
+        job.id,
+        "primary",
+        "other",
+        confidence=0.4,
+        source="extractor",
+        reason="low_confidence",
+    )
+    jobstore.create(job, record)
+
+    stored = jobstore.task_profile(job.id, domain_confidence_floor=0.6)
+
+    assert stored is not None
+    assert stored.profile.domain == "other"
+    assert stored.profile.domain_source == "primary"
+    assert stored.profile.domain_confidence == 0.4
+    assert stored.profile.domain_reason == "low_confidence"

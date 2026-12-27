@@ -85,6 +85,7 @@ from agent_router.service import (
 from agent_router.sinks import EventSink, SinkMonitor, attach_sinks
 from agent_router.store import Observation, Store
 from agent_router.task_profile import (
+    DEFAULT_DOMAIN_CONFIDENCE_FLOOR,
     ProfileError,
     TaskProfileRecord,
     declared_profile,
@@ -703,19 +704,24 @@ def stored_job_json(
     *,
     verbose: bool = False,
     include_text: bool | None = None,
+    domain_confidence_floor: float = DEFAULT_DOMAIN_CONFIDENCE_FLOOR,
 ) -> dict[str, Any]:
     records = []
+    profile = None
     try:
+        options = (
+            {}
+            if domain_confidence_floor == DEFAULT_DOMAIN_CONFIDENCE_FLOOR
+            else {"domain_confidence_floor": domain_confidence_floor}
+        )
+        profile = jobs.task_profile(job.id, **options)
         if verbose and hasattr(jobs, "profile_records"):
             records = jobs.profile_records(job.id)
-        else:
-            profile = jobs.task_profile(job.id)
-            records = [profile] if profile else []
+        elif profile is not None:
+            records = [profile]
     except Exception:
         logging.getLogger(__name__).exception("task profiles unavailable: %s", job.id)
-    data = job_json(
-        job, attempts, rating, records[0] if records else None, include_text=include_text
-    )
+    data = job_json(job, attempts, rating, profile, include_text=include_text)
     if verbose:
         data["task_profiles"] = [profile_json(record) for record in records]
     return data
@@ -787,7 +793,13 @@ def rate(gateway: Gateway, job_id: str, body: RatingBody) -> dict[str, Any]:
             "should_tier": rating.should_tier,
         },
     )
-    return stored_job_json(dispatcher.jobs, job, dispatcher.jobs.attempts(job_id), rating)
+    return stored_job_json(
+        dispatcher.jobs,
+        job,
+        dispatcher.jobs.attempts(job_id),
+        rating,
+        domain_confidence_floor=gateway.config.task_profile.domain_confidence_floor,
+    )
 
 
 def label_tier(gateway: Gateway, job_id: str, body: TierLabelBody) -> dict[str, Any]:
@@ -1044,6 +1056,7 @@ def api_router(
             job,
             dispatcher.jobs.attempts(job.id),
             dispatcher.jobs.last_rating(job.id),
+            domain_confidence_floor=gateway.config.task_profile.domain_confidence_floor,
         )
 
     @router.post("/jobs", status_code=201)
@@ -1081,6 +1094,7 @@ def api_router(
                     job,
                     dispatcher.jobs.attempts(job.id),
                     dispatcher.jobs.last_rating(job.id),
+                    domain_confidence_floor=gateway.config.task_profile.domain_confidence_floor,
                 )
                 for job in found
             ]
@@ -1163,6 +1177,7 @@ def api_router(
             jobs.last_rating(job.id),
             verbose=verbose,
             include_text=include_text,
+            domain_confidence_floor=gateway.config.task_profile.domain_confidence_floor,
         )
 
     @router.get("/jobs/by-request-id")

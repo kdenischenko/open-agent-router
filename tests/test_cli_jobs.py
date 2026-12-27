@@ -669,6 +669,8 @@ def test_run_sends_task_profile(runner: CliRunner, gateway: FakeGateway) -> None
             "testing",
             "--scope",
             "multi_file",
+            "--domain",
+            "interface",
             _RUN_PROMPT,
         ],
     )
@@ -679,6 +681,7 @@ def test_run_sends_task_profile(runner: CliRunner, gateway: FakeGateway) -> None
         "work": "fix",
         "skills": ["python", "testing"],
         "scope": "multi_file",
+        "domain": "interface",
     }
 
 

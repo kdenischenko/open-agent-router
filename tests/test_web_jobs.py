@@ -404,6 +404,45 @@ def test_job_fragment_marks_terminal(web, rig, status, terminal) -> None:
     assert "<html" not in response.text.lower()
 
 
+@pytest.mark.parametrize("path", ["/jobs/j_web_1", "/fragments/jobs/j_web_1"])
+def test_job_page_shows_task_domain(web, rig, path) -> None:
+    from agent_router.task_profile import TaskProfile, TaskProfileRecord
+
+    job = rig.add_job("completed")
+    rig.jobs.put_task_profile(
+        TaskProfileRecord(
+            job.id,
+            TaskProfile(
+                "research",
+                (),
+                None,
+                "extractor",
+                domain="other",
+                domain_source="primary",
+                domain_confidence=0.4,
+                domain_reason="low_confidence",
+            ),
+            "test-v1",
+            "none",
+            0,
+            None,
+            extractor_id="primary",
+        )
+    )
+
+    response = web.get(path)
+
+    assert response.status_code == 200
+    assert "Task domain:" in response.text
+    assert "other" in response.text
+    assert "Domain source:" in response.text
+    assert "primary" in response.text
+    assert "Domain confidence:" in response.text
+    assert "0.4" in response.text
+    assert "Domain reason:" in response.text
+    assert "low_confidence" in response.text
+
+
 def test_job_fragment_needs_session(client) -> None:
     response = client.get("/fragments/jobs/j_web_1", follow_redirects=False)
 

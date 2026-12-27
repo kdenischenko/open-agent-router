@@ -835,6 +835,10 @@ def web_router(deps: Gateway) -> APIRouter:
             "status_kind": STATUS_KIND,
             "caller": job.request.caller,
             "last_rating": deps.dispatcher.jobs.last_rating(job.id),
+            "task_profile": deps.dispatcher.jobs.task_profile(
+                job.id,
+                domain_confidence_floor=deps.config.task_profile.domain_confidence_floor,
+            ),
             "local": local,
             "terminal": job.status in TERMINAL,
         }
