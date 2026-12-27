@@ -576,6 +576,10 @@ def test_closed_pool_shows_local_date_and_time(config, store, clock, tokens, hom
         response = client.get("/")
     assert response.status_code == 200
     assert "Closed until 15.11 09:00: limit reached" in response.text
+    # the unblock form on the page carries its CSRF token
+    assert re.search(
+        r'action="/pools/claude-pro/unblock">.{0,200}name="csrf" value="[^"]+"', response.text, re.S
+    )
     assert "+00:00" not in response.text
 
 
@@ -706,7 +710,7 @@ def test_disclosures_load_their_fragments_when_opened(client):
     assert "function setupDisclosureFragments()" in script
     assert "details[data-fragment][data-target]" in script
     assert "addEventListener('toggle'" in script
-    assert "if (!details.open || loaded || loading) return;" in script
+    assert "if (!details.open || loading) return;" in script
     assert "await refresh(details.dataset.fragment, details.dataset.target)" in script
 
 

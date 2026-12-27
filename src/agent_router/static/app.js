@@ -84,12 +84,12 @@ function showRefreshStatus(current, path, id, signedOut) {
 
 function setupDisclosureFragments() {
   document.querySelectorAll('details[data-fragment][data-target]').forEach((details) => {
-    let loaded = false;
     let loading = false;
     details.addEventListener('toggle', async () => {
-      if (!details.open || loaded || loading) return;
+      // every opening loads the block again: the content must describe the moment, not the first visit
+      if (!details.open || loading) return;
       loading = true;
-      loaded = await refresh(details.dataset.fragment, details.dataset.target);
+      await refresh(details.dataset.fragment, details.dataset.target);
       loading = false;
     });
   });

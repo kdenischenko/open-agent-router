@@ -1100,7 +1100,8 @@ Pages: an approvals inbox on the Limits page; limits cards with usage bars, paci
 countdowns, data age, stale and blocked states, pool unblock forms and a collapsible table; jobs
 with approve/deny/cancel; calibration form. The Limits page keeps closed pools in its initial
 response. **Where to send now** and **Routes** are closed native disclosures whose fragments load
-when opened; advice refreshes every 30 s only while open, and the route scorecard loads once.
+when opened; advice refreshes every 30 s only while open, and each block loads again whenever its
+disclosure is opened.
 Settings renders the configuration without running doctor checks, then fills **Doctor findings**
 once from `/fragments/doctor`; that fragment is not polled. Calibration re-renders submitted
 values with field errors, enhances the form with inline validation and a usage/reset preview,
