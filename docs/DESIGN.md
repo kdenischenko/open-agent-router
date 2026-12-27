@@ -929,7 +929,8 @@ salt). Schema version 13 added `task_profiles` and `optimizer_decisions`; versio
 `attempts.containment`; version 15 adds `attempts.patch_unavailable` for revert capture failures;
 version 16 adds the attempt's observed model and model evidence; version 17 adds the attempt's
 harness `session_id`; version 18 adds persistent model availability marks; version 19 makes the
-rating outcome nullable so a row can carry only a confirmed tier. Purge removes both
+rating outcome nullable so a row can carry only a confirmed tier. Version 22 adds `attempts_route`
+on `(route, outcome, finished_at)` for route-health streak queries. Purge removes both
 tables' rows with their jobs.
 The `jobs` table also carries the idempotency key of a submit in the columns `request_caller` and
 `request_id`, with a UNIQUE index on the pair: a second job with the same key cannot be inserted,
