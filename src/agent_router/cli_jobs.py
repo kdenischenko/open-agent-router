@@ -240,6 +240,11 @@ def run(
         "--scope",
         help="Shadow task profile scope: single_file, multi_file or multi_module",
     ),
+    domain: str | None = typer.Option(
+        None,
+        "--domain",
+        help="Shadow task domain: code, interface, text, analysis or other",
+    ),
     no_wait: bool = typer.Option(
         False, "--no-wait", help="Print the job id and return without waiting"
     ),
@@ -287,11 +292,13 @@ def run(
         body["kind"] = "review"
     if structured_findings:
         body["structured_findings"] = True
-    if work is not None or skill or scope is not None:
+    if work is not None or skill or scope is not None or domain is not None:
         if work is None:
-            typer.echo("--work is required when --skill or --scope is set", err=True)
+            typer.echo("--work is required when --skill, --scope or --domain is set", err=True)
             raise typer.Exit(1)
         body["task_profile"] = {"work": work, "skills": skill, "scope": scope}
+        if domain is not None:
+            body["task_profile"]["domain"] = domain
     if exclude_pool:
         body["exclude_pools"] = exclude_pool
     if prefer_route:

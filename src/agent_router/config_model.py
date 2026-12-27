@@ -13,6 +13,7 @@ from typing import Any, Literal
 
 from agent_router.periods import Duration, approx_length
 from agent_router.prices import PriceTable
+from agent_router.task_profile import DEFAULT_DOMAIN_CONFIDENCE_FLOOR
 
 Tier = Literal["cheap", "standard", "strong"]
 TIERS: tuple[Tier, ...] = ("cheap", "standard", "strong")
@@ -273,6 +274,7 @@ class ExtractorSettings:
 class TaskProfileSettings(ExtractorSettings):
     extractors: tuple[ExtractorSettings, ...] = ()
     primary: str | None = None
+    domain_confidence_floor: float = DEFAULT_DOMAIN_CONFIDENCE_FLOOR
 
     def configured(self) -> tuple[ExtractorSettings, ...]:
         return self.extractors or ((self,) if self.kind == "openai" else ())

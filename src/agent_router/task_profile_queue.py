@@ -128,7 +128,17 @@ class _Worker:
                     record.extractor_error,
                 )
         return [
-            replace(record, extractor_id=self._settings.id, priority=self._priority)
+            replace(
+                record,
+                profile=replace(
+                    record.profile,
+                    domain_source=self._settings.id
+                    if record.profile.source == "extractor" and record.profile.domain is not None
+                    else record.profile.domain_source,
+                ),
+                extractor_id=self._settings.id,
+                priority=self._priority,
+            )
             for record in ready
         ]
 

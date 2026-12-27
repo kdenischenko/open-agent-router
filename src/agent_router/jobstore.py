@@ -12,6 +12,7 @@ import stat
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from itertools import groupby
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -41,7 +42,12 @@ from agent_router.review_findings import review_findings_from_data, review_findi
 from agent_router.route_report import AttemptSample, JobSample
 from agent_router.spend import SpendBucket, SpendEntry, SpendTotal
 from agent_router.store import STORAGE_GROUP, SqliteStore, Store, from_us, plugin_call, to_us
-from agent_router.task_profile import TaskProfile, TaskProfileRecord
+from agent_router.task_profile import (
+    DEFAULT_DOMAIN_CONFIDENCE_FLOOR,
+    TaskProfile,
+    TaskProfileRecord,
+    select_profile,
+)
 from agent_router.task_profile_report import ProfileSample
 
 _JOB_DIR_NAME = re.compile(r"j_[0-9a-f]{12}")
@@ -69,9 +75,16 @@ class JobStore(Protocol):
 
     def put_task_profile(self, record: TaskProfileRecord) -> None: ...
 
-    def task_profile(self, job_id: str) -> TaskProfileRecord | None: ...
+    def task_profile(
+        self,
+        job_id: str,
+        *,
+        domain_confidence_floor: float = DEFAULT_DOMAIN_CONFIDENCE_FLOOR,
+    ) -> TaskProfileRecord | None: ...
 
-    def task_profile_samples(self) -> builtins.list[ProfileSample]: ...
+    def task_profile_samples(
+        self, *, domain_confidence_floor: float = DEFAULT_DOMAIN_CONFIDENCE_FLOOR
+    ) -> builtins.list[ProfileSample]: ...
 
     def profile_records(self, job_id: str | None = None) -> builtins.list[TaskProfileRecord]: ...
 
@@ -436,6 +449,13 @@ _SCHEMA_V19 = (
     "CREATE INDEX ratings_job_id ON ratings (job_id, id)",
 )
 
+_SCHEMA_V20 = (
+    "ALTER TABLE task_profiles ADD COLUMN domain TEXT",
+    "ALTER TABLE task_profiles ADD COLUMN domain_source TEXT",
+    "ALTER TABLE task_profiles ADD COLUMN domain_confidence REAL",
+    "ALTER TABLE task_profiles ADD COLUMN domain_reason TEXT",
+)
+
 
 def _newer(alias: str, condition: str = "") -> str:
     """SQL: an observation of the candidate's window recorded after the candidate."""
@@ -503,6 +523,7 @@ def migrate_jobs_schema(store: Store) -> None:
     store.migrate(17, ["ALTER TABLE attempts ADD COLUMN session_id TEXT"])
     store.migrate(18, _SCHEMA_V17)
     store.migrate(19, _SCHEMA_V19)
+    store.migrate(20, _SCHEMA_V20)
     # a new migration also raises store.LATEST_SCHEMA
 
 
@@ -672,6 +693,10 @@ def _job_data(job: Job) -> str:
                 "work": request.task_profile.work,
                 "skills": list(request.task_profile.skills),
                 "scope": request.task_profile.scope,
+                "domain": request.task_profile.domain,
+                "domain_source": request.task_profile.domain_source,
+                "domain_confidence": request.task_profile.domain_confidence,
+                "domain_reason": request.task_profile.domain_reason,
                 "source": request.task_profile.source,
                 "taxonomy_version": request.task_profile.taxonomy_version,
             },
@@ -931,7 +956,7 @@ _PROFILE_ORDER = (
 _TASK_PROFILE_COLUMNS = (
     "job_id, work, skills, scope, source, taxonomy_version, extractor_version,"
     " brief_resolved, brief_count, brief_sha256, extractor_error, extractor_latency_ms,"
-    " extractor_id, priority"
+    " extractor_id, priority, domain, domain_source, domain_confidence, domain_reason"
 )
 
 
@@ -952,6 +977,10 @@ def _task_profile_values(record: TaskProfileRecord) -> tuple[Any, ...]:
         record.extractor_latency_ms,
         record.extractor_id,
         record.priority,
+        profile.domain,
+        profile.domain_source,
+        profile.domain_confidence,
+        profile.domain_reason,
     )
 
 
@@ -961,7 +990,7 @@ def _put_task_profile(conn: Any, record: TaskProfileRecord) -> None:
     )
     conn.execute(
         f"INSERT INTO task_profiles ({_TASK_PROFILE_COLUMNS})"
-        f" VALUES ({', '.join('?' for _ in range(14))})"
+        f" VALUES ({', '.join('?' for _ in range(18))})"
         f" ON CONFLICT(job_id, extractor_id) DO UPDATE SET {assignments}",
         _task_profile_values(record),
     )
@@ -976,6 +1005,10 @@ def _task_profile(row: Sequence[Any]) -> TaskProfileRecord:
             scope=row[3],
             source=row[4],
             taxonomy_version=row[5],
+            domain=row[14],
+            domain_source=row[15],
+            domain_confidence=row[16],
+            domain_reason=row[17],
         ),
         extractor_version=row[6],
         brief_resolved=row[7],
@@ -1025,17 +1058,21 @@ class SqliteJobStore:
             if conn.execute("SELECT 1 FROM jobs WHERE id=?", (record.job_id,)).fetchone():
                 _put_task_profile(conn, record)
 
-    def task_profile(self, job_id: str) -> TaskProfileRecord | None:
-        row = (
-            self._store.connection()
-            .execute(
-                f"SELECT {_TASK_PROFILE_COLUMNS} FROM task_profiles WHERE job_id = ?"
-                f" ORDER BY {_PROFILE_ORDER} LIMIT 1",
-                (job_id,),
-            )
-            .fetchone()
+    def task_profile(
+        self,
+        job_id: str,
+        *,
+        domain_confidence_floor: float = DEFAULT_DOMAIN_CONFIDENCE_FLOOR,
+    ) -> TaskProfileRecord | None:
+        rows = self._store.connection().execute(
+            f"SELECT {_TASK_PROFILE_COLUMNS} FROM task_profiles WHERE job_id = ?"
+            f" ORDER BY {_PROFILE_ORDER}",
+            (job_id,),
         )
-        return None if row is None else _task_profile(row)
+        return select_profile(
+            (_task_profile(row) for row in rows),
+            domain_confidence_floor=domain_confidence_floor,
+        )
 
     def record_optimizer(self, job_id: str, n: int, data: dict) -> None:
         with self._store.transaction() as conn:
@@ -1658,9 +1695,11 @@ class SqliteJobStore:
             )
         return result
 
-    def task_profile_samples(self) -> builtins.list[ProfileSample]:
+    def task_profile_samples(
+        self, *, domain_confidence_floor: float = DEFAULT_DOMAIN_CONFIDENCE_FLOOR
+    ) -> builtins.list[ProfileSample]:
         rows = self._store.connection().execute(
-            "SELECT p.work, p.skills, p.source, json_extract(j.data, '$.route'),"
+            f"SELECT {_TASK_PROFILE_COLUMNS}, json_extract(j.data, '$.route'),"
             " j.finished_at IS NOT NULL,"
             " (SELECT r.value FROM ratings r WHERE r.job_id = j.id"
             "  ORDER BY r.id DESC LIMIT 1),"
@@ -1671,22 +1710,35 @@ class SqliteJobStore:
             "   AND a.outcome IN ('error', 'timeout', 'limit', 'gateway_restarted'))"
             "  THEN 1 ELSE 0 END"
             " FROM task_profiles p JOIN jobs j ON j.id = p.job_id"
-            " WHERE p.rowid = (SELECT rowid FROM task_profiles WHERE job_id = j.id"
-            f" ORDER BY {_PROFILE_ORDER} LIMIT 1)"
-            " ORDER BY j.created_at, j.seq"
+            f" ORDER BY j.created_at, j.seq, {_PROFILE_ORDER}"
         )
-        return [
-            ProfileSample(
-                work=work,
-                skills=tuple(json.loads(skills)),
-                source=source,
-                route=route,
-                terminal=bool(terminal),
-                rating=rating,
-                technical_failure=bool(technical),
+        result = []
+        for _job_id, group in groupby(rows, key=lambda row: row[0]):
+            grouped = list(group)
+            selected = select_profile(
+                (_task_profile(row) for row in grouped),
+                domain_confidence_floor=domain_confidence_floor,
             )
-            for work, skills, source, route, terminal, rating, technical in rows
-        ]
+            if selected is None:
+                continue
+            route, terminal, rating, technical = grouped[0][18:]
+            profile = selected.profile
+            result.append(
+                ProfileSample(
+                    work=profile.work,
+                    skills=profile.skills,
+                    source=profile.source,
+                    route=route,
+                    terminal=bool(terminal),
+                    rating=rating,
+                    technical_failure=bool(technical),
+                    domain=profile.domain,
+                    domain_source=profile.domain_source,
+                    domain_confidence=profile.domain_confidence,
+                    domain_reason=profile.domain_reason,
+                )
+            )
+        return result
 
     def prompts_since(self, since: datetime) -> builtins.list[tuple[str, str]]:
         rows = self._store.connection().execute(

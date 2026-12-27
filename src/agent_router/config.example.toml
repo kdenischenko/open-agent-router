@@ -88,6 +88,7 @@ kind = "none"
 # Rules run at submit. Each optional extractor gets a separate background worker.
 # [task_profile]
 # primary = "cloud"
+# domain_confidence_floor = 0.6
 # [[task_profile.extractors]]
 # id = "cloud"
 # kind = "openai"

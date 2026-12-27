@@ -77,6 +77,10 @@ and open a new terminal. `agent-router <command> --help` describes a command and
 
    Upgrading from 0.8.x to 0.9.0 migrates the job store to schema 19 on its first start. After
    that, a 0.8 build cannot open the store; keep the backup from step 1 to return to 0.8.
+   This build upgrades schema 19 to schema 20 by adding nullable domain, domain-source,
+   domain-confidence and domain-reason columns to task profiles. Existing rows read as a missing
+   domain. A build that supports only schema 19 cannot open the upgraded store; restore the backup
+   from step 1 to downgrade.
 
 2. Copy the files that the backup does not contain to a separate location: `config.toml`, any
    `prices-*.toml` files, `client.token`, `admin.token`, and any `jobs/<job-id>/` directories,
@@ -1333,7 +1337,9 @@ database schema is version N, this build supports up to M: upgrade agent-router 
 ```
 
 Upgrading from 0.8.x to 0.9.0 moves the job store to schema 19, and a 0.8 build then refuses to
-open it. The backup taken before the upgrade is the only way back to 0.8.
+open it. The backup taken before the upgrade is the only way back to 0.8. Schema 20 adds the four
+nullable task-domain columns while preserving every existing row as a missing domain. A schema 19
+build refuses the upgraded database; restoring the pre-upgrade backup returns it to schema 19.
 
 To return to an older release, use the backup taken before the upgrade:
 

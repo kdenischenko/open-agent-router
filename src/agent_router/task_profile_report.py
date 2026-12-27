@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from agent_router.config import Route, model_key
+from agent_router.task_profile import DEFAULT_DOMAIN_CONFIDENCE_FLOOR
 
 
 @dataclass(frozen=True)
@@ -19,6 +20,10 @@ class ProfileSample:
     terminal: bool
     rating: str | None
     technical_failure: bool
+    domain: str | None = None
+    domain_source: str | None = None
+    domain_confidence: float | None = None
+    domain_reason: str | None = None
 
 
 def model_family(route_id: str | None, routes: dict[str, Route]) -> str:
@@ -45,12 +50,23 @@ def model_family(route_id: str | None, routes: dict[str, Route]) -> str:
 
 
 def build(
-    samples: Iterable[ProfileSample], routes: Iterable[Route], *, min_cell_jobs: int = 5
+    samples: Iterable[ProfileSample],
+    routes: Iterable[Route],
+    *,
+    min_cell_jobs: int = 5,
+    domain_confidence_floor: float = DEFAULT_DOMAIN_CONFIDENCE_FLOOR,
 ) -> dict[str, Any]:
     rows = list(samples)
     work = Counter(sample.work for sample in rows)
     source = Counter(sample.source for sample in rows)
     skills = Counter(skill for sample in rows for skill in sample.skills)
+    domain = Counter(sample.domain for sample in rows if sample.domain is not None)
+    other_reasons = Counter(
+        sample.domain_reason
+        for sample in rows
+        if sample.domain == "other" and sample.domain_reason is not None
+    )
+    domain_total = sum(domain.values())
     route_map = {route.id: route for route in routes}
     grouped: dict[tuple[str, str], list[ProfileSample]] = {}
     for sample in rows:
@@ -81,6 +97,12 @@ def build(
         "work": dict(sorted(work.items())),
         "skills": dict(sorted(skills.items())),
         "source": dict(sorted(source.items())),
+        "domain": dict(sorted(domain.items())),
+        "domain_other": {
+            "share": domain["other"] / domain_total if domain_total else None,
+            "reasons": dict(sorted(other_reasons.items())),
+        },
+        "domain_confidence_floor": domain_confidence_floor,
         "min_cell_jobs": min_cell_jobs,
         "outcomes": outcomes,
     }
@@ -93,19 +115,29 @@ def compare(records):
 
     extractors = defaultdict(list)
     by_job = defaultdict(dict)
+    domain_by_job = defaultdict(dict)
     for record in records:
         name = record.extractor_id
         if name not in {"rules", "caller"}:
             extractors[name].append(record)
         if record.extractor_error is None:
             by_job[record.job_id][name] = record.profile
+            if record.profile.source == "extractor" and record.profile.domain not in {
+                None,
+                "other",
+            }:
+                domain_by_job[record.job_id][name] = record.profile.domain
     pairs = defaultdict(list)
+    domain_pairs = defaultdict(list)
     for profiles in by_job.values():
         for left, right in combinations(sorted(profiles), 2):
             a, b = profiles[left], profiles[right]
             union = set(a.skills) | set(b.skills)
             overlap = len(set(a.skills) & set(b.skills)) / len(union) if union else 1.0
             pairs[left, right].append((a.work == b.work, overlap))
+    for domains in domain_by_job.values():
+        for left, right in combinations(sorted(domains), 2):
+            domain_pairs[left, right].append(domains[left] == domains[right])
     agreement = [
         {
             "left": left,
@@ -113,6 +145,12 @@ def compare(records):
             "n": len(values),
             "work_agreement": sum(x for x, _ in values) / len(values),
             "skills_jaccard": sum(y for _, y in values) / len(values),
+            "domain_n": len(domain_pairs[left, right]),
+            "domain_agreement": (
+                sum(domain_pairs[left, right]) / len(domain_pairs[left, right])
+                if domain_pairs[left, right]
+                else None
+            ),
         }
         for (left, right), values in sorted(pairs.items())
     ]

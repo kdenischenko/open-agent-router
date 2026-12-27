@@ -35,3 +35,36 @@ def test_optimizer_rejects_unknown_pool_and_invalid_coefficients():
     errors = []
     _parse_optimizer({"pools": {"missing": {"share_per_mtok_in": -1}}}, set(), errors)
     assert len(errors) == 3
+
+
+def test_task_profile_domain_confidence_floor_default_and_override():
+    errors = []
+    default = _parse_task_profile({}, errors)
+    configured = _parse_task_profile({"domain_confidence_floor": 0.75}, errors)
+    multiple = _parse_task_profile(
+        {"extractors": [{"id": "one"}], "domain_confidence_floor": 0.8}, errors
+    )
+
+    assert errors == []
+    assert default.domain_confidence_floor == 0.6
+    assert configured.domain_confidence_floor == 0.75
+    assert multiple.domain_confidence_floor == 0.8
+
+
+def test_task_profile_domain_confidence_floor_is_not_per_extractor():
+    errors = []
+
+    settings = _parse_task_profile(
+        {"extractors": [{"id": "one", "domain_confidence_floor": 0.7}]}, errors
+    )
+
+    assert settings.domain_confidence_floor == 0.6
+    assert "domain_confidence_floor" in errors[0]
+
+
+def test_task_profile_domain_confidence_floor_must_be_from_zero_to_one():
+    for value in (-0.1, 1.1, True):
+        errors = []
+        settings = _parse_task_profile({"domain_confidence_floor": value}, errors)
+        assert settings.domain_confidence_floor == 0.6
+        assert "task_profile.domain_confidence_floor" in errors[0]

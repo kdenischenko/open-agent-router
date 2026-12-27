@@ -893,13 +893,31 @@ def _parse_health(value: Any, errors: list[str]) -> HealthSettings:
     )
 
 
-_TASK_PROFILE_KEYS = frozenset({"kind", "url", "model", "timeout_s", "api_key_env"})
+_TASK_PROFILE_KEYS = frozenset(
+    {"kind", "url", "model", "timeout_s", "api_key_env", "domain_confidence_floor"}
+)
+
+
+def _parse_domain_confidence_floor(raw: dict, errors: list[str]) -> float:
+    default = TaskProfileSettings().domain_confidence_floor
+    floor = _number(
+        raw.get("domain_confidence_floor", default),
+        "task_profile.domain_confidence_floor",
+        errors,
+        default,
+    )
+    if not 0 <= floor <= 1:
+        errors.append("task_profile.domain_confidence_floor: must be in the range 0..1")
+        return default
+    return floor
 
 
 def _parse_task_profile(value: Any, errors: list[str]) -> TaskProfileSettings:
     raw = _table(value, "task_profile", errors)
     if "extractors" in raw or "primary" in raw:
-        _check_keys(raw, {"extractors", "primary"}, "task_profile", errors)
+        _check_keys(
+            raw, {"extractors", "primary", "domain_confidence_floor"}, "task_profile", errors
+        )
         entries = raw.get("extractors")
         if not isinstance(entries, list) or not entries:
             errors.append("task_profile.extractors: expected a non-empty list")
@@ -913,19 +931,30 @@ def _parse_task_profile(value: Any, errors: list[str]) -> TaskProfileSettings:
                 errors.append("task_profile.extractors.id: expected a unique non-reserved id")
             ids.add(name)
             item.setdefault("kind", "openai")
-            settings = _parse_single_profile(item, errors)
+            settings = _parse_single_profile(item, errors, allow_domain_floor=False)
             if settings.kind != "openai":
                 errors.append("task_profile.extractors.kind: expected openai")
             extractors.append(replace(settings, id=name))
         primary = _text(raw.get("primary", extractors[0].id), "task_profile.primary", errors)
         if primary not in ids:
             errors.append("task_profile.primary: unknown extractor")
-        return TaskProfileSettings(extractors=tuple(extractors), primary=primary)
+        return TaskProfileSettings(
+            extractors=tuple(extractors),
+            primary=primary,
+            domain_confidence_floor=_parse_domain_confidence_floor(raw, errors),
+        )
     return _parse_single_profile(raw, errors)
 
 
-def _parse_single_profile(raw: dict, errors: list[str]) -> TaskProfileSettings:
-    _check_keys(raw, _TASK_PROFILE_KEYS, "task_profile", errors)
+def _parse_single_profile(
+    raw: dict, errors: list[str], *, allow_domain_floor: bool = True
+) -> TaskProfileSettings:
+    keys = (
+        _TASK_PROFILE_KEYS
+        if allow_domain_floor
+        else _TASK_PROFILE_KEYS - {"domain_confidence_floor"}
+    )
+    _check_keys(raw, keys, "task_profile", errors)
     defaults = TaskProfileSettings()
     kind = _choice(
         raw.get("kind", defaults.kind),
@@ -945,7 +974,16 @@ def _parse_single_profile(raw: dict, errors: list[str]) -> TaskProfileSettings:
     )
     if timeout_s <= 0:
         errors.append("task_profile.timeout_s: must be positive")
-    return TaskProfileSettings(kind, url, model, timeout_s, api_key_env)
+    return TaskProfileSettings(
+        kind,
+        url,
+        model,
+        timeout_s,
+        api_key_env,
+        domain_confidence_floor=_parse_domain_confidence_floor(raw, errors)
+        if allow_domain_floor
+        else defaults.domain_confidence_floor,
+    )
 
 
 def _parse_optimizer(value: Any, pool_ids: set[str], errors: list[str]) -> OptimizerSettings:

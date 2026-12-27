@@ -193,8 +193,9 @@ _STRUCTURED_FINDINGS = Field(
 )
 _TASK_PROFILE = Field(
     description="Optional shadow profile to fill when known: work (implement, fix, refactor, "
-    "review, research, content, ops or smoke), 0-6 lowercase skill tags, and optional scope "
-    "(single_file, multi_file or multi_module); it records task data and never changes routing"
+    "review, research, content, ops or smoke), 0-6 lowercase skill tags, optional scope "
+    "(single_file, multi_file or multi_module), and optional domain (code, interface, text, "
+    "analysis or other); it records task data and never changes routing"
 )
 _ADVICE_ROUTING_OVERRIDE = Field(
     description="Not accepted: any value is rejected with routing_override, because advice "
@@ -293,6 +294,10 @@ _TASK_PROFILE_SCHEMA = _object_schema(
         "work": _STRING,
         "skills": _STRINGS,
         "scope": _NULLABLE_STRING,
+        "domain": _NULLABLE_STRING,
+        "domain_source": _NULLABLE_STRING,
+        "domain_confidence": _NULLABLE_NUMBER,
+        "domain_reason": _NULLABLE_STRING,
         "source": _STRING,
         "taxonomy_version": _STRING,
         "extractor_version": _STRING,

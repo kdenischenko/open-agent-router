@@ -803,6 +803,28 @@ def test_classifier_does_not_delay_or_change_route(make_rig) -> None:
 
 
 @requires_git
+def test_route_choice_is_the_same_with_and_without_a_domain(make_rig) -> None:
+    from agent_router.task_profile import declared_profile
+
+    baseline = make_rig()
+    with_domain = make_rig()
+    baseline_job = baseline.submit(
+        baseline.plain(), task_profile=declared_profile({"work": "research", "skills": []})
+    )
+    domain_job = with_domain.submit(
+        with_domain.plain(),
+        task_profile=declared_profile({"work": "research", "skills": [], "domain": "analysis"}),
+    )
+
+    baseline.tick()
+    with_domain.tick()
+
+    baseline_route = baseline.job(baseline_job).route
+    assert baseline_route is not None
+    assert with_domain.job(domain_job).route == baseline_route
+
+
+@requires_git
 def test_classifier_failure_leaves_fields_empty_and_keeps_vote(make_rig) -> None:
     votes = FakeVotes(tier=None, confidence=None)
     votes.error = "timeout"
