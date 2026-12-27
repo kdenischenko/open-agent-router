@@ -2449,7 +2449,7 @@ def test_cancel_queued_and_running(make_rig) -> None:
     running = rig.submit(rig.plain())
     try:
         rig.tick()
-        assert step.started.wait(5)
+        assert step.started.wait(30)
         queued = rig.submit(rig.plain())
         assert rig.dispatcher.cancel(queued.id).status == "cancelled"
         assert rig.attempts(queued) == []
@@ -2457,7 +2457,7 @@ def test_cancel_queued_and_running(make_rig) -> None:
         assert asked.status == "running" and asked.cancel_requested
         future = rig.dispatcher._active[running.id].future
         assert future is not None
-        future.result(timeout=5)
+        future.result(timeout=30)
         assert rig.runner.calls[0].cancel.is_set()
         rig.tick()
         done = rig.job(running)
@@ -3093,7 +3093,7 @@ def test_drain_waits_for_running_attempt_without_starting_another(make_rig) -> N
     queued = rig.submit(rig.plain("queued"))
     try:
         rig.tick()
-        assert step.started.wait(5)
+        assert step.started.wait(30)
         assert rig.dispatcher.begin_drain() is True
         accepted = rig.submit(rig.plain("accepted-during-drain"))
         drained: list[bool] = []
@@ -3118,9 +3118,9 @@ def test_drain_waits_for_running_attempt_without_starting_another(make_rig) -> N
         release.set()
         future = rig.dispatcher._active[running.id].future
         assert future is not None
-        future.result(timeout=5)
+        future.result(timeout=30)
         rig.tick()
-        waiter.join(5)
+        waiter.join(30)
 
         assert drained == [True]
         assert rig.status(running) == "completed"
@@ -3240,14 +3240,14 @@ def test_shutdown_deadline_seals_store(make_rig) -> None:
     job = rig.submit(repo, "write")
     try:
         rig.tick()
-        assert step.started.wait(5)
+        assert step.started.wait(30)
         future = rig.dispatcher._active[job.id].future
         assert future is not None
         started = time.monotonic()
         rig.dispatcher.shutdown(wait_s=0.2)
         assert time.monotonic() - started < 5
         release.set()
-        future.result(timeout=5)
+        future.result(timeout=30)
         (attempt,) = rig.attempts(job)
         assert attempt.finished_at is None
         assert rig.status(job) == "running"
@@ -3347,7 +3347,7 @@ def test_worker_finishing_right_after_seal_stays_running(make_rig) -> None:
     job = rig.submit(rig.repo(), "write")
     try:
         rig.tick()
-        assert step.started.wait(5)
+        assert step.started.wait(30)
         dispatcher = rig.dispatcher
         future = dispatcher._active[job.id].future
         assert future is not None
@@ -3365,7 +3365,7 @@ def test_worker_finishing_right_after_seal_stays_running(make_rig) -> None:
                 if dispatcher._sealed and not fired:
                     fired.append(True)
                     release.set()
-                    future.result(timeout=5)
+                    future.result(timeout=30)
 
         dispatcher._store_lock = Gate()
         dispatcher.shutdown(wait_s=0.2)
@@ -3460,7 +3460,7 @@ def test_shutdown_signals_stop_while_tick_is_busy(make_rig, monkeypatch) -> None
     real = dispatcher_module.validate_request_directory
     try:
         rig.tick()
-        assert step.started.wait(5)
+        assert step.started.wait(30)
         second = rig.submit(rig.plain("второй"))  # non-ascii on purpose
 
         def slow(request, config):
@@ -3471,13 +3471,13 @@ def test_shutdown_signals_stop_while_tick_is_busy(make_rig, monkeypatch) -> None
         monkeypatch.setattr(dispatcher_module, "validate_request_directory", slow)
         ticker = threading.Thread(target=rig.dispatcher.tick)
         ticker.start()
-        assert entered.wait(5)
+        assert entered.wait(30)
         stopper = threading.Thread(target=rig.dispatcher.shutdown, kwargs={"wait_s": 5})
         stopper.start()
         assert rig.runner.calls[0].cancel.wait(2)
         assert ticker.is_alive()  # cancel arrived while the step still holds the transition lock
         release.set()
-        ticker.join(5)
+        ticker.join(30)
         stopper.join(10)
         assert not ticker.is_alive() and not stopper.is_alive()
         assert rig.status(second) == "queued" and len(rig.runner.calls) == 1
@@ -4042,7 +4042,7 @@ class HeldStep:
 
         self.thread = threading.Thread(target=run)
         self.thread.start()
-        assert self.entered.wait(5)
+        assert self.entered.wait(30)
 
     def finish(self) -> None:
         self.release.set()
@@ -5998,7 +5998,7 @@ def test_progress_of_a_running_attempt(make_rig) -> None:
     job = rig.submit(cwd)
     try:
         rig.tick()
-        assert step.started.wait(5)
+        assert step.started.wait(30)
         log_dir = rig.home / "jobs" / job.id / "attempt-1"
         (log_dir / "stdout.log").write_text(f"first\n{cwd}\nlast line\n", encoding="utf-8")
         (log_dir / "stderr.log").write_text("warn\n", encoding="utf-8")
@@ -6047,7 +6047,7 @@ def test_progress_idle_left_grows_no_shorter_than_the_limit(make_rig) -> None:
     job = rig.submit(rig.plain())
     try:
         rig.tick()
-        assert step.started.wait(5)
+        assert step.started.wait(30)
         progress = rig.dispatcher.progress(job.id)
         assert progress is not None
         attempt = progress["attempt"]

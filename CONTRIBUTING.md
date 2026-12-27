@@ -23,6 +23,9 @@ uv run ruff format --check
 uv run pytest -q
 ```
 
+Pytest uses all available CPU cores through pytest-xdist. Use `uv run pytest -q -n 0` for a
+serial run while investigating a timing or ordering failure.
+
 CI runs the same commands on Windows, Linux and macOS. Windows is required; Linux and
 macOS are experimental and allowed to fail.
 

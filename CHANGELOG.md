@@ -11,6 +11,8 @@ All notable changes are documented here. The format follows
 - The web panel has a compact layout, mobile table cards and a Light / System / Dark
   switch on every page, including login.
 
+- The development and CI test suites run in parallel with pytest-xdist through the unchanged
+  `uv run pytest -q` gate; `-n 0` selects a serial run.
 - The Limits page answers with limits, jobs and closed pools; **Where to send now** and **Routes**
   load on demand in native disclosures, and advice polls only while open. The Settings page loads
   **Doctor findings** once after the page instead of running usage subprocesses before answering.

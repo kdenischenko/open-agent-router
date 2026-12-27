@@ -292,14 +292,14 @@ def test_two_isolated_writers_run_in_parallel_without_touching_caller(
     second = rig.submit(repo, "write", isolation="worktree")
     try:
         rig.tick()
-        assert steps[0].started.wait(5)
-        assert steps[1].started.wait(5), "isolated writers serialized on the caller repository"
+        assert steps[0].started.wait(30)
+        assert steps[1].started.wait(30), "isolated writers serialized on the caller repository"
         assert len(rig.dispatcher._active_snapshot()) == 2
         assert git(repo, "rev-parse", "HEAD").strip() == caller_head
         assert tree_snapshot(repo) == caller_before
     finally:
         release.set()
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
         rig.tick()
         if rig.status(first) == "completed" and rig.status(second) == "completed":
@@ -376,7 +376,7 @@ def test_recovery_captures_patch_inside_isolated_worktree(make_rig) -> None:  # 
     artifacts = rig.home / "jobs" / job.id / "attempt-1"
     try:
         rig.tick()
-        assert step.started.wait(5)
+        assert step.started.wait(30)
 
         rig.restart().recover()
 
@@ -783,7 +783,7 @@ def test_isolated_checkout_does_not_hold_dispatcher_lock(
     monkeypatch.setattr(worktree_module, "create_isolated", blocked_create)
     executor = concurrent.futures.ThreadPoolExecutor(max_workers=2)
     submitting = executor.submit(rig.submit, repo, "write", isolation="worktree")
-    assert entered.wait(5)
+    assert entered.wait(30)
     ticking = executor.submit(rig.tick)
     try:
         finished, _ = concurrent.futures.wait((ticking,), timeout=1)
