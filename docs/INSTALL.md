@@ -79,8 +79,10 @@ and open a new terminal. `agent-router <command> --help` describes a command and
    that, a 0.8 build cannot open the store; keep the backup from step 1 to return to 0.8.
    The per-job reasoning effort update migrates schema 19 to 20. The task domain update migrates
    schema 20 to 21 by adding nullable domain, domain-source, domain-confidence and domain-reason
-   columns to task profiles; existing rows read as a missing domain. A build that supports only
-   schema 19 or 20 cannot open the upgraded store; restore the backup from step 1 to downgrade.
+   columns to task profiles; existing rows read as a missing domain. The route-health query update
+   migrates schema 21 to 22 by indexing attempts by route, outcome and finish time. A build that
+   supports only schema 19, 20 or 21 cannot open the upgraded store; restore the backup from step 1
+   to downgrade.
 
 2. Copy the files that the backup does not contain to a separate location: `config.toml`, any
    `prices-*.toml` files, `client.token`, `admin.token`, and any `jobs/<job-id>/` directories,
@@ -1370,7 +1372,8 @@ database schema is version N, this build supports up to M: upgrade agent-router 
 Upgrading from 0.8.x to 0.9.0 moves the job store to schema 19, and a 0.8 build then refuses to
 open it. The backup taken before the upgrade is the only way back to 0.8. The per-job reasoning
 effort update moves schema 19 to 20, and the task domain update moves it to 21 by adding four
-nullable task-domain columns; older builds refuse the upgraded database in the same way.
+nullable task-domain columns. The route-health query update moves it to 22 by adding an attempts
+index; older builds refuse the upgraded database in the same way.
 
 To return to an older release, use the backup taken before the upgrade:
 

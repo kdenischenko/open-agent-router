@@ -461,6 +461,10 @@ _SCHEMA_V21 = (
     "ALTER TABLE task_profiles ADD COLUMN domain_reason TEXT",
 )
 
+_SCHEMA_V22 = (
+    "CREATE INDEX IF NOT EXISTS attempts_route ON attempts (route, outcome, finished_at)",
+)
+
 
 def _newer(alias: str, condition: str = "") -> str:
     """SQL: an observation of the candidate's window recorded after the candidate."""
@@ -530,6 +534,7 @@ def migrate_jobs_schema(store: Store) -> None:
     store.migrate(19, _SCHEMA_V19)
     store.migrate(20, _SCHEMA_V20)
     store.migrate(21, _SCHEMA_V21)
+    store.migrate(22, _SCHEMA_V22)
     # a new migration also raises store.LATEST_SCHEMA
 
 
