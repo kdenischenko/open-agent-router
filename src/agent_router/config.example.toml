@@ -290,10 +290,10 @@ enabled = false
 
 # most capable model for complex coding
 [[routes]]
-id = "codex/gpt-6.2-astra"
+id = "codex/gpt-6.3-astra"
 pool = "chatgpt-plus"
 backend = "codex"
-model = "gpt-6.2-astra"
+model = "gpt-6.3-astra"
 tiers = ["strong"]
 quality = 5
 modes = ["read", "write"]

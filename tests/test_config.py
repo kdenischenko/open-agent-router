@@ -856,7 +856,7 @@ def test_default_template_has_placeholder_limits(default_config) -> None:
         "cline/glm-5.3",
         "codex/gpt-6-luna",
         "codex/gpt-6.1-terra",
-        "codex/gpt-6.2-astra",
+        "codex/gpt-6.3-astra",
         "codex/gpt-6.2-sol",
         "kimi-cli/k3.1-pro",
         "kimi-cli/kimi-for-coding",
@@ -875,7 +875,7 @@ def test_default_template_has_placeholder_limits(default_config) -> None:
     assert routes["kimi-cli/k3.1-pro"].tiers == frozenset({"standard", "strong"})
     assert routes["kimi-cli/k3.1-pro"].model == "kimi-code/k3.1-pro"
     assert routes["opencode-cli/glm-5.3-flash"].tiers == frozenset({"cheap"})
-    qualities = [5, 4, 3, 3, 5, 4, 4, 3, 4, 2, 3, 2, 3, 4, 3, 4, 5, 4, 5]
+    qualities = [5, 4, 3, 3, 4, 5, 4, 3, 4, 2, 3, 2, 3, 4, 3, 4, 5, 4, 5]
     assert [routes[name].quality for name in sorted(routes)] == qualities
     assert all(route.modes == frozenset({"read", "write"}) for route in routes.values())
     zai = pools["zai-coding-plan"]
@@ -1093,7 +1093,7 @@ def test_init_template_has_routing_keys(default_config) -> None:
     assert cline.tiers == frozenset({"standard"}) and cline.quality == 4
     assert routes["kimi-cli/k3.1-pro"].model_key == "kimi-k3.1-pro"
     sol = routes["codex/gpt-6.2-sol"]
-    astra = routes["codex/gpt-6.2-astra"]
+    astra = routes["codex/gpt-6.3-astra"]
     assert (sol.enabled, sol.backend, sol.pool, sol.model) == (
         False,
         "codex",
@@ -1108,13 +1108,13 @@ def test_init_template_has_routing_keys(default_config) -> None:
         "codex/gpt-6-luna": ("gpt-6-luna", frozenset({"cheap"}), False),
         "codex/gpt-6.2-sol": ("gpt-6.2-sol", frozenset({"standard"}), False),
         "codex/gpt-6.1-terra": ("gpt-6.1-terra", frozenset({"standard"}), False),
-        "codex/gpt-6.2-astra": ("gpt-6.2-astra", frozenset({"strong"}), False),
+        "codex/gpt-6.3-astra": ("gpt-6.3-astra", frozenset({"strong"}), False),
     }
     assert (astra.enabled, astra.backend, astra.pool, astra.model) == (
         False,
         "codex",
         "chatgpt-plus",
-        "gpt-6.2-astra",
+        "gpt-6.3-astra",
     )
     assert astra.tiers == frozenset({"strong"})
     assert default_config.callers["codex"] == "chatgpt-plus"
