@@ -734,6 +734,17 @@ dd {
   font-size: var(--text-sm);
 }
 
+.disclosure {
+  margin-top: var(--space-3);
+}
+
+.disclosure > summary {
+  color: var(--color-accent);
+  cursor: pointer;
+  font-size: var(--text-base);
+  font-weight: 600;
+}
+
 .spend-history {
   border-top: 1px solid var(--color-border);
   margin-top: var(--space-2);
