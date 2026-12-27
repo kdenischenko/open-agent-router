@@ -77,6 +77,8 @@ and open a new terminal. `agent-router <command> --help` describes a command and
 
    Upgrading from 0.8.x to 0.9.0 migrates the job store to schema 19 on its first start. After
    that, a 0.8 build cannot open the store; keep the backup from step 1 to return to 0.8.
+   The per-job reasoning effort update migrates schema 19 to 20; a build that supports only
+   schema 19 cannot open the upgraded store.
 
 2. Copy the files that the backup does not contain to a separate location: `config.toml`, any
    `prices-*.toml` files, `client.token`, `admin.token`, and any `jobs/<job-id>/` directories,
@@ -1082,6 +1084,37 @@ approve it with `agent-router approve` or on the dashboard; a route with `confir
 starts at once. Without `--no-wait`, `run` waits up to 100 seconds and prints
 `job awaits approval: agent-router approve <id> before <time>, then agent-router wait <id>`
 when the job awaits approval; for longer jobs, use `agent-router wait <id> --timeout 1500`.
+
+To request a reasoning effort for one run, add `--effort low`, `--effort medium`, `--effort high`
+or `--effort max`, for example:
+
+```powershell
+agent-router run --cwd C:/work/projects/my-repo --effort high "Review this repository"
+```
+
+The same optional `effort` field is accepted by `POST /api/v1/jobs` and MCP `submit_job`; another
+value is rejected with `bad_effort`. Omitting it preserves the usual invocation. The selected
+harness receives the value through this mapping:
+
+| Harness | Mechanism for one run | Accepted request values |
+|---|---|---|
+| Codex | `-c model_reasoning_effort=<value>` | `low`, `medium`, `high`, `max` |
+| Kimi Code | `KIMI_MODEL_THINKING_EFFORT=<value>` in that invocation's environment | `low`, `medium`, `high`, `max` |
+| OpenCode | `--model provider/model#variant` | Only a common value listed for the model in `~/.cache/opencode/models.json` |
+| Cline | `--thinking <value>` | `low`, `medium`, `high`; `max` is sent as `xhigh` |
+| Claude Code | `--effort <value>` | `low`, `medium`, `high`, `max` |
+| ZCode | `reasoningLevel` in the provider config written for the run | `low`, `high`, `max`; `medium` is not sent |
+
+For OpenCode, look under the provider and model in `models.json`: the gateway reads `values` from
+the `reasoning_options` entry with `type = "effort"`. It sends a suffix only for a variant present
+there and replaces an existing route suffix for that run. If the catalog is missing, unreadable,
+malformed or has no requested variant, it sends no new suffix. The attempt continues at the route
+or harness default and records `effort_not_sent_reason`; ZCode `medium` is handled the same way.
+The job page and API record show the requested and sent values. JSONL/CSV export attempts add
+`effort_requested`, `effort_sent` and `effort_not_sent_reason`; without a request, the existing
+`effort` field still comes from the route model's `#effort` suffix. Only ZCode's `turn.started`
+confirms the level used; other records establish what was sent.
+
 Without a decision the approval expires after `tasks.approval_timeout_s` (default 600 s): the
 job ends as `declined` with error `approval_expired` and does not move to another route.
 A writing job uses `--mode write`; check its changes yourself with `git diff`. To continue the
@@ -1333,7 +1366,8 @@ database schema is version N, this build supports up to M: upgrade agent-router 
 ```
 
 Upgrading from 0.8.x to 0.9.0 moves the job store to schema 19, and a 0.8 build then refuses to
-open it. The backup taken before the upgrade is the only way back to 0.8.
+open it. The backup taken before the upgrade is the only way back to 0.8. The per-job reasoning
+effort update moves schema 19 to 20, which older builds refuse in the same way.
 
 To return to an older release, use the backup taken before the upgrade:
 

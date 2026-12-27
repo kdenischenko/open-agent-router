@@ -799,6 +799,40 @@ OpenCode runs with `--standalone` so its session uses a private server in the ch
 without it, stopping the `opencode run` client would leave the session running in the background
 service.
 
+### Per-job reasoning effort
+
+`JobRequest.effort` accepts `low`, `medium`, `high` and `max`; it comes from CLI `--effort`, the
+job API's `effort` field or MCP `submit_job`. Intake rejects another value with `bad_effort`, and
+idempotent replay includes the field in request identity. A missing value follows the original
+adapter call unchanged and does not affect route choice or its `reason`.
+
+`adapters/effort.py` holds the single mapping table. The dispatcher resolves it once per attempt,
+passes the resulting model and adapter options, and stores `effort_sent` and
+`effort_not_sent_reason` on the attempt (schema 20). The requested value remains in the serialized
+job request.
+
+| Harness | Per-run mechanism | Mapping |
+|---|---|---|
+| Codex | `-c model_reasoning_effort=<value>` | Every common value keeps its name |
+| Kimi Code | `KIMI_MODEL_THINKING_EFFORT=<value>` in `Invocation.env` | Every common value keeps its name |
+| OpenCode | `#variant` on the route's `provider/model` | Sent only when `~/.cache/opencode/models.json` lists the requested variant for that model |
+| Cline | `--thinking <value>` | Names are unchanged except `max` → `xhigh` |
+| Claude Code | `--effort <value>` | Every common value keeps its name |
+| ZCode | `reasoningLevel` in the existing per-run provider config | `low`, `high`, `max`; `medium` has no counterpart |
+
+OpenCode catalog entries are matched by provider and model, reading the `values` of the
+`reasoning_options` entry whose `type` is `effort`. An unreadable or malformed catalog, or one
+without the requested variant, produces no request-specific suffix and a recorded reason. A
+supported request replaces the route's existing OpenCode `#variant` or ZCode `$level`. ZCode's
+model observation and `check_model` use that same effective model, so `turn.started` confirms the
+requested level. For other harnesses only the emitted argument or environment is known.
+
+The API job record includes the requested `effort` and each attempt's sent value and skip reason;
+the dashboard shows them in the header and attempt timeline. Export attempts carry
+`effort_requested`, `effort_sent` and `effort_not_sent_reason`. The existing `effort` export field
+is the sent value for an explicit request, and keeps deriving the route model's `#effort` suffix
+when no request was made.
+
 Adapters (`adapters/`) build argv/stdin and parse output:
 
 - **kimi** — `kimi -p <text> -m <model> --output-format stream-json`; prompt in argv (or a prompt

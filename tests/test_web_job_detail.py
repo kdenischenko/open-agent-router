@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from datetime import UTC, timedelta
 
 import pytest
@@ -98,6 +99,25 @@ def test_missing_job_api_error_is_unchanged(web, rig) -> None:
 
 
 # --- header and status badge -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("effort", "sent", "reason"),
+    [("max", "xhigh", None), ("medium", None, "zcode has no medium reasoning level")],
+)
+def test_job_page_shows_requested_sent_and_unsent_effort(web, rig, effort, sent, reason) -> None:
+    job = rig.add_job("completed")
+    job.request = replace(job.request, effort=effort)
+    rig.jobs.update(job)
+    add_attempt(rig, job, 1, effort_sent=sent, effort_not_sent_reason=reason)
+
+    text = job_page(web, job)
+
+    assert f"Requested effort: {effort}" in text
+    assert "<dt>Sent effort</dt>" in text
+    assert f"<dd>{sent or '—'}</dd>" in text
+    if reason is not None:
+        assert reason in text
 
 
 @pytest.mark.parametrize("fragment", [False, True], ids=["page", "fragment"])

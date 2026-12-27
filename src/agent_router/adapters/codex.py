@@ -50,6 +50,7 @@ class CodexAdapter:
         *,
         sandbox_write_roots: tuple[Path, ...] = (),
         resume_session: str | None = None,
+        effort: str | None = None,
     ) -> Invocation:
         argv = [
             executable(exe),
@@ -69,6 +70,8 @@ class CodexAdapter:
             "-s",
             _SANDBOX[mode],
         ]
+        if effort is not None:
+            argv += ["-c", f"model_reasoning_effort={effort}"]
         for root in sandbox_write_roots:
             argv.extend(("--add-dir", str(root)))
         if resume_session is not None:

@@ -108,6 +108,33 @@ route, elapsed time, the last sign of life and the end of the attempt log — an
 keeps printing new lines until the job ends. The data comes from
 `GET /api/v1/jobs/{id}/progress`.
 
+### Request reasoning effort for one job
+
+```bash
+agent-router run --effort high --cwd <directory> "Review this repository"
+```
+
+The optional `effort` request field accepts `low`, `medium`, `high` and `max` on the CLI, the job
+API and MCP `submit_job`. Without it, the invocation is unchanged. The gateway maps the common
+value to the selected harness for that one run:
+
+| Harness | What is sent | Common values |
+|---|---|---|
+| Codex | `-c model_reasoning_effort=<value>` | `low`, `medium`, `high`, `max` |
+| Kimi Code | `KIMI_MODEL_THINKING_EFFORT=<value>` in the invocation environment | `low`, `medium`, `high`, `max` |
+| OpenCode | `--model provider/model#variant` | A common value only when the model's own catalog lists that variant |
+| Cline | `--thinking <value>` | `low`, `medium`, `high`; `max` becomes `xhigh` |
+| Claude Code | `--effort <value>` | `low`, `medium`, `high`, `max` |
+| ZCode | `reasoningLevel` in the per-run provider config | `low`, `high`, `max`; `medium` is not sent |
+
+OpenCode's catalog is `~/.cache/opencode/models.json`. If it cannot be read or lists no requested
+variant, OpenCode receives no new variant. ZCode `medium` is likewise not sent. The run continues
+with the route or harness default, and the attempt records why. The job page, API record and export
+carry both the requested and sent values; an export of a job without a request keeps reading the
+route's `#effort` suffix. Only ZCode confirms the level in its output; for the other harnesses the
+record proves what the gateway sent, not what the model used. Route choice and its `reason` do not
+change.
+
 ### Isolate a write job in a worktree
 
 ```bash

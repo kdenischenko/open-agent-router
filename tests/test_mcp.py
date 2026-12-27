@@ -46,6 +46,7 @@ JOB = {
     "text": None,
     "resume_of": None,
     "resumed": False,
+    "effort": None,
     "changed_files": None,
     "error": None,
     "mode": "read",
@@ -314,6 +315,14 @@ def test_submit_job_sends_file_options() -> None:
     assert body["mode"] == "read"
     assert body["result_path"] == "report.md"
     assert body["overwrite"] is True
+
+
+def test_submit_job_sends_effort() -> None:
+    gateway = FakeGateway()
+
+    _call(gateway, "submit_job", {"prompt": "p", "cwd": "C:/work/repo", "effort": "max"})
+
+    assert gateway.calls[0][2]["effort"] == "max"
 
 
 def test_submit_job_sends_worktree_isolation() -> None:
@@ -826,6 +835,7 @@ def _job_answer() -> dict[str, Any]:
         "status": "completed",
         "route": "opencode-cli/glm-5.3",
         "reason": "most capacity",
+        "effort": None,
         "text": "A long result",
         "resume_of": None,
         "resumed": False,
@@ -853,6 +863,8 @@ def _job_answer() -> dict[str, Any]:
                 "observed_model": "glm-5.3",
                 "model_evidence": "reported",
                 "session_id": None,
+                "effort_sent": None,
+                "effort_not_sent_reason": None,
                 "resumed": False,
             }
         ],
@@ -1016,6 +1028,7 @@ def _list_answer() -> dict[str, Any]:
                 "id": "j_1",
                 "status": "failed",
                 "route": "opencode-cli/glm-5.3",
+                "effort": None,
                 "mode": "write",
                 "caller": "claude-code",
                 "created_at": "2026-11-25T12:00:00+00:00",
@@ -1044,6 +1057,8 @@ def _list_answer() -> dict[str, Any]:
                         "observed_model": "glm-5.3",
                         "model_evidence": "reported",
                         "session_id": None,
+                        "effort_sent": None,
+                        "effort_not_sent_reason": None,
                         "resumed": False,
                     }
                 ],
@@ -1260,6 +1275,8 @@ def test_rate_job_returns_compact_response() -> None:
                 "observed_model": "glm-5.3",
                 "model_evidence": "reported",
                 "session_id": None,
+                "effort_sent": None,
+                "effort_not_sent_reason": None,
                 "resumed": False,
             }
         ],
