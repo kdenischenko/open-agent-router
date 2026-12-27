@@ -15,7 +15,7 @@ The server exposes exactly these 10 tools:
 
 | Tool | Purpose |
 |---|---|
-| `submit_job` | Submit a job: prompt, working directory, mode, optional worktree isolation, tier, kind, structured review findings, shadow task profile, caller, route, excluded pools, timeout, the reviewed or resumed job and an idempotency key |
+| `submit_job` | Submit a job: prompt, working directory, mode, optional worktree isolation, tier, reasoning effort, kind, structured review findings, shadow task profile, caller, route, excluded pools, timeout, the reviewed or resumed job and an idempotency key |
 | `wait_job` | Wait for a job for 50 seconds by default, capped at 100 seconds, and return a compact result; `verbose=true` returns the full job record |
 | `wait_many` | Wait until any of up to 50 jobs finishes or awaits approval, returning changed compact job records; `known` omits states already seen |
 | `job_result` | Get a compact job result by `job_id` or `request_id` without waiting or submitting work. `verbose=true` returns the full job record |
@@ -311,6 +311,12 @@ block rather than dropping only that finding.
   with `rate_job`) or `default` (no vote decides); the compact result has neither.
   `list_jobs` takes the same values as `tier_source`, so `needs_triage` lists the jobs that
   wait for a label; `verbose=true` adds the vote on record to each line.
+- `effort` optionally requests `low`, `medium`, `high` or `max` reasoning effort for this run.
+  Codex, Kimi Code and Claude Code receive the same name, Cline maps `max` to `xhigh`, OpenCode
+  sends only a variant listed by its model catalog, and ZCode accepts `low`, `high` and `max` but
+  not `medium`. An unsupported value is not sent; the run continues at the route or harness
+  default and records why. The full job record contains requested `effort` and each attempt's
+  `effort_sent` and `effort_not_sent_reason`; omitting the request leaves the invocation unchanged.
 - `cwd` is an absolute path inside one of the gateway's `tasks.allowed_roots`.
 - `caller` is identified from the MCP `clientInfo` for Claude Code, Codex, OpenCode, Cline,
   Kimi Code and ZCode; a conflicting `caller` argument is ignored. For an unrecognized MCP client,

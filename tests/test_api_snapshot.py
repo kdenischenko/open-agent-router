@@ -236,7 +236,7 @@ def test_snapshot_figure_source_and_usage_without_a_source(config, store, clock)
     assert claude["windows"][0]["figure_source"] == "journal"  # no observation in that window
 
 
-def test_snapshot_figure_source_is_journal_after_a_scheduled_reset(config, store, clock):
+def test_snapshot_figure_source_is_manual_after_a_scheduled_reset(config, store, clock):
     now = clock.now()
     # a reset in the past turns the observation into a scheduled reset with zero usage
     store.add_observation(
@@ -247,7 +247,8 @@ def test_snapshot_figure_source_is_journal_after_a_scheduled_reset(config, store
 
     week = pools["claude-pro"]["windows"][1]
     assert week["source"] == "scheduled_reset"
-    assert week["figure_source"] == "journal"
+    assert week["figure_source"] == "manual"
+    assert week["note"] == "window reset at 13.11 09:00; new usage reading pending"
 
 
 def test_snapshot_json_values(config, store, clock):

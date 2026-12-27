@@ -80,6 +80,7 @@ class ClaudeAdapter:
         *,
         sandbox_write_roots: tuple[Path, ...] = (),
         resume_session: str | None = None,
+        effort: str | None = None,
     ) -> Invocation:
         argv = [
             executable(exe),
@@ -95,6 +96,8 @@ class ClaudeAdapter:
             "project",
             "--strict-mcp-config",
         ]
+        if effort is not None:
+            argv += ["--effort", effort]
         if resume_session is not None:
             argv += ["--resume", resume_session]
         return Invocation(tuple(argv), stdin_text=text)

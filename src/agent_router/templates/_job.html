@@ -20,6 +20,9 @@
     <li>Base commit: {{ job.base_commit }}</li>
     {% endif %}
     <li>Reason: {{ job.reason or '—' }}</li>
+    {% if job.request.effort %}
+    <li>Requested effort: {{ job.request.effort }}</li>
+    {% endif %}
     {% if job.work_state %}
     <li>Work state: <code>{{ job.work_state }}</code>{% if job.work_state_provenance %} ({{ job.work_state_provenance }}){% endif %}</li>
     {% endif %}
@@ -138,6 +141,14 @@
         <dd>{% if attempt.tokens_in is none and attempt.tokens_out is none %}—{% else %}{{ attempt.tokens_in if attempt.tokens_in is not none else '—' }} / {{ attempt.tokens_out if attempt.tokens_out is not none else '—' }}{% endif %}</dd>
         <dt>Observed model</dt>
         <dd>{{ attempt.observed_model or '—' }} ({{ attempt.model_evidence }})</dd>
+        {% if job.request.effort %}
+        <dt>Sent effort</dt>
+        <dd>{{ attempt.effort_sent or '—' }}</dd>
+        {% if attempt.effort_not_sent_reason %}
+        <dt>Effort not sent</dt>
+        <dd>{{ attempt.effort_not_sent_reason }}</dd>
+        {% endif %}
+        {% endif %}
         <dt>Cost</dt>
         <dd>{{ '$%.4f' % attempt.cost_usd if attempt.cost_usd is not none else '—' }}</dd>
       </dl>

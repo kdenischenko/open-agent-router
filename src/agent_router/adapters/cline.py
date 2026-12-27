@@ -15,6 +15,7 @@ from agent_router.adapters.base import (
     json_lines,
     settle,
 )
+from agent_router.adapters.effort import EFFORT_MAPPING
 from agent_router.config import Mode
 from agent_router.credential_mask import mask_credentials
 from agent_router.registry import HarnessSpec
@@ -61,6 +62,7 @@ class ClineAdapter:
         *,
         sandbox_write_roots: tuple[Path, ...] = (),
         resume_session: str | None = None,
+        effort: str | None = None,
     ) -> Invocation:
         if resume_session is not None:
             raise ValueError("cline has no confirmed one-shot resume option")
@@ -69,6 +71,8 @@ class ClineAdapter:
             raise ValueError("cline model must be <provider>/<model>")
         argv = [executable(exe), "--json", "-P", provider, "-m", name]
         argv += ["--plan"] if mode == "read" else ["--auto-approve", "true"]
+        if effort is not None:
+            argv += ["--thinking", EFFORT_MAPPING[self.name][effort]]
         by_file = exe.is_shim or len(text) > MAX_ARG_CHARS
         argv += ["--", file_phrase(prompt_file) if by_file else text]
         return Invocation(tuple(argv))

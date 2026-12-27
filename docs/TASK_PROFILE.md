@@ -118,7 +118,7 @@ extractor answers successfully, it is `other` with `no_extractor`. The selected 
 
 Request `GET /api/v1/jobs/{id}?verbose=true` or run `agent-router result <id> --verbose` to see the
 raw rows used for these decisions. With `--verbose --json`, they appear in `task_profiles`. Rows
-from a database written before schema 20 have a missing (`null`) domain, source, confidence and
+from a database written before schema 21 have a missing (`null`) domain, source, confidence and
 reason.
 
 ## Report

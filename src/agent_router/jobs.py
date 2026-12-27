@@ -43,6 +43,8 @@ STATUSES: tuple[Status, ...] = (
 TERMINAL: frozenset[Status] = frozenset({"completed", "partial", "failed", "declined", "cancelled"})
 MODES: tuple[Mode, ...] = ("read", "write")
 KINDS: tuple[str, ...] = ("code", "review", "research", "other")
+Effort = Literal["low", "medium", "high", "max"]
+EFFORTS: tuple[Effort, ...] = get_args(Effort)
 Refusal = Literal["content_refused", "model_unavailable"]
 # where the tier of a job came from: the caller's --tier (`caller`); the primary's vote in active
 # mode (`classifier`); the floor of a job that no source is sure about (`needs_triage`); or no
@@ -82,6 +84,7 @@ class JobRequest:
     result_path: str | None = None
     overwrite: bool = False
     isolation: Literal["worktree"] | None = None
+    effort: Effort | None = None
 
 
 @dataclass
@@ -225,6 +228,8 @@ class Attempt:
     observed_model: str | None = None
     model_evidence: Literal["reported", "argument", "unknown"] = "unknown"
     session_id: str | None = None  # native harness session reported by this attempt
+    effort_sent: str | None = None  # harness-specific value sent for the requested effort
+    effort_not_sent_reason: str | None = None  # why a requested effort stayed at the route default
 
 
 Outcome = Literal["ok", "limit", "error", "timeout", "cancelled", "gateway_restarted"]
@@ -473,6 +478,8 @@ def validate_request_directory(req: JobRequest, config: Config) -> CheckedDirect
         )
     if req.tier is not None and req.tier not in TIERS:
         raise RequestRejected("bad_tier", f"unknown tier: {req.tier}")
+    if req.effort is not None and req.effort not in EFFORTS:
+        raise RequestRejected("bad_effort", f"unknown effort: {req.effort}")
     if req.kind is not None and req.kind not in KINDS:
         raise RequestRejected("bad_kind", f"unknown job kind: {req.kind}")
     if req.review_of is not None and req.kind != "review":

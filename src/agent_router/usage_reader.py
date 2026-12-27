@@ -19,7 +19,7 @@ from typing import Any
 from agent_router import registry
 from agent_router.clock import Clock
 from agent_router.config import ConfigError
-from agent_router.config_model import Config
+from agent_router.config_model import Config, Pool
 from agent_router.events import EventBus
 from agent_router.usage import UsageRead, UsageSource, UsageSourceSpec, observations
 
@@ -157,7 +157,8 @@ class UsageReader:
         """Read one pool or every pool with a source; rate-limited per pool.
 
         A scheduled pass additionally waits out ``[usage].interval_s`` since the last
-        attempt, so the background thread can tick faster than the interval.
+        attempt, so the background thread can tick faster than the interval. A fixed
+        window whose known reset has passed is read on the next pass instead.
         """
         now = self._clock.now()
         if pool_id is not None:
@@ -177,11 +178,24 @@ class UsageReader:
             if self._config.usage_mode(candidate) == "manual":
                 skipped.append(PoolOutcome(candidate, "manual"))
                 continue
-            if not self._reserve(candidate, now, scheduled):
+            pool = next(pool for pool in self._config.pools if pool.id == candidate)
+            reset_due = scheduled and self._fixed_reset_due(pool, now)
+            if not self._reserve(candidate, now, scheduled and not reset_due):
                 skipped.append(PoolOutcome(candidate, "too_soon"))
                 continue
             self._read(candidate, source, now, read, failed)
         return RefreshResult(tuple(read), tuple(failed), tuple(skipped))
+
+    def _fixed_reset_due(self, pool: Pool, now: datetime) -> bool:
+        for window in pool.windows:
+            if window.kind != "fixed":
+                continue
+            obs = self._gateway.store.last_observation(pool.id, window.id)
+            if obs is None or obs.resets_at is None:
+                continue
+            if min(obs.observed_at, now) < obs.resets_at <= now:
+                return True
+        return False
 
     def _reserve(self, pool_id: str, now: datetime, scheduled: bool) -> bool:
         """Claim the pool's read slot; False when it was read too recently.

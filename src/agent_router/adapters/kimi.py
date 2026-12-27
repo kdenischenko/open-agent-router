@@ -57,6 +57,7 @@ class KimiAdapter:
         *,
         sandbox_write_roots: tuple[Path, ...] = (),
         resume_session: str | None = None,
+        effort: str | None = None,
     ) -> Invocation:
         argv = [executable(exe), "-p"]
         by_file = exe.is_shim or len(text) > MAX_ARG_CHARS
@@ -67,7 +68,8 @@ class KimiAdapter:
         if resume_session is not None:
             argv += ["--session", resume_session]
             self._usage_offsets[resume_session] = self._wire_offsets(resume_session)
-        return Invocation(tuple(argv))
+        env = {} if effort is None else {"KIMI_MODEL_THINKING_EFFORT": effort}
+        return Invocation(tuple(argv), env=env)
 
     def parse(self, stdout: str, stderr: str, exit_code: int | None) -> RunOutcome:
         events, other = json_lines(stdout)

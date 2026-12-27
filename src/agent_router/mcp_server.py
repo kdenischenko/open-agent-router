@@ -158,6 +158,10 @@ _JOB_TIMEOUT = Field(
     description="Job hard time limit in seconds; the route timeout_s or tasks.default_timeout_s "
     "applies when it is omitted; the job also stops after tasks.idle_timeout_s without output"
 )
+_EFFORT = Field(
+    description="Reasoning effort for this one run: low, medium, high or max; the gateway sends "
+    "it only when the selected harness supports it and records what was sent"
+)
 _WAIT_TIMEOUT = Field(description="Seconds to wait, 50 by default, capped at 100")
 _WAIT_MANY_JOB_IDS = Field(
     description="Job ids returned by submit_job: 1 to 50 unique ids in response order"
@@ -285,6 +289,8 @@ _ATTEMPT = _object_schema(
         "observed_model": _NULLABLE_STRING,
         "model_evidence": _STRING,
         "session_id": _NULLABLE_STRING,
+        "effort_sent": _NULLABLE_STRING,
+        "effort_not_sent_reason": _NULLABLE_STRING,
         "resumed": _BOOLEAN,
     }
 )
@@ -356,6 +362,7 @@ _JOB_FIELDS = {
     "kind": _NULLABLE_STRING,
     "caller": _NULLABLE_STRING,
     "reason": _NULLABLE_STRING,
+    "effort": _NULLABLE_STRING,
     "approval": _nullable_object(_object_schema({"route": _STRING, "deadline": _NULLABLE_STRING})),
     "attempts": {"type": "array", "items": _ATTEMPT},
     "work_state": _NULLABLE_STRING,
@@ -747,6 +754,7 @@ def build_server(gateway: GatewayClient) -> MCPServer:
         caller: Annotated[str | None, _CALLER] = None,
         route: Annotated[str | None, _ROUTE] = None,
         timeout_s: Annotated[int | None, _JOB_TIMEOUT] = None,
+        effort: Annotated[str | None, _EFFORT] = None,
         exclude_pools: Annotated[list[str] | None, _ROUTING_OVERRIDE] = None,
         prefer_routes: Annotated[list[str] | None, _ROUTING_OVERRIDE] = None,
         kind: Annotated[str | None, _KIND] = None,
@@ -773,6 +781,8 @@ def build_server(gateway: GatewayClient) -> MCPServer:
             body["route"] = route
         if timeout_s is not None:
             body["timeout_s"] = timeout_s
+        if effort is not None:
+            body["effort"] = effort
         if exclude_pools is not None:
             body["exclude_pools"] = exclude_pools
         if prefer_routes is not None:

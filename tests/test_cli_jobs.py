@@ -639,6 +639,13 @@ def test_run_saves_read_result(runner: CliRunner, gateway: FakeGateway) -> None:
     assert body["overwrite"] is True
 
 
+def test_run_sends_effort(runner: CliRunner, gateway: FakeGateway) -> None:
+    result = runner.invoke(cli.app, ["run", "--no-wait", "--effort", "high", _RUN_PROMPT])
+
+    assert result.exit_code == 0
+    assert gateway.calls[0][2]["effort"] == "high"
+
+
 def test_run_sends_worktree_isolation(runner: CliRunner, gateway: FakeGateway) -> None:
     result = runner.invoke(
         cli.app, ["run", "--no-wait", "--mode", "write", "--worktree", _RUN_PROMPT]

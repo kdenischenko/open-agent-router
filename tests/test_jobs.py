@@ -420,6 +420,13 @@ def test_tier_kind_mode(config: Config, root: Path) -> None:
         assert validate_request(JobRequest("job", root, kind=kind, tier="strong"), cfg) is None
 
 
+def test_effort_values(config: Config, root: Path) -> None:
+    cfg = with_roots(config, [root])
+    for effort in ("low", "medium", "high", "max"):
+        assert validate_request(JobRequest("job", root, effort=effort), cfg) is None
+    assert rejected(JobRequest("job", root, effort="ultra"), cfg) == "bad_effort"
+
+
 def test_review_of_requires_review_kind(config: Config, root: Path) -> None:
     cfg = with_roots(config, [root])
     for kind in (None, "code", "research", "other"):

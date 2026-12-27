@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from agent_router import ledger as ledger_module
+from agent_router.clock import format_local
 from agent_router.config import Pool, Window
 from agent_router.jobstore import migrate_jobs_schema
 from agent_router.ledger import window_state
@@ -111,7 +112,7 @@ def test_fixed_reset_passed_gives_zero_and_an_unknown_reset(store):
     assert state.source == "scheduled_reset"
     assert state.observed_at == reset
     assert state.resets_at is None and state.length is None
-    assert state.note == "no data, set the reset time"
+    assert state.note == (f"window reset at {format_local(reset)}; new usage reading pending")
 
 
 def test_moment_of_reset_belongs_to_new_window(store):

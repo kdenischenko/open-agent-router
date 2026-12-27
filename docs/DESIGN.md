@@ -546,7 +546,9 @@ schedule and on demand. In auto mode a background thread (`usage-reader`) calls
 `refresh(scheduled=True)` on a short tick of `min(60 s, interval)`; the reader itself gates per
 pool: a scheduled pass skips a pool whose last attempt is younger than `[usage].interval_s`, any
 pass skips a pool attempted within the last 60 seconds (`MIN_REFRESH_S`, reason `too_soon`), and a
-pool whose effective mode is `manual` is never read. The check and the new attempt time are taken
+pool whose effective mode is `manual` is never read. When a fixed window's known reset has passed,
+the next scheduled pass reads that pool without waiting for the interval; failed reset reads retry
+on later passes, still no more often than `MIN_REFRESH_S`. The check and the new attempt time are taken
 in one step, so a refresh arriving while another one reads the same pool is skipped. A forced read is available through
 `POST /api/v1/usage/refresh` (admin token, optional `{"pool": "<id>"}` body), the
 `agent-router usage refresh [POOL]` command, and the **Refresh limits** buttons of the dashboard.
@@ -572,7 +574,9 @@ The snapshot reports both where a figure comes from and whether the reads behind
 Each window carries `figure_source`: `"auto"` when its latest observation came from the pool's
 usage source (the observation `source` equals the source spec's `observation_source`),
 `"manual"` for `source == "manual"`, and `"journal"` otherwise — no observation in the current
-window, a scheduled reset, or a collector that is neither. Each pool with `usage.source` carries
+window or a collector that is neither. A scheduled reset keeps the latest observation's
+provenance, so its `figure_source` remains `"auto"` or `"manual"` while the snapshot's window
+`source` remains `"scheduled_reset"`. Each pool with `usage.source` carries
 a `usage` object — `{source, mode, last_attempt_at, last_success_at, last_error, warning, age_s,
 stale, missing_fields, format_changed}` — and pools without a source have `usage: null`. `warning`
 is a string or null. `stale` is true when the pool's effective mode is `auto` and no successful
@@ -616,7 +620,8 @@ reset is the one its latest observation reports, as is: a reading or a calibrati
 reset leaves it unknown (`no data, set the reset time`), and a reset from an older observation
 is never reused. When that reset has passed, the window counts as freshly reset — used 0 from
 the reset moment (`source = "scheduled_reset"`), not discarded merely for being old — and its
-next reset stays unknown until the next reading or calibration. Retention (`purge`) keeps the
+next reset stays unknown until the next reading or calibration. Its note names the reset in the
+gateway's local time and says that a new usage reading is pending. Retention (`purge`) keeps the
 observations this needs: the latest one of each window, the latest period length a usage source
 reported, and the newest reading of the period before the current one.
 
@@ -804,6 +809,40 @@ other adapters use output as their sign of life. The hard cap applies either way
 OpenCode runs with `--standalone` so its session uses a private server in the child process tree;
 without it, stopping the `opencode run` client would leave the session running in the background
 service.
+
+### Per-job reasoning effort
+
+`JobRequest.effort` accepts `low`, `medium`, `high` and `max`; it comes from CLI `--effort`, the
+job API's `effort` field or MCP `submit_job`. Intake rejects another value with `bad_effort`, and
+idempotent replay includes the field in request identity. A missing value follows the original
+adapter call unchanged and does not affect route choice or its `reason`.
+
+`adapters/effort.py` holds the single mapping table. The dispatcher resolves it once per attempt,
+passes the resulting model and adapter options, and stores `effort_sent` and
+`effort_not_sent_reason` on the attempt (schema 20). The requested value remains in the serialized
+job request.
+
+| Harness | Per-run mechanism | Mapping |
+|---|---|---|
+| Codex | `-c model_reasoning_effort=<value>` | Every common value keeps its name |
+| Kimi Code | `KIMI_MODEL_THINKING_EFFORT=<value>` in `Invocation.env` | Every common value keeps its name |
+| OpenCode | `#variant` on the route's `provider/model` | Sent only when `~/.cache/opencode/models.json` lists the requested variant for that model |
+| Cline | `--thinking <value>` | Names are unchanged except `max` → `xhigh` |
+| Claude Code | `--effort <value>` | Every common value keeps its name |
+| ZCode | `reasoningLevel` in the existing per-run provider config | `low`, `high`, `max`; `medium` has no counterpart |
+
+OpenCode catalog entries are matched by provider and model, reading the `values` of the
+`reasoning_options` entry whose `type` is `effort`. An unreadable or malformed catalog, or one
+without the requested variant, produces no request-specific suffix and a recorded reason. A
+supported request replaces the route's existing OpenCode `#variant` or ZCode `$level`. ZCode's
+model observation and `check_model` use that same effective model, so `turn.started` confirms the
+requested level. For other harnesses only the emitted argument or environment is known.
+
+The API job record includes the requested `effort` and each attempt's sent value and skip reason;
+the dashboard shows them in the header and attempt timeline. Export attempts carry
+`effort_requested`, `effort_sent` and `effort_not_sent_reason`. The existing `effort` export field
+is the sent value for an explicit request, and keeps deriving the route model's `#effort` suffix
+when no request was made.
 
 Adapters (`adapters/`) build argv/stdin and parse output:
 

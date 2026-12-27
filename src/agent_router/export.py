@@ -73,6 +73,9 @@ JOB_CSV_COLUMNS = (
     "attempt_spend_source",
     "attempt_decision",
     "attempt_effort",
+    "attempt_effort_requested",
+    "attempt_effort_sent",
+    "attempt_effort_not_sent_reason",
     "attempt_limit_reset_at",
     "attempt_head_moved",
     "attempt_changes_unknown",
@@ -138,7 +141,11 @@ def _path_record(path: str | None, salt: str) -> dict[str, str] | None:
     return {"name": Path(path).name, "hash": digest}
 
 
-def _effort(attempt: Attempt, route_models: Mapping[str, str] | None) -> str | None:
+def _effort(
+    attempt: Attempt, route_models: Mapping[str, str] | None, requested: str | None
+) -> str | None:
+    if requested is not None:
+        return attempt.effort_sent
     model = None
     if attempt.decision is not None:
         chosen = attempt.decision.get("chosen")
@@ -149,7 +156,9 @@ def _effort(attempt: Attempt, route_models: Mapping[str, str] | None) -> str | N
     return None if model is None else effort_of(model)
 
 
-def _attempt_record(attempt: Attempt, route_models: Mapping[str, str] | None) -> dict[str, Any]:
+def _attempt_record(
+    attempt: Attempt, route_models: Mapping[str, str] | None, requested: str | None
+) -> dict[str, Any]:
     result = attempt.result
     changed = None if result is None else result.changed
     return {
@@ -166,7 +175,10 @@ def _attempt_record(attempt: Attempt, route_models: Mapping[str, str] | None) ->
         "cost_estimated": attempt.cost_estimated,
         "spend_source": attempt.spend_source,
         "decision": attempt.decision,
-        "effort": _effort(attempt, route_models),
+        "effort": _effort(attempt, route_models, requested),
+        "effort_requested": requested,
+        "effort_sent": attempt.effort_sent,
+        "effort_not_sent_reason": attempt.effort_not_sent_reason,
         "limit_reset_at": None if result is None else _iso(result.limit_reset_at),
         "head_moved": None if result is None else result.head_moved,
         "changes_unknown": None if result is None else result.changes_unknown,
@@ -220,6 +232,20 @@ def _primary_vote(votes: list[dict[str, Any]], primary: str | None) -> dict[str,
     return found
 
 
+def _attempts(conn: sqlite3.Connection, job_id: str) -> list[Attempt]:
+    stored_columns = {row[1] for row in conn.execute("PRAGMA table_info(attempts)").fetchall()}
+    effort_columns = {"effort_sent", "effort_not_sent_reason"} <= stored_columns
+    columns = _ATTEMPT_COLUMNS_BASE
+    if effort_columns:
+        columns += ", effort_sent, effort_not_sent_reason"
+    rows = conn.execute(
+        f"SELECT {columns} FROM attempts WHERE job_id = ? ORDER BY n", (job_id,)
+    ).fetchall()
+    if not effort_columns:
+        return [_attempt(row) for row in rows]
+    return [_attempt((*row[:22], None, None, None, None, row[22], row[23])) for row in rows]
+
+
 def _job_record(
     conn: sqlite3.Connection,
     job: Job,
@@ -227,10 +253,7 @@ def _job_record(
     salt: str,
     route_models: Mapping[str, str] | None,
 ) -> dict[str, Any]:
-    attempt_rows = conn.execute(
-        f"SELECT {_ATTEMPT_COLUMNS_BASE} FROM attempts WHERE job_id = ? ORDER BY n", (job.id,)
-    ).fetchall()
-    attempts = [_attempt(row) for row in attempt_rows]
+    attempts = _attempts(conn, job.id)
     rating_row = conn.execute(
         f"SELECT {_RATING_COLUMNS} FROM ratings WHERE job_id = ? ORDER BY id DESC LIMIT 1",
         (job.id,),
@@ -265,7 +288,9 @@ def _job_record(
         "error_chars": None if job.error_message is None else len(job.error_message),
         "repo": _path_record(data["repo_root"], salt),
         "cwd": _path_record(data["request"]["cwd"], salt),
-        "attempts": [_attempt_record(attempt, route_models) for attempt in attempts],
+        "attempts": [
+            _attempt_record(attempt, route_models, job.request.effort) for attempt in attempts
+        ],
         "rating": _rating_record(rating),
         "votes": _votes_record(conn, job.id),
     }
