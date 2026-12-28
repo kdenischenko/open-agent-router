@@ -13,7 +13,7 @@ from agent_router import api as api_module
 from agent_router.api import RatingBody, create_app
 from agent_router.clock import format_local
 from agent_router.events import EventBus
-from agent_router.jobs import Attempt, Job, JobRequest, Rating
+from agent_router.jobs import STATUSES, Attempt, Job, JobRequest, Rating
 from agent_router.policy import PoolBlock
 from agent_router.service import build_dispatcher
 from helpers import BASE_URL, full_config_text, write_config
@@ -319,7 +319,7 @@ def test_main_page_shows_closed_pools_and_awaiting_count(web, rig) -> None:
     assert "limit reached" in response.text
     assert 'action="/pools/kimi-code/unblock"' in response.text
     assert "Unblock" in response.text
-    assert "1 awaiting approval" in response.text
+    assert "<strong>1</strong> awaiting approval" in response.text
 
 
 def test_missing_job_returns_404(web) -> None:
@@ -642,7 +642,7 @@ def test_index_links_awaiting_approval(web, rig) -> None:
 
     text = web.get("/").text
 
-    assert re.search(r'<a href="/jobs"[^>]*>\s*1 awaiting approval\s*</a>', text)
+    assert re.search(r'<a href="/jobs"[^>]*>\s*<strong>1</strong> awaiting approval\s*</a>', text)
 
 
 def test_api_rate_function_matches_endpoint(rig) -> None:
@@ -698,3 +698,33 @@ def test_advice_shows_route_error_streak(home, store, jobstore, clock, tokens) -
     assert excluded["kimi-cli/k3.1-pro"].startswith(
         "harness unavailable: 2 errors in a row, retry after "
     )
+
+
+@pytest.mark.parametrize("status", STATUSES)
+def test_job_status_palette(web, rig, status):
+    job = rig.add_job(status)
+    page = web.get("/jobs").text
+    assert f"status-badge--{status}" in page
+    assert f"status-badge--{status}" in web.get(f"/jobs/{job.id}").text
+    css = web.get("/static/app.css").text
+    rule = css.split(f".status-badge--{status},", 1)[1].split("}", 1)[0]
+    assert "--status: var(--color-" in rule
+    assert re.search(r"\.status-badge\s*\{[^}]*background: var\(--status\)", css)
+    assert f'option[value="{status}"]' in css
+
+
+def test_job_live_filters_and_get_fallback(web, rig):
+    job = rig.add_job("running")
+    other = rig.add_job("queued")
+    page = web.get("/jobs?status=running").text
+    assert '<form method="get" action="/jobs"' in page
+    assert '<button type="submit">Filter</button>' in page
+    assert job.id in page and other.id not in page
+    assert 'class="active-filters"' in page and 'href="/jobs">Clear filters' in page
+    script = web.get("/static/app.js").text
+    assert "form.addEventListener('change'" in script
+    assert "form.addEventListener('input'" in script
+    assert "setTimeout(applyFilters, 300)" in script
+    assert "history.replaceState" in script
+    assert "form.querySelector('.job-filters__actions').hidden = true" in script
+    assert "refresh('/fragments/jobs' + location.search" in script

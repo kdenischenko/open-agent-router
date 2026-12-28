@@ -3,9 +3,12 @@
   <h2 class="visually-hidden" id="approvals-title">Awaiting approval</h2>
   {% for item in approvals %}
   <article class="panel job" data-status="{{ item.job.status }}">
-    <div class="decision-copy">
-      <span class="status-badge status-badge--warn">Awaiting approval &middot; <time datetime="{{ item.job.approval_deadline.isoformat() }}" data-approval-countdown aria-live="off"{% if item.expired %} class="approval-badge approval-badge--warn"{% endif %}>{{ item.countdown }}</time></span>
+    <header class="approval-heading">
+      <span class="status-badge status-badge--awaiting_approval">Awaiting approval</span>
+      <time datetime="{{ item.job.approval_deadline.isoformat() }}" data-approval-countdown aria-live="off"{% if item.expired %} class="approval-badge approval-badge--warn"{% endif %}>{{ item.countdown }}</time>
       <h3><a href="/jobs/{{ item.job.id }}">{{ item.prompt|prompt_preview or item.job.id }}</a></h3>
+    </header>
+    <div class="decision-copy">
       <p class="hint"><code>{{ item.job.id }}</code> &middot; <code>{{ item.job.approval_route }}</code>{% if item.pool_title %} of {{ item.pool_title }}{% endif %} requires confirmation</p>
       <details>
         <summary>Prompt and route choice</summary>

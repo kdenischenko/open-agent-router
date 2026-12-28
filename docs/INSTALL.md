@@ -609,8 +609,8 @@ Open the file whose path was printed by `init`. At minimum, configure the follow
     also force a read at any time:
 
     - `agent-router usage refresh [POOL]` — one pool, or every pool with a source;
-    - the **Refresh limits** button on each pool card of the dashboard, and one global button on
-      the limits page;
+    - the **Refresh only <pool>** button under **Window & spend** of a pool card, and the
+      **Refresh all pools** button above the pool list;
     - `POST /api/v1/usage/refresh` with the admin token and an optional `{"pool": "<id>"}` body.
 
     The CLI names the pool (or all pools) and shows the elapsed seconds while it waits, up to 65

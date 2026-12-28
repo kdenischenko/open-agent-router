@@ -106,8 +106,8 @@ def test_badge_shows_visible_count_once(web, rig) -> None:
 
     badge = approval_badge(text)
     assert badge is not None
-    assert badge.group(1) == "2 awaiting approval"
-    assert text.count("2 awaiting approval") == 1
+    assert badge.group(1) == "<strong>2</strong> awaiting approval"
+    assert text.count("<strong>2</strong> awaiting approval") == 1
 
 
 def test_badge_absent_when_dispatcher_is_off(client, tokens) -> None:
@@ -134,8 +134,8 @@ def test_badge_caps_display_at_99_plus(web, rig, monkeypatch) -> None:
     assert ("awaiting_approval", 100) in calls
     badge = approval_badge(text)
     assert badge is not None
-    assert badge.group(1) == "99+ awaiting approval"
-    assert "100 awaiting approval" not in text
+    assert badge.group(1) == "<strong>99+</strong> awaiting approval"
+    assert "<strong>100</strong> awaiting approval" not in text
 
 
 # --- css and template hygiene ----------------------------------------------------------------

@@ -338,12 +338,13 @@ failed request and show **Updates paused** with **Retry**; an expired session sh
 with a login link instead.
 
 - **Limits** — jobs waiting for your approval come first, with Approve and Deny. Below them
-  is one card per pool: usage, expected pace, forecast at reset, reset countdown, data age and figure source for
-  each window, including stale and blocked states, with a **Refresh limits** button for pools
-  whose usable usage source is not in `manual` mode. Each card also charts journal spend over
-  the last 24 hours and seven days, in USD or tokens, with the same numbers in accessible
-  tables. The full limits table stays under a disclosure. **Where to send now** and **Routes**
-  start closed and load when opened; advice keeps refreshing while its disclosure is open. The
+  each pool shows one row per window, with week and month before 5h. On desktop, usage bars
+  line up across pools for comparison. Each row shows the reset countdown and any available
+  pace and forecast figures. **Refresh all pools** reads every eligible non-manual source.
+  Click a pool or open **Window & spend** to refresh only that pool, check data age, source and
+  warnings, or view 24-hour and seven-day spend charts and tables. The full limits table stays
+  under a disclosure. **Where to send now** loads on opening and refreshes while open. Expand
+  a tier for alternatives, exclusions and notes. Under **Settings → Routes**, the on-demand
   **Routes** scorecard covers the last 30 days by route, tier and mode: job and attempt outcomes,
   ratings, duration/token/cost medians and ranking.
 - **Health** — every page shows the state of the gateway's own checks next to the navigation:
@@ -360,8 +361,9 @@ with a login link instead.
   With a classifier configured, the page also shows how many of its hints matched the tier
   the caller chose and its vote health over the health window: a line while it works, and a panel
   with the error kinds and the last successful vote when its checks warn or fail.
-  The filters live in the address, so a filtered view can be bookmarked; opening a job and following
-  **Back to jobs** keeps the validated filters and page.
+  Selections apply immediately and typing applies after 300 ms. Clear the active filters above
+  the results or use **Filter** to submit without JavaScript. Bookmark the URL to save a filtered
+  view. Opening a job and following **Back to jobs** keeps the validated filters and page.
 - **New job** — a form linked from the Jobs page: working directory, `read`/`write` mode, an optional
   tier (empty lets the gateway decide), the prompt and an optional timeout. It works without JavaScript,
   shows validation errors beside the fields while keeping your values, and on success redirects to the

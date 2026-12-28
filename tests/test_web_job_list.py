@@ -374,8 +374,8 @@ def test_rows_show_status_badge_text_and_finished_duration(web, rig) -> None:
 
     text = web.get("/jobs").text
 
-    assert '<span class="status-badge status-badge--danger">Failed</span>' in text
-    assert '<span class="status-badge status-badge--info">Queued</span>' in text
+    assert '<span class="status-badge status-badge--failed">Failed</span>' in text
+    assert '<span class="status-badge status-badge--queued">Queued</span>' in text
     assert re.findall(
         r'<span class="job-row__duration"><span class="visually-hidden">Took: </span>(.*?)</span>',
         text,

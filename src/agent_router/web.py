@@ -74,6 +74,30 @@ CLASSIFIER_SEGMENT_KINDS = {
 }
 
 
+def _pool_display(pool: dict) -> dict:
+    """Attach presentation levels without changing the gateway snapshot."""
+    levels = ("muted", "ok", "warn", "danger")
+    stale = (pool.get("usage") or {}).get("stale")
+    worst = "danger" if pool.get("block") else "warn" if stale else "muted"
+    windows = []
+    for window in pool["windows"]:
+        used = window.get("used")
+        if pool.get("block") or window.get("blocked") or (used is not None and used >= 1):
+            level = "danger"
+        elif (
+            (used is not None and used >= 0.9)
+            or (window.get("forecast") or 0) > 1
+            or (window.get("age_s") or 0) > LIMIT_STALE_AFTER_S
+            or stale
+        ):
+            level = "warn"
+        else:
+            level = "muted" if used is None else "ok"
+        windows.append(window | {"level": level})
+        worst = max(worst, level, key=levels.index)
+    return pool | {"windows": windows, "level": worst}
+
+
 def _health_summary(checks: list[HealthCheck] | None) -> dict | None:
     if checks is None:
         return None
@@ -657,7 +681,7 @@ def web_router(deps: Gateway) -> APIRouter:
     def limits_context(request: Request, snapshot: dict) -> dict:
         now = deps.clock.now()
         return {
-            "pools": snapshot["pools"],
+            "pools": [_pool_display(pool) for pool in snapshot["pools"]],
             "local": local,
             "now": now,
             "stale_after_s": LIMIT_STALE_AFTER_S,

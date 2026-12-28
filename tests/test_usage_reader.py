@@ -1155,7 +1155,8 @@ def test_refresh_button_for_auto_pool_only(web_client, path) -> None:
     assert 'action="/limits/refresh"' in opener
     assert f'name="csrf" value="{csrf_from(response)}"' in form
     assert 'name="pool" value="auto-pool"' in form
-    assert "Refresh limits" in form
+    assert "Refresh only Auto Pool" in form
+    assert form in class_block(card, "pool-more")
 
     manual = element_block(text, r'<article\b[^>]*id="limit-manual-pool"[^>]*>')
     assert "limit-refresh" not in manual
@@ -1168,6 +1169,7 @@ def test_global_refresh_button_on_the_limits_page(web_client) -> None:
     for path in ("/", "/fragments/limits"):
         text = client.get(path).text
         form = class_block(text, "limits-refresh")
+        assert "Refresh all pools" in form
         assert 'action="/limits/refresh"' in form
         assert 'name="pool"' not in form
 

@@ -115,7 +115,7 @@ def test_job_list_status_filter(context, live_server, rig) -> None:
     page.goto(f"{live_server}/jobs")
 
     page.locator('select[name="status"]').select_option("completed")
-    page.get_by_role("button", name="Filter", exact=True).click()
+    sync_api.expect(page.locator(".active-filters")).to_contain_text("Completed")
 
     page.wait_for_url("**/jobs?status=completed*")
     rows = page.locator("li.job-row")
