@@ -86,7 +86,11 @@ opencode-go = "agent_router.collectors.opencode_go_usage:SOURCE"
 zai-coding-plan = "agent_router.collectors.zai_coding_plan_usage:SOURCE"
 
 [dependency-groups]
-dev = ["pytest", "ruff"]
+dev = [
+    "pytest",
+    "pytest-xdist>=3.9.0",
+    "ruff",
+]
 smoke = ["playwright==1.64.1"]
 
 [build-system]
@@ -117,6 +121,6 @@ markers = [
     "bench: speed measurements, not part of the gates",
     "smoke: browser smoke tests, opt-in with -m smoke",
 ]
-addopts = "-m 'not bench and not smoke'"
+addopts = "-n auto -m 'not bench and not smoke'"
 # starlette suggests httpx2; the project uses httpx
 filterwarnings = ["ignore:Using `httpx` with `starlette.testclient`"]

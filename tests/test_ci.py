@@ -41,7 +41,7 @@ def test_ci_windows_runs_chromium_smoke() -> None:
     assert step.count("if: matrix.os == 'windows-latest'") == 2
     assert "uv sync --locked --group smoke" in step
     assert "uv run --group smoke playwright install chromium" in step
-    assert "run: uv run --group smoke pytest -q -m smoke tests/test_web_smoke.py" in step
+    assert "run: uv run --group smoke pytest -q -n 0 -m smoke tests/test_web_smoke.py" in step
 
 
 def test_ci_runs_the_gates() -> None:

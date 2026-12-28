@@ -44,14 +44,11 @@ def harness(*scenario: str, stdin_text: str | None = None) -> Invocation:
 
 
 _FAST_STARTUP_S = 0.25
-_BUSY_STARTUP_S = 0.5
 _SHORT_LIMIT_S = 5.0
 _STARTUP_LIMIT_S = 60.0
 
 
-def _timing_scale(startup_s: float) -> float | None:
-    if startup_s > _BUSY_STARTUP_S:
-        return None
+def _timing_scale(startup_s: float) -> float:
     return max(1.0, startup_s / _FAST_STARTUP_S)
 
 
@@ -60,10 +57,8 @@ def _timing_limits(
     timeout_s: float,
     idle_timeout_s: float | None,
     exit_grace_s: float,
-) -> tuple[float, float | None, float] | None:
+) -> tuple[float, float | None, float]:
     scale = _timing_scale(startup_s)
-    if scale is None:
-        return None
 
     def scaled(limit: float) -> float:
         return limit * scale if limit <= _SHORT_LIMIT_S else limit
@@ -88,21 +83,13 @@ def _harness_startup_s() -> float:
     return result.duration_s
 
 
-def _skip_if_busy(startup_s: float) -> None:
-    pytest.skip(
-        f"machine too busy for timing test: interpreter start-up took {startup_s:.2f} seconds"
-    )
-
-
 def timing_harness(*scenario: str) -> Invocation:
     scale = _timing_scale(_harness_startup_s())
-    if scale is None:
-        _skip_if_busy(_harness_startup_s())
     scaled = list(scenario)
     if scaled[0] == "tick":
         scaled[2] = str(float(scaled[2]) * scale)
-    elif scaled[0] in ("quiet-busy", "work-silently"):
-        index = 1 if scaled[0] == "quiet-busy" else 2
+    elif scaled[0] in ("quiet-busy", "quiet-sleep", "work-silently"):
+        index = 1 if scaled[0] in ("quiet-busy", "quiet-sleep") else 2
         scaled[index] = str(float(scaled[index]) * scale)
     return harness(*scaled)
 
@@ -139,18 +126,12 @@ def _timing_startup() -> float:
 
 
 def _wall_clock_bound(seconds: float, *, startup_s: float) -> float:
-    scale = _timing_scale(startup_s)
-    if scale is None:
-        _skip_if_busy(startup_s)
-    return seconds * scale
+    return seconds * _timing_scale(startup_s)
 
 
 @pytest.fixture
 def wall_clock_bound(_timing_startup: float) -> Callable[[float], float]:
-    bound = partial(_wall_clock_bound, startup_s=_timing_startup)
-    # Skip before the test starts any processes or helper threads.
-    bound(1)
-    return bound
+    return partial(_wall_clock_bound, startup_s=_timing_startup)
 
 
 def run(inv: Invocation, work: Path, logs: Path, timeout_s: float = 60, **kwargs):
@@ -159,10 +140,9 @@ def run(inv: Invocation, work: Path, logs: Path, timeout_s: float = 60, **kwargs
     exit_grace_s = kwargs.get("exit_grace_s", 60)
     if timeout_s <= _SHORT_LIMIT_S or idle_timeout_s is not None or exit_grace_s <= _SHORT_LIMIT_S:
         startup_s = _harness_startup_s()
-        limits = _timing_limits(startup_s, timeout_s, idle_timeout_s, exit_grace_s)
-        if limits is None:
-            _skip_if_busy(startup_s)
-        timeout_s, idle_timeout_s, exit_grace_s = limits
+        timeout_s, idle_timeout_s, exit_grace_s = _timing_limits(
+            startup_s, timeout_s, idle_timeout_s, exit_grace_s
+        )
         if idle_timeout_s is not None:
             kwargs["idle_timeout_s"] = idle_timeout_s
         if "exit_grace_s" in kwargs:
@@ -186,17 +166,18 @@ def test_timing_limits_scale_short_limits_without_raising_safety_caps() -> None:
     )
 
 
-def test_timing_limits_request_a_skip_when_startup_is_too_slow() -> None:
+def test_timing_limits_scale_short_limits_on_a_busy_machine() -> None:
     assert _timing_limits(0.5, timeout_s=1, idle_timeout_s=1, exit_grace_s=1) == (2, 2, 2)
-    assert _timing_limits(0.51, timeout_s=1, idle_timeout_s=1, exit_grace_s=1) is None
+    assert _timing_limits(0.51, timeout_s=1, idle_timeout_s=1, exit_grace_s=1) == pytest.approx(
+        (2.04, 2.04, 2.04)
+    )
 
 
-def test_wall_clock_bounds_scale_or_skip_with_the_measured_startup() -> None:
+def test_wall_clock_bounds_scale_with_the_measured_startup() -> None:
     assert _wall_clock_bound(5, startup_s=0.25) == 5
     assert _wall_clock_bound(2, startup_s=0.5) == 4
     assert _wall_clock_bound(10, startup_s=0.4) == 16
-    with pytest.raises(pytest.skip.Exception, match="machine too busy for timing test"):
-        _wall_clock_bound(5, startup_s=0.51)
+    assert _wall_clock_bound(5, startup_s=0.51) == pytest.approx(10.2)
 
 
 def test_success_writes_stdout_and_stderr_files(work: Path, logs: Path) -> None:
@@ -330,7 +311,7 @@ def test_delayed_launch_does_not_consume_idle_budget(
 def test_ticking_harness_outlives_idle_limit(
     work: Path, logs: Path, _timing_startup: float
 ) -> None:
-    result = run(timing_harness("tick", "8", "0.3"), work, logs, timeout_s=60, idle_timeout_s=1)
+    result = run(timing_harness("tick", "8", "0.3"), work, logs, timeout_s=5, idle_timeout_s=1)
     assert result.exit_code == 0
     assert not result.timed_out and not result.idle
     assert read(result.stdout_path).splitlines()[-1] == "ok:done"
@@ -359,7 +340,7 @@ def test_opencode_progress_lines_reset_idle_limit(
         timing_harness("tick", "8", "0.3"),
         work,
         logs,
-        timeout_s=60,
+        timeout_s=5,
         idle_timeout_s=1,
         is_progress_line=OpenCodeAdapter().is_progress_line,
     )
@@ -370,7 +351,7 @@ def test_opencode_progress_lines_reset_idle_limit(
 
 def test_stderr_ticks_count_as_progress(work: Path, logs: Path, _timing_startup: float) -> None:
     result = run(
-        timing_harness("tick", "8", "0.3", "stderr"), work, logs, timeout_s=60, idle_timeout_s=1
+        timing_harness("tick", "8", "0.3", "stderr"), work, logs, timeout_s=5, idle_timeout_s=1
     )
     assert result.exit_code == 0
     assert not result.timed_out and not result.idle
@@ -386,7 +367,7 @@ def test_silent_harness_with_file_changes_is_not_idle_when_quiet(
         timing_harness("work-silently", str(work / "work.txt"), "1.2"),
         work,
         logs,
-        timeout_s=30,
+        timeout_s=5,
         idle_timeout_s=1,
         quiet_while_working=True,
     )
@@ -404,7 +385,7 @@ def test_silent_harness_with_file_changes_is_idle_when_not_quiet(
 ) -> None:
     monkeypatch.setattr(runner_module, "ACTIVITY_SAMPLE_S", 0.1)
     result = run(
-        harness("work-silently", str(work / "work.txt"), "5"),
+        timing_harness("work-silently", str(work / "work.txt"), "5"),
         work,
         logs,
         timeout_s=30,
@@ -427,7 +408,7 @@ def test_quiet_harness_reports_the_last_activity_signal(
         timing_harness("quiet-busy", "2"),
         work,
         logs,
-        timeout_s=30,
+        timeout_s=5,
         idle_timeout_s=1,
         quiet_while_working=True,
     )
@@ -442,7 +423,7 @@ def test_quiet_harness_without_signals_has_no_signal(
 ) -> None:
     monkeypatch.setattr(runner_module, "ACTIVITY_SAMPLE_S", 0.1)
     result = run(
-        harness("quiet-sleep", "5"),
+        timing_harness("quiet-sleep", "5"),
         work,
         logs,
         timeout_s=30,
@@ -463,7 +444,7 @@ def test_job_cpu_time_counts_as_activity(
     job.cpu_time_s_value = None
     monkeypatch.setattr(job, "cpu_time_s", lambda: next(readings, 10.0))
     result = run(
-        harness("quiet-sleep", "5"),
+        timing_harness("quiet-sleep", "5"),
         work,
         logs,
         timeout_s=30,

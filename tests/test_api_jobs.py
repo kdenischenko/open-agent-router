@@ -2356,7 +2356,7 @@ def test_app_stop_is_bounded_with_stuck_attempt(make_rig) -> None:
         with TestClient(rig.app, base_url=BASE_URL) as api:
             job_id = post(api, rig)
             rig.dispatcher.tick()
-            assert started.wait(5)
+            assert started.wait(30)
             future = rig.dispatcher._active[job_id].future
             assert future is not None
             stopped = time.monotonic()
@@ -2364,7 +2364,7 @@ def test_app_stop_is_bounded_with_stuck_attempt(make_rig) -> None:
     finally:
         release.set()
     assert future is not None
-    future.result(timeout=5)
+    future.result(timeout=30)
 
 
 @pytest.mark.parametrize(("args", "hint"), [(["--port", "8799"], True), ([], False)])

@@ -197,13 +197,13 @@ def test_cancelled_resume_leaves_no_usage_offsets_behind(make_rig) -> None:
         follow = rig.submit(cwd, resume_of=original.id)
         try:
             rig.tick()
-            assert step.started.wait(5)
+            assert step.started.wait(30)
             assert adapter._usage_offsets == {"session-1": {}}  # the mark of the running attempt
             rig.dispatcher.cancel(follow.id)
             release.set()
             active = rig.dispatcher._active[follow.id]
             assert active.future is not None
-            active.future.result(timeout=5)
+            active.future.result(timeout=30)
             rig.tick()
         finally:
             release.set()
@@ -293,7 +293,7 @@ def test_follow_ups_of_one_session_run_one_at_a_time(make_rig) -> None:
         second = rig.submit(cwd, resume_of=original.id)
         try:
             rig.tick()
-            assert first_step.started.wait(5)
+            assert first_step.started.wait(30)
             assert rig.status(first) == "running"
             assert rig.status(second) == "queued"
             assert len(rig.runner.calls) == 2
@@ -303,12 +303,12 @@ def test_follow_ups_of_one_session_run_one_at_a_time(make_rig) -> None:
             active = rig.dispatcher._active[first.id]
             assert active.future is not None
             release.set()
-            active.future.result(timeout=5)
+            active.future.result(timeout=30)
             rig.tick()
-            assert second_step.started.wait(5)
+            assert second_step.started.wait(30)
             second_active = rig.dispatcher._active[second.id]
             assert second_active.future is not None
-            second_active.future.result(timeout=5)
+            second_active.future.result(timeout=30)
             rig.tick()
         finally:
             release.set()

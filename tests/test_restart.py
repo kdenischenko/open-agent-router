@@ -246,7 +246,7 @@ def test_restart_waits_for_running_attempt_and_starts_no_other(
     rig.tick()
     attempt_thread = threading.Thread(target=executor.run_all)
     attempt_thread.start()
-    assert first.started.wait(5)
+    assert first.started.wait(30)
 
     drain_started = threading.Event()
     begin_drain = rig.dispatcher.begin_drain
@@ -270,16 +270,16 @@ def test_restart_waits_for_running_attempt_and_starts_no_other(
         )
         request_thread.start()
         try:
-            assert drain_started.wait(5)
+            assert drain_started.wait(30)
             queued = rig.submit(rig.plain("queued"))
             rig.tick()
             assert rig.status(queued) == "queued"
             assert len(rig.runner.calls) == 1
         finally:
             release.set()
-            attempt_thread.join(5)
+            attempt_thread.join(30)
             rig.tick()
-            request_thread.join(5)
+            request_thread.join(30)
 
         assert not attempt_thread.is_alive()
         assert not request_thread.is_alive()
