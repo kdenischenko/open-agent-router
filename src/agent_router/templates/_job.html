@@ -1,7 +1,7 @@
 <div id="job" data-job-id="{{ job.id }}" data-terminal="{{ 'true' if terminal else 'false' }}">
 <p><a href="{{ back_href }}">Back to jobs</a></p>
-<header class="job-header">
-  <h2><code>{{ job.id }}</code> <span class="status-badge status-badge--{{ status_kind.get(job.status, 'muted') }}">{{ job.status }}</span></h2>
+<header class="job-header" data-status="{{ job.status }}">
+  <h2><code>{{ job.id }}</code> <span class="status-badge status-badge--{{ status_kind.get(job.status, 'muted') }}">{{ status_labels[job.status] }}</span></h2>
   <ul class="job-meta">
     <li>Route: {{ job.approval_route or job.route or 'not chosen yet' }}</li>
     <li>Caller: {{ caller or '—' }}</li>
@@ -170,7 +170,7 @@
   {% endif %}
 </section>
 <section>
-  <h2>Changed files</h2>
+  <h2>Changed files {% if job.changed_files is not none %}<span class="status-badge">{{ job.changed_files|length }}</span>{% endif %}</h2>
   {% if 'changes_unknown' in job.violations %}
   <p>Could not measure the changed files.</p>
   {% endif %}
@@ -185,7 +185,7 @@
   {% endif %}
 </section>
 <section>
-  <h2>Violations</h2>
+  <h2>Violations {% if job.violations is not none %}<span class="status-badge">{{ job.violations|length }}</span>{% endif %}</h2>
   {% if job.violations %}
   <ul>{% for violation in job.violations %}<li>{{ violation }}</li>{% endfor %}</ul>
   {% else %}

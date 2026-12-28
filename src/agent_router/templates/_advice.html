@@ -18,15 +18,13 @@
         {% else %}
         <p>No routes available.</p>
         {% endif %}
-        <h4>Excluded routes</h4>
         {% if decision.excluded %}
+        <h4>Excluded routes</h4>
         <ul>
           {% for item in decision.excluded %}
           <li><code>{{ item.route }}</code> — {{ item.reason }}</li>
           {% endfor %}
         </ul>
-        {% else %}
-        <p>No excluded routes.</p>
         {% endif %}
       </article>
       {% endfor %}

@@ -1,13 +1,15 @@
 {% extends "base.html" %}
 {% block content %}
+<div class="listing">
 {% if not tasks_disabled %}
-<p><a href="/jobs/new">Submit a job</a></p>
+<details class="filters" open{% if not filters %} data-fold{% endif %}>
+<summary>Filters</summary>
 <form method="get" action="/jobs" class="panel job-filters" role="search" aria-label="Filter jobs">
   <label>Status
     <select name="status">
       <option value="">any</option>
       {% for status in statuses %}
-      <option value="{{ status }}"{% if filters.status == status %} selected{% endif %}>{{ status }}</option>
+      <option value="{{ status }}"{% if filters.status == status %} selected{% endif %}>{{ status_labels[status] }}</option>
       {% endfor %}
     </select>
   </label>
@@ -51,6 +53,8 @@
     {% if filters %}<a href="/jobs">Clear filters</a>{% endif %}
   </div>
 </form>
+</details>
 {% endif %}
 {% include "_jobs.html" %}
+</div>
 {% endblock %}

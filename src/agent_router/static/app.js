@@ -1,3 +1,6 @@
+const filters = document.querySelector('.filters[data-fold]');
+if (filters && matchMedia('(max-width: 48rem)').matches) filters.open = false;
+
 async function refresh(path, id) {
   const current = document.getElementById(id);
   if (!current || current.closest('details:not([open])')) return false;

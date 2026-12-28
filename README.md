@@ -232,6 +232,12 @@ tool runs. For kimi, codex and zcode jobs the CPU time of the harness process tr
 changed in the working directory count as activity too, and a job that is stopped as idle says
 which sign of life was seen last. The hard cap applies either way.
 
+The dashboard header offers Light, System and Dark on every page, including login.
+System follows your device and clears the preference. Light and Dark are saved in an
+HTTP-only browser cookie for one year. Switching works without JavaScript.
+Both themes require CSS `light-dark()` (Chrome 123, Firefox 120, Safari 17.5 or newer).
+Older browsers use the light theme.
+
 The full guide — harness sign-in, limit calibration, autostart on Windows and Linux, the web dashboard
 and the delegation skills for orchestrators — is in [docs/INSTALL.md](https://github.com/kdenischenko/open-agent-router/blob/main/docs/INSTALL.md).
 

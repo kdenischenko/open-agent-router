@@ -124,7 +124,7 @@ def test_known_window_renders_a_limit_card(web, rig, monkeypatch, path):
     assert re.search(r"<h3\b[^>]*>\s*week\s*</h3>", window_html)
 
     status = class_block(window_html, "limit-status")
-    assert "behind pace" in status
+    assert "On pace" in status
     assert "approval-badge--ok" in status
 
     bar = class_block(window_html, "usage-bar")
@@ -137,7 +137,7 @@ def test_known_window_renders_a_limit_card(web, rig, monkeypatch, path):
     assert "expected 50.0%" in label.group(1)
     progress = r'<progress\b(?=[^>]*max="100")(?=[^>]*value="40.0")[^>]*>'
     assert re.search(progress, bar)
-    assert "expected 50.0%" in class_block(window_html, "limit-usage")
+    assert "Expected 50.0%" in class_block(window_html, "limit-usage")
     assert "forecast 80.0% at reset" in class_block(window_html, "limit-usage")
     pace = (
         r'<\w+\b(?=[^>]*class="[^"]*\busage-pace\b)'
@@ -152,11 +152,24 @@ def test_known_window_renders_a_limit_card(web, rig, monkeypatch, path):
     assert "data-countdown-relative" in reset
     assert "in 3 h 12 min" in reset
 
-    table = element_block(limits, r"<details\b[^>]*>")
+    table = element_block(limits, r'<details\b[^>]*class="limit-table"[^>]*>')
     assert 'class="limit-table"' in table
     assert re.search(r"<summary>\s*All windows as a table\s*</summary>", table)
     assert "Claude Pro" in table
     assert "week" in table
+
+
+def test_pool_row_keeps_other_windows_in_the_disclosure(web, rig, monkeypatch):
+    pool = pool_json(window_json(used=0.93))
+    pool["windows"].append(window_json(id="hour", resets_at="2026-11-13T09:30:00+00:00"))
+    page = show_limits(web, rig, monkeypatch, [pool]).text
+    card = class_block(page, "limit-card")
+    first, other = card.split('<details class="pool-more">')
+    assert "Near limit" in first
+    assert "93.0% used" in first
+    assert "Resets soon" in other
+    assert "Window &amp; spend" in other
+    assert card.count('<section class="limit-window"') == 2
 
 
 def test_window_ahead_of_expected_pace(web, rig, monkeypatch):
@@ -164,7 +177,7 @@ def test_window_ahead_of_expected_pace(web, rig, monkeypatch):
     text = show_limits(web, rig, monkeypatch, [pool_json(window)], "/fragments/limits").text
 
     status = class_block(text, "limit-status")
-    assert "ahead of pace" in status
+    assert "Ahead of pace" in status
     assert "approval-badge--warn" in status
 
 

@@ -153,7 +153,7 @@ def test_running_job_has_header_id_badge_and_live_wrapper(web, rig) -> None:
 
     headers = re.findall(r"<h2[^>]*>(.*?)</h2>", text, re.S)
     assert any(f"<code>{job.id}</code>" in header for header in headers)
-    assert status_badge(text, "info", "running") is not None
+    assert status_badge(text, "info", "Running") is not None
     assert re.search(
         r'<div id="job"(?=[^>]*data-job-id="' + job.id + r'")[^>]*data-terminal="false"', text
     )
@@ -215,7 +215,7 @@ def test_failed_job_shows_danger_flash_and_badge(web, rig) -> None:
 
     assert re.search(r'<p\b(?=[^>]*class="flash flash--danger")(?=[^>]*role="alert")[^>]*>', text)
     assert "harness exploded" in text
-    assert status_badge(text, "danger", "failed") is not None
+    assert status_badge(text, "danger", "Failed") is not None
 
 
 def test_job_page_shows_work_state_provenance_and_requested_inputs(web, rig) -> None:
@@ -235,7 +235,7 @@ def test_job_page_shows_work_state_provenance_and_requested_inputs(web, rig) -> 
     assert "Requested inputs" in text
     assert "choose the output directory" in text
     assert "provide the API credential" in text
-    assert status_badge(text, "ok", "completed") is not None
+    assert status_badge(text, "ok", "Completed") is not None
 
 
 def test_job_page_shows_no_work_state_for_a_job_that_did_not_complete(web, rig) -> None:

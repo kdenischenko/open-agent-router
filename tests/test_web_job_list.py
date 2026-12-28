@@ -206,6 +206,8 @@ def test_row_links_project_and_preview_and_names_actions(web, rig, prompt, previ
     text = web.get("/fragments/jobs").text
 
     assert 'class="job-row" data-status="awaiting_approval"' in text
+    assert ">Awaiting approval</span>" in text
+    assert listed(text).count(job.id) == 1
     chip = re.search(r'<a class="job-row__project" href="([^"]+)"[^>]*>Atlas Tools</a>', text)
     assert chip is not None
     assert chip[1] == "/jobs?project=Atlas+Tools"
@@ -329,7 +331,7 @@ def test_filter_form_keeps_current_values(web, rig) -> None:
     text = web.get("/jobs?status=failed&q=a%22b&sort=oldest").text
 
     assert '<form method="get" action="/jobs"' in text
-    assert '<option value="failed" selected>failed</option>' in text
+    assert '<option value="failed" selected>Failed</option>' in text
     assert '<option value="oldest" selected>Oldest first</option>' in text
     assert 'value="a&#34;b"' in text or 'value="a&quot;b"' in text
 
@@ -372,8 +374,8 @@ def test_rows_show_status_badge_text_and_finished_duration(web, rig) -> None:
 
     text = web.get("/jobs").text
 
-    assert '<span class="status-badge status-badge--danger">failed</span>' in text
-    assert '<span class="status-badge status-badge--info">queued</span>' in text
+    assert '<span class="status-badge status-badge--danger">Failed</span>' in text
+    assert '<span class="status-badge status-badge--info">Queued</span>' in text
     assert re.findall(
         r'<span class="job-row__duration"><span class="visually-hidden">Took: </span>(.*?)</span>',
         text,

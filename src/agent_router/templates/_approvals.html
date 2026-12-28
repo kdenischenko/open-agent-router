@@ -1,19 +1,25 @@
 {% if approvals %}
 <section id="approvals" aria-live="polite" aria-labelledby="approvals-title">
-  <h2 id="approvals-title">Awaiting approval</h2>
+  <h2 class="visually-hidden" id="approvals-title">Awaiting approval</h2>
   {% for item in approvals %}
   <article class="panel job" data-status="{{ item.job.status }}">
-    <h3><a href="/jobs/{{ item.job.id }}"><code>{{ item.job.id }}</code></a></h3>
-    <p>Route <code>{{ item.job.approval_route }}</code>{% if item.pool_title %} of {{ item.pool_title }}{% endif %} requires confirmation</p>
-    {% if item.job.reason %}<p>Route choice: {{ item.job.reason }}</p>{% endif %}
-    <p>{{ item.prompt }}{% if item.prompt_truncated %}…{% endif %}</p>
-    <p>Deadline: <time datetime="{{ item.job.approval_deadline.isoformat() }}" data-approval-countdown aria-live="off"{% if item.expired %} class="approval-badge approval-badge--warn"{% endif %}>{{ item.countdown }}</time></p>
+    <div class="decision-copy">
+      <span class="status-badge status-badge--warn">Awaiting approval &middot; <time datetime="{{ item.job.approval_deadline.isoformat() }}" data-approval-countdown aria-live="off"{% if item.expired %} class="approval-badge approval-badge--warn"{% endif %}>{{ item.countdown }}</time></span>
+      <h3><a href="/jobs/{{ item.job.id }}">{{ item.prompt|prompt_preview or item.job.id }}</a></h3>
+      <p class="hint"><code>{{ item.job.id }}</code> &middot; <code>{{ item.job.approval_route }}</code>{% if item.pool_title %} of {{ item.pool_title }}{% endif %} requires confirmation</p>
+      <details>
+        <summary>Prompt and route choice</summary>
+        <p>{{ item.prompt }}{% if item.prompt_truncated %}&hellip;{% endif %}</p>
+        {% if item.job.reason %}<p>Route choice: {{ item.job.reason }}</p>{% endif %}
+      </details>
+    </div>
     <div class="inline">
       <form method="post" action="/jobs/{{ item.job.id }}/approve" class="inline">
         <input type="hidden" name="csrf" value="{{ csrf }}">
         <button type="submit">Approve</button>
       </form>
       <a href="/jobs/{{ item.job.id }}/deny" data-confirm-action="deny" aria-label="Deny {{ item.job.id }}">Deny</a>
+      <a href="/jobs/{{ item.job.id }}/cancel" data-confirm-action="cancel" aria-label="Cancel {{ item.job.id }}">Cancel</a>
     </div>
   </article>
   {% endfor %}

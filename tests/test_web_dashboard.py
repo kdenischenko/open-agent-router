@@ -225,7 +225,7 @@ def test_advice_names_the_tier_frame_on_the_lifted_tier(tmp_path, config, clock,
         assert found is not None, f"no advice for {tier}"
         return found.group(1)
 
-    recommended, excluded = article("standard").split("<h4>Excluded routes</h4>", maxsplit=1)
+    recommended, excluded = article("standard").partition("<h4>Excluded routes</h4>")[::2]
     assert FRAME_NOTE in recommended  # the note sits with the routes it explains
     assert FRAME_NOTE not in excluded
     assert FRAME_NOTE not in article("cheap")
@@ -237,7 +237,7 @@ def standard_advice_sections(text: str) -> tuple[str, str]:
         r'<article class="panel" data-tier="standard">(.*?)</article>', text, re.DOTALL
     )
     assert article is not None
-    return article.group(1).split("<h4>Excluded routes</h4>", maxsplit=1)
+    return article.group(1).partition("<h4>Excluded routes</h4>")[::2]
 
 
 def test_advice_fragment_follows_calibration(client, tokens):

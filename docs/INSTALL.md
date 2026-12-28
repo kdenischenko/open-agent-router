@@ -297,11 +297,16 @@ Open the file whose path was printed by `init`. At minimum, configure the follow
    session length (default 30, from 1 to 365). Signing out of the dashboard or changing `admin.token`
    immediately signs out all browsers.
 
-   Each pool card on the Limits page includes spend history from the journal: hourly buckets for
-   the last 24 hours and local-calendar-day buckets for the last seven days. USD pools show cost;
-   other pools show input plus output tokens. Estimated buckets are marked, and every inline SVG
-   chart has an adjacent table with the same values. A pool without journal entries shows
-   `no spend recorded`.
+   The header switch offers Light, System and Dark, including on the login page.
+   Both themes require CSS `light-dark()` (Chrome 123, Firefox 120, Safari 17.5 or newer).
+   Older browsers use the light theme.
+
+   On Limits, open **Window & spend** and then **Spend history** to see hourly buckets
+   for the last 24 hours and daily buckets for the last seven local calendar days.
+   USD pools show cost. Other pools show input plus output tokens. Estimated buckets
+   are marked, and each chart has a table with the same values. Pools with no entries
+   in either period omit **Spend history**. If all pools lack entries, the page shows
+   `no spend recorded` once below the pool rows.
 
    The **Settings** page at `/settings` shows the loaded pools and windows, all routes including
    disabled ones, caller mappings, and configuration-related `doctor` findings with hints. It is

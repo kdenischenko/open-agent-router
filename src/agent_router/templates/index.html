@@ -4,38 +4,18 @@
 {% if usage_message %}<p class="flash flash--info" role="status"><span class="flash__prefix">Usage:</span> {{ usage_message }}</p>{% endif %}
 {% include "_approvals.html" %}
 {% include "_limits.html" %}
-<section>
-  <h2>Jobs</h2>
-  <p><a href="/jobs">Open the job list</a></p>
-  {% if awaiting_count is not none %}
-  <p><a href="/jobs">Awaiting approval: {{ awaiting_display }}</a></p>
-  {% else %}
-  <p>Jobs are disabled: the job dispatcher is not running.</p>
-  {% endif %}
-</section>
-<section>
-  <h2>Closed pools</h2>
-  {% if closed_pools %}
-  {% for pool in closed_pools %}
-  <article class="panel">
-    <h3>{{ pool.title }}</h3>
-    <p>Closed until {{ local(pool.block.until) }}: {{ pool.block.reason }}</p>
-    <form method="post" action="/pools/{{ pool.id }}/unblock">
-      <input type="hidden" name="csrf" value="{{ csrf }}">
-      <button type="submit">Unblock</button>
-    </form>
-  </article>
-  {% endfor %}
-  {% else %}
-  <p>No closed pools.</p>
-  {% endif %}
-</section>
+{% if awaiting_count is none %}
+<p>Jobs are disabled: the job dispatcher is not running.</p>
+{% endif %}
+<div class="reports">
 <details class="disclosure" data-fragment="/fragments/advice" data-target="advice">
   <summary>Where to send now</summary>
-  <div id="advice"><p class="empty">loading advice</p></div>
+  <div id="advice"><p class="empty">loading advice</p><noscript><a href="/fragments/advice">Open advice</a></noscript></div>
 </details>
 <details class="disclosure" data-fragment="/fragments/routes" data-target="routes">
   <summary>Routes</summary>
-  <div id="routes"><p class="empty">loading routes</p></div>
+  <div id="routes"><p class="empty">loading routes</p><noscript><a href="/fragments/routes">Open routes</a></noscript></div>
 </details>
+</div>
+<p class="cli-report">CLI report <code>agent-router report routes</code></p>
 {% endblock %}
