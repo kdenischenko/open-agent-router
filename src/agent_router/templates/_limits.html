@@ -31,10 +31,12 @@
       <span class="usage-pace" data-expected="{{ window.expected * 100 }}" aria-hidden="true" hidden></span>
       {% endif %}
     </div>
+    {% if window.expected is not none or window.forecast is not none %}
     <p class="limit-usage">
       {% if window.expected is not none %}<span>Expected {{ '%.1f%%'|format(window.expected * 100) }}</span>{% endif %}
       {% if window.forecast is not none %}<span{% if window.forecast > 1 %} class="over-budget"{% endif %}>forecast {{ '%.1f%%'|format(window.forecast * 100) }} at reset</span>{% endif %}
     </p>
+    {% endif %}
     {% endif %}
     <p class="limit-reset">Reset:
       {% if window.resets_at %}

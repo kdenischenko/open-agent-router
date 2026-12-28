@@ -183,12 +183,16 @@ def test_pool_marker_uses_worst_window(web, rig, monkeypatch, changes, level):
 
 
 def test_pool_row_shows_all_windows_before_secondary_details(web, rig, monkeypatch):
-    pool = pool_json(window_json(id="5h", used=0.93))
+    pool = pool_json(window_json(id="5h", used=0.93, expected=None, forecast=None))
     pool["windows"].extend([window_json(id="month"), window_json(id="week")])
     card = class_block(show_limits(web, rig, monkeypatch, [pool]).text, "limit-card")
     first, other = card.split('<details class="pool-more">')
     assert first.index(">week</h3>") < first.index(">month</h3>") < first.index(">5h</h3>")
-    assert first.count("<progress") == first.count("Reset:") == 3
+    windows = class_block(first, "pool-windows")
+    rows = re.findall(r'<section class="limit-window".*?</section>', windows, re.S)
+    assert len(rows) == 3
+    assert all(row.count("<progress") == row.count("Reset:") == 1 for row in rows)
+    assert ["limit-usage" in row for row in rows] == [True, True, False]
     assert "Near limit" in first and "93.0% used" in first
     assert "Data age" not in first
     assert '<summary aria-expanded="false">Window &amp; spend</summary>' in other

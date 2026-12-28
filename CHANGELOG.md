@@ -16,9 +16,10 @@ All notable changes are documented here. The format follows
 - The Limits page answers with limits, jobs and closed pools; **Where to send now** loads on
   demand in a native disclosure and advice polls only while open. The Settings page loads
   **Doctor findings** once after the page instead of running usage subprocesses before answering.
-- Every window of a pool is visible at once on Limits (week and month before 5h); each pool and
-  window is coloured by its level, the whole card opens **Window & spend**, and the refresh buttons
-  are named **Refresh all pools** and **Refresh only <pool>**. **Where to send now** shows one line
+- Every window of a pool is visible at once on Limits, one row per window with week and month
+  before 5h and bars of one length; each pool and window is coloured by its level, the whole card
+  opens **Window & spend**, and the refresh buttons are named **Refresh all pools** and **Refresh
+  only <pool>**. **Where to send now** shows one line
   per tier. The **Routes** scorecard moved to Settings.
 - Job filters apply as soon as they change, the active filters are listed above the results with
   **Clear filters**, and **Filter** remains for browsers without JavaScript. Every job status has

@@ -338,8 +338,9 @@ failed request and show **Updates paused** with **Retry**; an expired session sh
 with a login link instead.
 
 - **Limits** — jobs waiting for your approval come first, with Approve and Deny. Below them
-  each pool shows all windows together, with week and month before 5h, usage, expected pace,
-  forecast and reset countdowns. **Refresh all pools** reads every eligible non-manual source.
+  each pool shows one row per window, with week and month before 5h. On desktop, usage bars
+  line up across pools for comparison. Each row shows the reset countdown and any available
+  pace and forecast figures. **Refresh all pools** reads every eligible non-manual source.
   Click a pool or open **Window & spend** to refresh only that pool, check data age, source and
   warnings, or view 24-hour and seven-day spend charts and tables. The full limits table stays
   under a disclosure. **Where to send now** loads on opening and refreshes while open. Expand
