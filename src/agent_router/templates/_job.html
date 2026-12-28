@@ -1,7 +1,7 @@
 <div id="job" data-job-id="{{ job.id }}" data-terminal="{{ 'true' if terminal else 'false' }}">
 <p><a href="{{ back_href }}">Back to jobs</a></p>
 <header class="job-header" data-status="{{ job.status }}">
-  <h2><code>{{ job.id }}</code> <span class="status-badge status-badge--{{ status_kind.get(job.status, 'muted') }}">{{ status_labels[job.status] }}</span></h2>
+  <h2><code>{{ job.id }}</code> <span class="status-badge status-badge--{{ job.status }}">{{ status_labels[job.status] }}</span></h2>
   <ul class="job-meta">
     <li>Route: {{ job.approval_route or job.route or 'not chosen yet' }}</li>
     <li>Caller: {{ caller or '—' }}</li>

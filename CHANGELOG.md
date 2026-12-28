@@ -13,9 +13,16 @@ All notable changes are documented here. The format follows
 
 - The development and CI test suites run in parallel with pytest-xdist through the unchanged
   `uv run pytest -q` gate; `-n 0` selects a serial run.
-- The Limits page answers with limits, jobs and closed pools; **Where to send now** and **Routes**
-  load on demand in native disclosures, and advice polls only while open. The Settings page loads
+- The Limits page answers with limits, jobs and closed pools; **Where to send now** loads on
+  demand in a native disclosure and advice polls only while open. The Settings page loads
   **Doctor findings** once after the page instead of running usage subprocesses before answering.
+- Every window of a pool is visible at once on Limits (week and month before 5h); each pool and
+  window is coloured by its level, the whole card opens **Window & spend**, and the refresh buttons
+  are named **Refresh all pools** and **Refresh only <pool>**. **Where to send now** shows one line
+  per tier. The **Routes** scorecard moved to Settings.
+- Job filters apply as soon as they change, the active filters are listed above the results with
+  **Clear filters**, and **Filter** remains for browsers without JavaScript. Every job status has
+  a solid colour in both themes.
 - The job store schema moves to version 22 and adds an index for route-health attempt queries.
   Dashboard advice builds route views once for all three tiers, and reading model availability
   marks opens a write transaction only when an expired mark needs removal.

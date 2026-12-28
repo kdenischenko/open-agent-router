@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from jinja2 import Environment, FileSystemLoader
 
 from agent_router.api import create_app
 from agent_router.events import EventBus
@@ -173,6 +174,31 @@ def test_advice_fragment_shows_excluded_routes_with_reasons(client, tokens):
     assert "does not serve tier standard" in response.text
 
 
+def test_advice_keeps_large_route_lists_out_of_tier_summaries():
+    template = Environment(
+        loader=FileSystemLoader(PACKAGE / "templates"), autoescape=True
+    ).get_template("_advice.html")
+    first = {
+        "route": "kimi-cli/k3.1-pro",
+        "reason": "behind pace by 12 pp (week: 42% of time elapsed, 30% used)",
+        "note": "usage estimate",
+    }
+    routes = [{"route": f"opencode/qwen4-max-{i}", "reason": "available"} for i in range(23)]
+    decisions = [
+        {"tier": str(i), "chosen": [first, *routes], "excluded": [], "note": "tier note"}
+        for i in range(6)
+    ]
+    text = template.render(decisions=decisions)
+    summaries = re.findall(r"<summary>(.*?)</summary>", text, re.S)
+    assert len(summaries) == 6
+    for summary in summaries:
+        assert summary.count("<code>") == 1
+        assert first["route"] in summary and "behind pace by 12 pp" in summary
+        assert "opencode" not in summary and "note" not in summary and "elapsed" not in summary
+    assert text.count("opencode/qwen4-max-22") == 6
+    assert first["reason"] in text and first["note"] in text
+
+
 def test_advice_fragment_requires_session(client):
     response = client.get("/fragments/advice", follow_redirects=False)
     assert response.status_code == 303
@@ -296,10 +322,14 @@ def test_index_defers_advice_and_routes(client, tokens, app, store, monkeypatch)
     assert response.status_code == 200
     assert calls == []
     assert "Jobs" in response.text
-    for summary in ("Where to send now", "Routes"):
-        disclosure = re.search(rf"<details([^>]*)>\s*<summary>{summary}</summary>", response.text)
-        assert disclosure is not None
-        assert "open" not in disclosure.group(1)
+    assert "/fragments/routes" not in response.text
+    assert "/fragments/routes" in client.get("/settings").text
+    disclosure = re.search(
+        r"<details([^>]*)>\s*<summary>Where to send now</summary>", response.text
+    )
+    assert disclosure is not None
+    assert "open" not in disclosure.group(1)
+    assert calls == []
     assert 'data-tier="' not in response.text
     assert '<section id="routes">' not in response.text
 

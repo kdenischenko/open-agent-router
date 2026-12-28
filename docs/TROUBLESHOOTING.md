@@ -154,7 +154,7 @@ auth login`** (or `cannot find the Claude Code CLI …`)
   `kimi-code`: `unauthorized` — the CLI's sign-in is gone, for example Kimi revoked the stored
   token; run `kimi login` again (jobs on Kimi fail too until then).
 - Force a retry once the cause is fixed: `agent-router usage refresh <pool>` or the pool card's
-  **Refresh limits** button. A failed read writes nothing; the last successful observation stays
+  **Window & spend → Refresh only <pool>** button. A failed read writes nothing; the last successful observation stays
   in place.
 
 **`Warning: pool <id>: usage data is stale, no successful read for <age>` (or `no successful read

@@ -1,31 +1,45 @@
 <div id="advice">
-  <section>
-    <h2>Where to send now</h2>
+  <section aria-label="Where to send now">
     <div class="grid advice-grid">
       {% for decision in decisions %}
       <article class="panel" data-tier="{{ decision.tier }}">
-        <h3>{{ decision.title }} <code>{{ decision.tier }}</code></h3>
-        <h4>Recommended routes</h4>
-        {% if decision.chosen %}
-        <ol>
-          {% for item in decision.chosen %}
-          <li><code>{{ item.route }}</code> — {{ item.reason }}</li>
-          {% endfor %}
-        </ol>
-        {% if decision.note %}
-        <p class="hint">{{ decision.note }}</p>
-        {% endif %}
-        {% else %}
-        <p>No routes available.</p>
-        {% endif %}
-        {% if decision.excluded %}
-        <h4>Excluded routes</h4>
-        <ul>
-          {% for item in decision.excluded %}
-          <li><code>{{ item.route }}</code> — {{ item.reason }}</li>
-          {% endfor %}
-        </ul>
-        {% endif %}
+        <details>
+          <summary>
+            <span class="tier-name" title="{{ decision.tier }}">{{ decision.title }}</span>
+            {% if decision.chosen %}
+            {% set first = decision.chosen[0] %}
+            {% set brief = first.reason.split(' (')[0].split(';')[0].split(',')[0]|truncate(54, true, '…', 0) %}
+            <code>{{ first.route }}</code>
+            <span class="tier-reason">{{ brief }}</span>
+            {% else %}
+            <span>No routes available.</span>
+            {% endif %}
+          </summary>
+          {% if decision.chosen %}
+          {% if brief != first.reason %}<p>{{ first.reason }}</p>{% endif %}
+          {% if first.note %}<p class="hint">{{ first.note }}</p>{% endif %}
+          {% endif %}
+          {% if decision.chosen|length > 1 %}
+          <h4>Further recommended routes</h4>
+          <ol start="2">
+            {% for item in decision.chosen[1:] %}
+            <li><code>{{ item.route }}</code> — {{ item.reason }}{% if item.note %} · {{ item.note }}{% endif %}</li>
+            {% endfor %}
+          </ol>
+          {% endif %}
+          {% if decision.note %}<p class="hint">{{ decision.note }}</p>{% endif %}
+          {% if not decision.excluded and not decision.note and (not decision.chosen or (decision.chosen|length == 1 and not first.note and brief == first.reason)) %}
+          <p class="hint">no other routes</p>
+          {% endif %}
+          {% if decision.excluded %}
+          <h4>Excluded routes</h4>
+          <ul>
+            {% for item in decision.excluded %}
+            <li><code>{{ item.route }}</code> — {{ item.reason }}{% if item.note %} · {{ item.note }}{% endif %}</li>
+            {% endfor %}
+          </ul>
+          {% endif %}
+        </details>
       </article>
       {% endfor %}
     </div>

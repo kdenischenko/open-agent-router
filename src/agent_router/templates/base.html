@@ -23,7 +23,7 @@
       <a href="/settings" class="nav-link"{% if nav == 'settings' %} aria-current="page"{% endif %}>Settings</a>
       <div class="chips">
         {% if awaiting_count|default(none) is not none and awaiting_count > 0 %}
-        <a href="/jobs" class="approval-badge">{{ awaiting_display }} awaiting approval</a>
+        <a href="/jobs" class="approval-badge"><strong>{{ awaiting_display }}</strong> awaiting approval</a>
         {% endif %}
         {% if health %}
         {% if health.status == 'ok' %}

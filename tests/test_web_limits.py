@@ -159,17 +159,43 @@ def test_known_window_renders_a_limit_card(web, rig, monkeypatch, path):
     assert "week" in table
 
 
-def test_pool_row_keeps_other_windows_in_the_disclosure(web, rig, monkeypatch):
-    pool = pool_json(window_json(used=0.93))
-    pool["windows"].append(window_json(id="hour", resets_at="2026-11-13T09:30:00+00:00"))
-    page = show_limits(web, rig, monkeypatch, [pool]).text
-    card = class_block(page, "limit-card")
+@pytest.mark.parametrize(
+    ("changes", "level"),
+    [
+        ({"used": None}, "muted"),
+        ({"used": 0.4}, "ok"),
+        ({"used": 0.93}, "warn"),
+        ({"forecast": 1.01}, "warn"),
+        ({"age_s": 21601}, "warn"),
+        ({"blocked": True}, "danger"),
+    ],
+)
+def test_pool_marker_uses_worst_window(web, rig, monkeypatch, changes, level):
+    pool = pool_json(window_json(id="month", used=None))
+    pool["windows"].append(window_json(**changes))
+    if level == "danger":
+        pool["windows"].append(window_json(id="5h", used=0.93))
+    elif level == "warn":
+        pool["windows"].append(window_json(id="5h"))
+    card = class_block(show_limits(web, rig, monkeypatch, [pool]).text, "limit-card")
+    assert f'data-level="{level}"' in card.split(">", 1)[0]
+    assert f'data-level="{level}"' in class_block(card, "pool-windows")
+
+
+def test_pool_row_shows_all_windows_before_secondary_details(web, rig, monkeypatch):
+    pool = pool_json(window_json(id="5h", used=0.93))
+    pool["windows"].extend([window_json(id="month"), window_json(id="week")])
+    card = class_block(show_limits(web, rig, monkeypatch, [pool]).text, "limit-card")
     first, other = card.split('<details class="pool-more">')
-    assert "Near limit" in first
-    assert "93.0% used" in first
-    assert "Resets soon" in other
-    assert "Window &amp; spend" in other
-    assert card.count('<section class="limit-window"') == 2
+    assert first.index(">week</h3>") < first.index(">month</h3>") < first.index(">5h</h3>")
+    assert first.count("<progress") == first.count("Reset:") == 3
+    assert "Near limit" in first and "93.0% used" in first
+    assert "Data age" not in first
+    assert '<summary aria-expanded="false">Window &amp; spend</summary>' in other
+    assert other.count("Data age") == 3
+    script = web.get("/static/app.js").text
+    assert "closest('.limit-card')" in script
+    assert "setAttribute('aria-expanded'" in script
 
 
 def test_window_ahead_of_expected_pace(web, rig, monkeypatch):
@@ -261,7 +287,7 @@ def test_unknown_window_shows_no_data(web, rig, monkeypatch):
     window_html = class_block(text, "limit-window")
     status = class_block(window_html, "limit-status")
     assert "no data" in status
-    assert "no observation recorded" in window_html
+    assert "no observation recorded" in class_block(text, "pool-more")
     assert "usage-bar" not in window_html
     assert "limit-usage" not in window_html
     assert "<progress" not in window_html
@@ -276,7 +302,7 @@ def test_stale_window_gets_a_badge(web, rig, monkeypatch, age_s, is_stale):
         web, rig, monkeypatch, [pool_json(window_json(age_s=age_s))], "/fragments/limits"
     ).text
 
-    window_html = class_block(text, "limit-window")
+    window_html = class_block(text, "pool-more")
     age = class_block(window_html, "limit-age")
     assert "6 h" in age
     assert ("limit-stale" in window_html) is is_stale

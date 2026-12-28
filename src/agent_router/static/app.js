@@ -1,6 +1,49 @@
 const filters = document.querySelector('.filters[data-fold]');
 if (filters && matchMedia('(max-width: 48rem)').matches) filters.open = false;
 
+// Delegate so refreshed rows work without rebinding handlers.
+document.addEventListener('click', (event) => {
+  const card = event.target.closest('.limit-card');
+  if (!card || event.target.closest('details, form, a, button') || !window.getSelection().isCollapsed) return;
+  card.querySelector('.pool-more > summary').click();
+});
+
+document.addEventListener('toggle', (event) => {
+  const details = event.target;
+  if (details.matches('details')) {
+    details.querySelector(':scope > summary')?.setAttribute('aria-expanded', String(details.open));
+  }
+}, true);
+
+function setupJobFilters(form) {
+  if (!form) return;
+  let timer;
+  function applyFilters() {
+    clearTimeout(timer);
+    const query = new URLSearchParams();
+    for (const [key, value] of new FormData(form)) {
+      if (value && !(key === 'sort' && value === 'newest')) query.set(key, value);
+    }
+    history.replaceState(null, '', query.toString() ? '/jobs?' + query : '/jobs');
+    refresh('/fragments/jobs' + location.search, 'jobs');
+  }
+  form.addEventListener('change', (event) => {
+    if (event.target.matches('select')) applyFilters();
+  });
+  form.addEventListener('input', (event) => {
+    if (!event.target.matches('input')) return;
+    clearTimeout(timer);
+    if (!event.isComposing) timer = setTimeout(applyFilters, 300);
+  });
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    applyFilters();
+  });
+  form.querySelector('.job-filters__actions').hidden = true;
+}
+
+setupJobFilters(document.querySelector('.job-filters'));
+
 async function refresh(path, id) {
   const current = document.getElementById(id);
   if (!current || current.closest('details:not([open])')) return false;
@@ -16,6 +59,7 @@ async function refresh(path, id) {
       return false;
     }
     const html = await response.text();
+    if (id === 'jobs' && path !== '/fragments/jobs' + location.search) return false;
     const parsed = new DOMParser().parseFromString(html, 'text/html');
     const fresh = parsed.getElementById(id);
     if (!fresh) {

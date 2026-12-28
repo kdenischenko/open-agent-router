@@ -551,7 +551,8 @@ the next scheduled pass reads that pool without waiting for the interval; failed
 on later passes, still no more often than `MIN_REFRESH_S`. The check and the new attempt time are taken
 in one step, so a refresh arriving while another one reads the same pool is skipped. A forced read is available through
 `POST /api/v1/usage/refresh` (admin token, optional `{"pool": "<id>"}` body), the
-`agent-router usage refresh [POOL]` command, and the **Refresh limits** buttons of the dashboard.
+`agent-router usage refresh [POOL]` command, and the **Refresh all pools** / **Refresh only <pool>** buttons of the
+dashboard.
 Each read writes its observations through the same path as a calibration and runs the same
 out-of-schedule counter check; a source exception becomes the reason `error`, and a read in which
 no point maps onto a window becomes `no_data`. Each pass publishes one event per pool on the bus:
@@ -1096,12 +1097,16 @@ Tokens are files `client.token` / `admin.token` in the gateway home, created by 
 `serve`) with owner-only permissions where the OS supports them. The dashboard (`web.py`, Jinja2, no
 frontend build) logs in with the admin token and sets a signed `ar_session` cookie (HMAC keyed from
 the admin token, revocable via a settings epoch); every POST form carries a per-session CSRF token.
-Pages: an approvals inbox on the Limits page; limits cards with usage bars, pacing, reset
-countdowns, data age, stale and blocked states, pool unblock forms and a collapsible table; jobs
-with approve/deny/cancel; calibration form. The Limits page keeps closed pools in its initial
-response. **Where to send now** and **Routes** are closed native disclosures whose fragments load
-when opened; advice refreshes every 30 s only while open, and each block loads again whenever its
-disclosure is opened.
+Pages: an approvals inbox on the Limits page; limits cards that show every window of a pool at
+once (week and month before 5h) with usage bars, pacing and reset countdowns, each pool and window
+coloured by its level; data age and source, stale and blocked notes, the per-pool refresh and the
+spend history sit under **Window & spend**, which opens from anywhere on the card; pool unblock
+forms; a collapsible limits table; jobs with approve/deny/cancel; calibration form. The Limits
+page keeps closed pools in its initial response. **Where to send now** is a closed native
+disclosure whose fragment loads when opened, one line per tier with the alternatives, exclusions
+and notes behind a second disclosure; advice refreshes every 30 s only while open and loads again
+whenever its disclosure is opened. The **Routes** scorecard is a closed disclosure under
+Settings → Routes.
 Settings renders the configuration without running doctor checks, then fills **Doctor findings**
 once from `/fragments/doctor`; that fragment is not polled. Calibration re-renders submitted
 values with field errors, enhances the form with inline validation and a usage/reset preview,
